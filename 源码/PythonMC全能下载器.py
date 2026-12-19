@@ -1,0 +1,5503 @@
+# -*- coding: utf-8 -*-
+"""
+PythonMC 全能下载器（单文件版）
+================================
+一个图形化（tkinter）的 Minecraft 一站式下载工具：
+
+  1. 启动页         —— 选择 .minecraft 游戏目录，自动发现已安装版本与 Java，可一键切换 Java 并离线启动游戏。
+  2. Minecraft 下载 —— 通过 Mojang 官方 / BMCLAPI 镜像获取版本列表，
+     按标准 .minecraft 目录结构下载客户端、依赖库 libraries、资源文件 assets、服务端 server.jar。
+  3. MOD 加载器     —— 查询并下载 Fabric / Quilt / Forge / NeoForge 加载器（类 PCL 布局）。
+  4. Java 下载      —— 通过 Adoptium 官方接口获取 Eclipse Temurin JDK 元数据，
+     优先走清华 TUNA 镜像下载 ZIP，支持 SHA-256 校验与自动解压，并定位 java.exe。
+  5. MOD 下载       —— 通过 Modrinth 公开接口搜索 MOD，按游戏版本 / 加载器筛选，
+     下载所选版本，并可自动解析、下载必需的前置依赖（如 Fabric API、Sodium 等）。
+
+可选加速插件：requests（未安装时自动使用 Python 内置 urllib，功能不受影响）。
+同目录的「启动_自动补齐Python插件.bat」会自动检测并安装 requests，然后启动本程序。
+
+命令行自测：  python PythonMC全能下载器.py --selftest
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import os
+import platform
+import queue
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import webbrowser
+import zipfile
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+APP_NAME = "PythonMC 全能下载器"
+APP_VERSION = "1.3.0"
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+# 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
+# PyInstaller 单文件 exe 运行时 __file__ 在临时解压目录，必须改用 exe 所在目录作为主目录。
+if getattr(sys, "frozen", False):
+    APP_HOME_DIR = Path(sys.executable).resolve().parent
+else:
+    APP_HOME_DIR = SCRIPT_DIR.parent if SCRIPT_DIR.name == "源码" else SCRIPT_DIR
+DEFAULT_BASE_DIR = APP_HOME_DIR / "下载"
+DEFAULT_MC_DIR = DEFAULT_BASE_DIR / "Minecraft" / ".minecraft"
+DEFAULT_JAVA_DIR = DEFAULT_BASE_DIR / "Java"
+DEFAULT_MOD_DIR = DEFAULT_BASE_DIR / "Mods"
+MAX_CONCURRENT_TASKS = 4          # GUI 可同时运行的下载任务上限
+DEFAULT_FILE_WORKERS = 8          # MOD 文件并发下载线程数
+
+# ---------------------------------------------------------------------------
+# 可选依赖：requests
+# ---------------------------------------------------------------------------
+try:
+    import requests  # type: ignore
+
+    HAS_REQUESTS = True
+except Exception:  # pragma: no cover - 环境相关
+    requests = None  # type: ignore
+    HAS_REQUESTS = False
+
+# 仅用于测试：强制走内置 urllib 分支
+_FORCE_URLLIB = bool(os.environ.get("PYMC_NO_REQUESTS"))
+USE_REQUESTS = HAS_REQUESTS and not _FORCE_URLLIB
+NET_ENGINE = "requests" if USE_REQUESTS else "urllib"
+
+# 可选插件：Pillow（用于解析 Modrinth 的 WebP 图标；没有也能正常使用）
+try:
+    from PIL import Image as _PILImage  # type: ignore
+
+    HAS_PIL = True
+except Exception:  # pragma: no cover - 环境相关
+    _PILImage = None  # type: ignore
+    HAS_PIL = False
+
+APP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.0"
+MODRINTH_UA = "PythonMC-Downloader/1.0 (local desktop app; contact: local user)"
+
+_session = None
+if USE_REQUESTS:
+    try:
+        _session = requests.Session()
+        _adapter = requests.adapters.HTTPAdapter(pool_connections=64, pool_maxsize=64, max_retries=0)
+        _session.mount("https://", _adapter)
+        _session.mount("http://", _adapter)
+        _session.headers.update({"User-Agent": APP_UA})
+    except Exception:
+        _session = None
+        USE_REQUESTS = False
+        NET_ENGINE = "urllib"
+
+
+# ---------------------------------------------------------------------------
+# 异常与基础工具
+# ---------------------------------------------------------------------------
+class DownloadError(Exception):
+    """通用下载错误（消息可直接展示给用户）。"""
+
+
+class ChecksumError(DownloadError):
+    """大小或哈希校验失败。"""
+
+
+class TaskCancelled(Exception):
+    """用户取消任务。"""
+
+
+@dataclass
+class TaskResult:
+    summary: str
+    warning: bool = False
+
+
+def fmt_bytes(n: Any) -> str:
+    if n is None:
+        return "未知"
+    try:
+        n = float(n)
+    except (TypeError, ValueError):
+        return str(n)
+    if n < 0:
+        n = 0.0
+    if n < 1024:
+        return f"{int(n)} B"
+    if n < 1024 ** 2:
+        return f"{n / 1024:.1f} KB"
+    if n < 1024 ** 3:
+        return f"{n / 1024 ** 2:.1f} MB"
+    return f"{n / 1024 ** 3:.2f} GB"
+
+
+def fmt_count(n: Any) -> str:
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return str(n)
+    if n >= 100_000_000:
+        return f"{n / 100_000_000:.2f} 亿"
+    if n >= 10_000:
+        return f"{n / 10_000:.1f} 万"
+    return f"{n:,}"
+
+
+def fmt_duration(sec: float) -> str:
+    sec = int(max(0, sec))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}:{m:02d}:{s:02d}"
+    return f"{m:02d}:{s:02d}"
+
+
+def safe_filename(name: Any) -> str:
+    name = str(name or "").replace("\\", "/")
+    name = name.rsplit("/", 1)[-1].strip()
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
+    name = name.strip(" .")
+    return name or "download.bin"
+
+
+def friendly_error(e: Any) -> str:
+    if e is None:
+        return "未知错误"
+    if isinstance(e, TaskCancelled):
+        return "已取消"
+    if isinstance(e, DownloadError):
+        return str(e)
+    if requests is not None:
+        try:
+            if isinstance(e, requests.exceptions.Timeout):
+                return "连接超时"
+            if isinstance(e, requests.exceptions.SSLError):
+                return "SSL 握手失败（网络被拦截或代理异常）"
+            if isinstance(e, requests.exceptions.ConnectionError):
+                return "网络连接失败"
+            if isinstance(e, requests.exceptions.HTTPError):
+                resp = getattr(e, "response", None)
+                if resp is not None:
+                    return f"HTTP {resp.status_code}"
+                return "HTTP 请求失败"
+            if isinstance(e, requests.exceptions.RequestException):
+                return f"网络请求失败（{type(e).__name__}）"
+        except Exception:
+            pass
+    if isinstance(e, urllib.error.HTTPError):
+        return f"HTTP {e.code} {e.reason}".strip()
+    if isinstance(e, urllib.error.URLError):
+        reason = e.reason
+        if isinstance(reason, socket.timeout):
+            return "连接超时"
+        return f"网络连接失败：{reason}"
+    if isinstance(e, (TimeoutError, socket.timeout)):
+        return "连接超时"
+    return f"{type(e).__name__}: {e}"
+
+
+def _safe_unlink(path: Path) -> None:
+    try:
+        if path.exists():
+            path.unlink()
+    except Exception:
+        pass
+
+
+def config_path() -> Path:
+    base = os.environ.get("APPDATA")
+    if base:
+        return Path(base) / "PythonMC下载器" / "config.json"
+    return Path.home() / ".config" / "pymc_downloader" / "config.json"
+
+
+# ---------------------------------------------------------------------------
+# 网络层
+# ---------------------------------------------------------------------------
+def _headers(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    h = {"User-Agent": APP_UA, "Accept": "*/*"}
+    if extra:
+        h.update(extra)
+    return h
+
+
+def http_get_bytes(url: str, timeout: int = 25, headers: Optional[Dict[str, str]] = None,
+                   ctx: "TaskContext" = None) -> bytes:
+    """下载一个小文件/接口响应到内存。"""
+    if ctx is not None:
+        ctx.check_cancel()
+    hdrs = _headers(headers)
+    if USE_REQUESTS and _session is not None:
+        resp = _session.get(url, timeout=timeout, headers=hdrs)
+        resp.raise_for_status()
+        return resp.content
+    req = urllib.request.Request(url, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def fetch_json(urls, timeout: int = 25, ctx: "TaskContext" = None,
+               headers: Optional[Dict[str, str]] = None) -> Any:
+    """依次尝试 urls，返回解析后的 JSON。"""
+    if isinstance(urls, (str, bytes)):
+        targets = [urls]
+    else:
+        targets = list(urls)
+    last_err: Any = None
+    for url in targets:
+        if ctx is not None:
+            ctx.check_cancel()
+        try:
+            raw = http_get_bytes(url, timeout=timeout, headers=headers, ctx=ctx)
+            return json.loads(raw.decode("utf-8", errors="replace"))
+        except TaskCancelled:
+            raise
+        except Exception as e:
+            last_err = e
+            if ctx is not None:
+                ctx.log(f"请求失败，尝试下一个地址：{url}（{friendly_error(e)}）", "WARN")
+    raise DownloadError(f"获取数据失败：{friendly_error(last_err)}")
+
+
+def _hash_file(path: Path, algos: List[str]) -> Dict[str, str]:
+    hs = {a: hashlib.new(a) for a in algos}
+    with open(path, "rb") as f:
+        while True:
+            block = f.read(1024 * 1024)
+            if not block:
+                break
+            for h in hs.values():
+                h.update(block)
+    return {a: h.hexdigest() for a, h in hs.items()}
+
+
+def _expected_hashes(sha1: Optional[str], sha256: Optional[str], sha512: Optional[str]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    if sha1:
+        out["sha1"] = sha1.lower()
+    if sha256:
+        out["sha256"] = sha256.lower()
+    if sha512:
+        out["sha512"] = sha512.lower()
+    return out
+
+
+def _verify_file(path: Path, size: Optional[int], hashes: Dict[str, str]) -> Tuple[bool, str]:
+    if not path.is_file():
+        return False, "文件不存在"
+    actual = path.stat().st_size
+    if size is not None and actual != size:
+        return False, f"大小不符（{actual} != {size}）"
+    if hashes:
+        got = _hash_file(path, list(hashes.keys()))
+        for algo, expect in hashes.items():
+            if got[algo] != expect:
+                return False, f"{algo.upper()} 不匹配"
+    return True, ""
+
+
+def download_file(urls, dest: Any, ctx: "TaskContext" = None, size: Optional[int] = None,
+                  sha1: Optional[str] = None, sha256: Optional[str] = None, sha512: Optional[str] = None,
+                  label: str = "", allow_skip: bool = True, verify_existing: bool = False,
+                  verbose: bool = False) -> str:
+    """
+    下载单个文件到 dest（先写 .part，校验通过后原子替换）。
+    urls 中每个地址按顺序尝试，失败/校验不通过自动切换下一个地址；每个地址最多尝试 2 次。
+    返回 "ok" 或 "skipped"。
+    """
+    dest = Path(dest)
+    hashes = _expected_hashes(sha1, sha256, sha512)
+    display = label or dest.name
+
+    if allow_skip and dest.is_file():
+        if verify_existing:
+            ok, _why = _verify_file(dest, size, hashes)
+        else:
+            actual = dest.stat().st_size
+            if size is not None:
+                ok = actual == size
+            else:
+                ok = actual > 0
+        if ok:
+            skipped_bytes = dest.stat().st_size
+            if ctx is not None:
+                ctx.add_bytes(size if size is not None else skipped_bytes)
+                ctx.file_done(skipped=True)
+            if verbose and ctx is not None:
+                ctx.log(f"已存在且校验通过，跳过：{display}", "DIM")
+            return "skipped"
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + f".{os.getpid()}_{threading.get_ident()}.part")
+    errors: List[str] = []
+    algos = list(hashes.keys())
+
+    if isinstance(urls, str):
+        urls = [urls]
+    for url in urls:
+        for attempt in range(2):
+            if ctx is not None:
+                ctx.check_cancel()
+            got = 0
+            try:
+                if verbose and ctx is not None:
+                    ctx.log(f"连接：{url}", "DIM")
+                if USE_REQUESTS and _session is not None:
+                    with _session.get(url, stream=True, timeout=30, headers=_headers()) as resp:
+                        resp.raise_for_status()
+                        with open(part, "wb") as f:
+                            for chunk in resp.iter_content(chunk_size=131072):
+                                if ctx is not None:
+                                    ctx.check_cancel()
+                                if not chunk:
+                                    continue
+                                f.write(chunk)
+                                got += len(chunk)
+                                if ctx is not None:
+                                    ctx.add_bytes(len(chunk))
+                else:
+                    req = urllib.request.Request(url, headers=_headers())
+                    with urllib.request.urlopen(req, timeout=30) as resp, open(part, "wb") as f:
+                        while True:
+                            if ctx is not None:
+                                ctx.check_cancel()
+                            chunk = resp.read(131072)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            got += len(chunk)
+                            if ctx is not None:
+                                ctx.add_bytes(len(chunk))
+                actual = part.stat().st_size
+                if size is not None and actual != size:
+                    raise ChecksumError(f"文件大小不符（期望 {size}，实际 {actual}）")
+                if hashes:
+                    got_h = _hash_file(part, algos)
+                    for algo, expect in hashes.items():
+                        if got_h[algo] != expect:
+                            raise ChecksumError(f"{algo.upper()} 校验失败")
+                os.replace(part, dest)
+                if ctx is not None:
+                    ctx.file_done()
+                if verbose and ctx is not None:
+                    ctx.log(f"下载完成：{display}（{fmt_bytes(actual)}）", "OK")
+                return "ok"
+            except TaskCancelled:
+                _safe_unlink(part)
+                if ctx is not None and got:
+                    ctx.add_bytes(-got)
+                raise
+            except Exception as e:
+                _safe_unlink(part)
+                if ctx is not None and got:
+                    ctx.add_bytes(-got)
+                errors.append(friendly_error(e))
+                if verbose and ctx is not None:
+                    ctx.log(f"地址失败：{friendly_error(e)}", "WARN")
+                if isinstance(e, ChecksumError):
+                    break  # 校验失败：立即换下一个源
+                if attempt == 0:
+                    time.sleep(0.35)
+                    continue
+                break
+        # next url
+
+    tail = "；".join(dict.fromkeys(errors[-2:])) if errors else "无可用地址"
+    raise DownloadError(f"下载失败：{display}（{tail}）")
+
+
+class TaskContext:
+    """任务上下文：日志、进度、取消标志（线程安全）。"""
+
+    def __init__(self, emit: Callable[[tuple], None], cancel_event: threading.Event):
+        self.emit = emit
+        self._cancel = cancel_event
+        self._lock = threading.Lock()
+        self.total = 0
+        self.done = 0
+        self.files_total = 0
+        self.files_done = 0
+        self.files_skipped = 0
+        self.status = ""
+        self._last_emit = 0.0
+
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def check_cancel(self) -> None:
+        if self._cancel.is_set():
+            raise TaskCancelled()
+
+    def log(self, msg: str, level: str = "INFO") -> None:
+        self.emit(("log", level, str(msg)))
+
+    def set_totals(self, total_bytes: int, files_total: int, status: str = "") -> None:
+        with self._lock:
+            self.total = int(total_bytes or 0)
+            self.files_total = int(files_total or 0)
+            if status:
+                self.status = status
+        self._emit_progress(True)
+
+    def set_status(self, text: str) -> None:
+        with self._lock:
+            self.status = str(text)
+        self._emit_progress(False)
+
+    def add_bytes(self, n: int) -> None:
+        with self._lock:
+            self.done += int(n)
+            if self.done < 0:
+                self.done = 0
+        self._emit_progress(False)
+
+    def file_done(self, skipped: bool = False) -> None:
+        with self._lock:
+            self.files_done += 1
+            if skipped:
+                self.files_skipped += 1
+        self._emit_progress(False)
+
+    def _emit_progress(self, force: bool) -> None:
+        now = time.time()
+        if not force and now - self._last_emit < 0.12:
+            return
+        self._last_emit = now
+        with self._lock:
+            snap = {
+                "done": self.done,
+                "total": self.total,
+                "files_done": self.files_done,
+                "files_total": self.files_total,
+                "status": self.status,
+            }
+        self.emit(("progress", snap))
+
+    def force_progress(self) -> None:
+        self._emit_progress(True)
+
+
+@dataclass
+class FileJob:
+    urls: List[str]
+    dest: Path
+    size: Optional[int] = None
+    sha1: Optional[str] = None
+    sha256: Optional[str] = None
+    sha512: Optional[str] = None
+    label: str = ""
+
+
+# ===========================================================================
+# 一、Minecraft 下载逻辑
+# ===========================================================================
+MC_OFFICIAL_MANIFEST = "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json"
+MC_MIRROR_MANIFEST = "https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json"
+MC_MIRROR_HOST = "https://bmclapi2.bangbang93.com"
+
+MC_SOURCE_LABELS = ["自动（官方优先，失败切镜像）", "官方源（Mojang）", "BMCLAPI 国内镜像"]
+MC_SOURCE_KEYS = {
+    "自动（官方优先，失败切镜像）": "auto",
+    "官方源（Mojang）": "official",
+    "BMCLAPI 国内镜像": "bmclapi",
+}
+MC_SOURCE_CN = {"auto": "自动", "official": "官方源", "bmclapi": "BMCLAPI 镜像"}
+MC_TYPE_CN = {"release": "正式版", "snapshot": "快照", "old_beta": "远古 Beta", "old_alpha": "远古 Alpha"}
+MC_TYPE_FILTERS = ["全部类型", "正式版", "快照", "远古版本"]
+
+
+def local_os_name() -> str:
+    if sys.platform.startswith("win"):
+        return "windows"
+    if sys.platform == "darwin":
+        return "osx"
+    return "linux"
+
+
+def local_os_arch() -> str:
+    machine = platform.machine().lower()
+    if machine in ("arm64", "aarch64"):
+        return "arm64"
+    if machine in ("i386", "i686", "x86"):
+        return "x86"
+    try:
+        if sys.maxsize <= 2 ** 32:
+            return "x86"
+    except Exception:
+        pass
+    return "x86_64"
+
+
+def mirror_url(url: str) -> str:
+    if not url:
+        return url
+    repls = [
+        ("https://launchermeta.mojang.com", MC_MIRROR_HOST),
+        ("https://piston-meta.mojang.com", MC_MIRROR_HOST),
+        ("https://piston-data.mojang.com", MC_MIRROR_HOST),
+        ("https://launcher.mojang.com", MC_MIRROR_HOST),
+        ("https://libraries.minecraft.net", MC_MIRROR_HOST + "/maven"),
+        ("https://resources.download.minecraft.net", MC_MIRROR_HOST + "/assets"),
+    ]
+    for old, new in repls:
+        if url.startswith(old):
+            return new + url[len(old):]
+    return url
+
+
+def mc_candidates(url: str, source: str = "auto") -> List[str]:
+    if not url:
+        return []
+    mirrored = mirror_url(url)
+    if source == "bmclapi":
+        order = [mirrored, url]
+    else:
+        order = [url, mirrored]
+    out: List[str] = []
+    for u in order:
+        if u and u not in out:
+            out.append(u)
+    return out
+
+
+def mc_manifest_candidates(source: str = "auto") -> List[str]:
+    if source == "bmclapi":
+        return [MC_MIRROR_MANIFEST, MC_OFFICIAL_MANIFEST]
+    return [MC_OFFICIAL_MANIFEST, MC_MIRROR_MANIFEST]
+
+
+def fetch_mc_manifest(source: str = "auto", ctx: Optional[TaskContext] = None) -> Dict[str, Any]:
+    try:
+        data = fetch_json(mc_manifest_candidates(source), timeout=25, ctx=ctx)
+    except TaskCancelled:
+        raise
+    except Exception as e:
+        raise DownloadError(f"无法获取 Minecraft 版本列表：{friendly_error(e)}")
+    if not isinstance(data, dict) or not isinstance(data.get("versions"), list):
+        raise DownloadError("Minecraft 版本列表数据格式异常")
+    return data
+
+
+def rules_allow(rules: Any, os_name: Optional[str] = None, os_arch: Optional[str] = None) -> bool:
+    """按 Mojang version json 的 rules 判断当前系统是否允许。"""
+    if not rules:
+        return True
+    os_name = os_name or local_os_name()
+    os_arch = os_arch or local_os_arch()
+    allowed = False
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        matched = True
+        os_rule = rule.get("os")
+        if isinstance(os_rule, dict):
+            if "name" in os_rule and os_rule.get("name") != os_name:
+                matched = False
+            if matched and "arch" in os_rule and os_rule.get("arch") != os_arch:
+                matched = False
+            if matched and "version" in os_rule:
+                try:
+                    if not re.search(str(os_rule.get("version")), platform.version()):
+                        matched = False
+                except re.error:
+                    pass
+        feats = rule.get("features")
+        if feats:
+            # 启动器特性（demo / custom_resolution 等）本下载器均不启用
+            matched = False
+        if matched:
+            allowed = rule.get("action") == "allow"
+    return allowed
+
+
+def maven_path_from_name(name: Any) -> Tuple[Optional[str], Optional[str]]:
+    if not name:
+        return None, None
+    ext = "jar"
+    text = str(name)
+    if "@" in text:
+        text, ext = text.split("@", 1)
+    parts = text.split(":")
+    if len(parts) < 3:
+        return None, None
+    group, artifact, version = parts[0], parts[1], parts[2]
+    classifier = parts[3] if len(parts) > 3 and parts[3] else None
+    filename = f"{artifact}-{version}" + (f"-{classifier}" if classifier else "") + f".{ext}"
+    path = "/".join(group.split(".")) + f"/{artifact}/{version}/{filename}"
+    return path, filename
+
+
+def iter_mc_libraries(vj: Dict[str, Any], os_name: Optional[str] = None,
+                      os_arch: Optional[str] = None):
+    """生成当前系统需要下载的依赖库条目（含旧版本 natives 分类器）。"""
+    os_name = os_name or local_os_name()
+    os_arch = os_arch or local_os_arch()
+    bits = "32" if os_arch == "x86" else "64"
+    seen = set()
+    for lib in vj.get("libraries") or []:
+        if not isinstance(lib, dict):
+            continue
+        if not rules_allow(lib.get("rules"), os_name, os_arch):
+            continue
+        downloads = lib.get("downloads")
+        entries: List[Dict[str, Any]] = []
+        if isinstance(downloads, dict):
+            art = downloads.get("artifact")
+            if isinstance(art, dict) and art.get("path"):
+                entries.append(art)
+            natives = lib.get("natives")
+            if isinstance(natives, dict):
+                key = natives.get(os_name)
+                if key:
+                    key = str(key).replace("${arch}", bits)
+                    cls = downloads.get("classifiers") or {}
+                    if isinstance(cls, dict) and isinstance(cls.get(key), dict):
+                        entries.append(cls[key])
+        elif lib.get("name"):
+            # 极早期版本没有 downloads 字段：按 Maven 命名规则拼路径
+            base = str(lib.get("url") or "https://libraries.minecraft.net/").rstrip("/") + "/"
+            path, _fn = maven_path_from_name(lib.get("name"))
+            if path:
+                entries.append({"path": path, "url": base + path})
+            natives = lib.get("natives")
+            if isinstance(natives, dict) and natives.get(os_name):
+                key = str(natives.get(os_name)).replace("${arch}", bits)
+                path, _fn = maven_path_from_name(f"{lib.get('name')}:{key}")
+                if path:
+                    entries.append({"path": path, "url": base + path})
+        for entry in entries:
+            raw_path = entry.get("path")
+            if not raw_path:
+                continue
+            raw_path = str(raw_path).replace("\\", "/").lstrip("/")
+            if ".." in raw_path.split("/"):
+                continue
+            if raw_path in seen:
+                continue
+            seen.add(raw_path)
+            url = entry.get("url") or ("https://libraries.minecraft.net/" + raw_path)
+            yield {
+                "path": raw_path,
+                "url": url,
+                "sha1": entry.get("sha1"),
+                "size": entry.get("size"),
+            }
+
+
+def summarize_mc_version(vj: Dict[str, Any]) -> Dict[str, Any]:
+    jv = (vj.get("javaVersion") or {}).get("majorVersion")
+    downloads = vj.get("downloads") or {}
+    client = downloads.get("client") or {}
+    lib_count = 0
+    lib_size = 0
+    for lib in iter_mc_libraries(vj):
+        lib_count += 1
+        try:
+            lib_size += int(lib.get("size") or 0)
+        except (TypeError, ValueError):
+            pass
+    ai = vj.get("assetIndex") or {}
+    return {
+        "java": jv,
+        "client_size": client.get("size"),
+        "lib_count": lib_count,
+        "lib_size": lib_size,
+        "asset_total": ai.get("totalSize"),
+        "asset_id": ai.get("id"),
+        "has_server": bool((downloads.get("server") or {}).get("url")),
+        "release": (vj.get("releaseTime") or "")[:10],
+        "type": vj.get("type") or "",
+    }
+
+
+def build_mc_jobs(vj: Dict[str, Any], game_dir: Any, version_id: str, source: str = "auto",
+                  want_client: bool = True, want_libs: bool = True,
+                  want_server: bool = False) -> List[FileJob]:
+    game_dir = Path(game_dir)
+    vdir = game_dir / "versions" / version_id
+    jobs: List[FileJob] = []
+    downloads = vj.get("downloads") or {}
+    if want_client:
+        client = downloads.get("client") or {}
+        client_url = client.get("url") or vj.get("minecraftUrl")
+        if client_url:
+            jobs.append(FileJob(
+                urls=mc_candidates(client_url, source),
+                dest=vdir / f"{version_id}.jar",
+                size=client.get("size"),
+                sha1=client.get("sha1"),
+                label=f"客户端 {version_id}.jar",
+            ))
+    if want_libs:
+        for lib in iter_mc_libraries(vj):
+            parts = lib["path"].split("/")
+            jobs.append(FileJob(
+                urls=mc_candidates(lib["url"], source),
+                dest=game_dir.joinpath("libraries", *parts),
+                size=lib.get("size"),
+                sha1=lib.get("sha1"),
+                label=f"依赖库 {parts[-1]}",
+            ))
+    if want_server:
+        server = downloads.get("server") or {}
+        if server.get("url"):
+            jobs.append(FileJob(
+                urls=mc_candidates(server["url"], source),
+                dest=game_dir / "server" / version_id / "server.jar",
+                size=server.get("size"),
+                sha1=server.get("sha1"),
+                label=f"服务端 {version_id}/server.jar",
+            ))
+    return jobs
+
+
+def build_asset_jobs(index_json_path: Any, game_dir: Any, source: str = "auto",
+                     limit: Optional[int] = None) -> Tuple[List[FileJob], int]:
+    try:
+        idx = json.loads(Path(index_json_path).read_text(encoding="utf-8"))
+    except Exception as e:
+        raise DownloadError(f"资源索引解析失败：{friendly_error(e)}")
+    objects = idx.get("objects") or {}
+    jobs: List[FileJob] = []
+    seen_hashes = set()
+    for _name, info in objects.items():
+        if not isinstance(info, dict):
+            continue
+        h = info.get("hash")
+        if not h or len(str(h)) < 2:
+            continue
+        h = str(h)
+        if h in seen_hashes:
+            continue  # 多个资源名指向同一哈希，只需下载一次
+        seen_hashes.add(h)
+        official = f"https://resources.download.minecraft.net/{h[:2]}/{h}"
+        jobs.append(FileJob(
+            urls=mc_candidates(official, source),
+            dest=Path(game_dir) / "assets" / "objects" / h[:2] / h,
+            size=info.get("size"),
+            sha1=h,
+            label="",
+        ))
+        if limit is not None and len(jobs) >= limit:
+            break
+    return jobs, len(objects)
+
+
+def _mc_worker(job: FileJob, ctx: TaskContext) -> str:
+    return download_file(job.urls, job.dest, ctx=ctx, size=job.size, sha1=job.sha1,
+                         label=job.label, verbose=False)
+
+
+def run_mc_task(ctx: TaskContext, version_id: str, entry: Dict[str, Any], source: str,
+                game_dir: Any, want_client: bool = True, want_libs: bool = True,
+                want_assets: bool = True, want_server: bool = False,
+                asset_limit: Optional[int] = None) -> TaskResult:
+    t0 = time.time()
+    game_dir = Path(str(game_dir)).expanduser()
+    if not str(game_dir).strip():
+        raise DownloadError("保存目录不能为空")
+    ctx.log(f"开始任务：Minecraft {version_id} · 下载源：{MC_SOURCE_CN.get(source, source)}", "STEP")
+    ctx.set_status("获取版本 JSON…")
+    vj = fetch_json(mc_candidates(entry["url"], source), timeout=30, ctx=ctx)
+    if not isinstance(vj, dict):
+        raise DownloadError("版本 JSON 格式异常")
+
+    vdir = game_dir / "versions" / version_id
+    vdir.mkdir(parents=True, exist_ok=True)
+    json_dest = vdir / f"{version_id}.json"
+    json_dest.write_text(json.dumps(vj, ensure_ascii=False, indent=2), encoding="utf-8")
+    jv = (vj.get("javaVersion") or {}).get("majorVersion")
+    extra = f"（需要 Java {jv}）" if jv else ""
+    ctx.log(f"版本 JSON 已保存：{json_dest}{extra}", "OK")
+
+    jobs = build_mc_jobs(vj, game_dir, version_id, source, want_client, want_libs, want_server)
+
+    if want_assets:
+        ai = vj.get("assetIndex") or {}
+        if ai.get("url"):
+            index_dest = game_dir / "assets" / "indexes" / f"{ai.get('id') or 'index'}.json"
+            ctx.set_status("下载资源索引…")
+            download_file(mc_candidates(ai["url"], source), index_dest, ctx=ctx,
+                          size=ai.get("size"), sha1=ai.get("sha1"), label="资源索引", verbose=False)
+            asset_jobs, total_assets = build_asset_jobs(index_dest, game_dir, source, limit=asset_limit)
+            jobs.extend(asset_jobs)
+            note = f"（测试模式仅取前 {len(asset_jobs)} 个）" if asset_limit is not None else ""
+            ctx.log(f"资源索引：{total_assets} 个资源文件，约 {fmt_bytes(ai.get('totalSize'))}{note}", "INFO")
+        else:
+            ctx.log("该版本没有 assetIndex，跳过资源文件下载。", "WARN")
+
+    # 日志配置（log4j 配置，版本 JSON 中 logging.client.file）：体积很小，顺带下载，方便启动器直接使用
+    try:
+        _log_client = ((vj.get("logging") or {}).get("client") or {}) if isinstance(vj.get("logging"), dict) else {}
+        _log_file = _log_client.get("file") or {} if isinstance(_log_client, dict) else {}
+        if isinstance(_log_file, dict) and _log_file.get("url") and _log_file.get("id"):
+            jobs.append(FileJob(
+                urls=mc_candidates(_log_file["url"], source),
+                dest=game_dir / "assets" / "log_configs" / str(_log_file["id"]),
+                size=_log_file.get("size"),
+                sha1=_log_file.get("sha1"),
+                label="日志配置",
+            ))
+    except Exception:
+        pass
+
+    if not jobs:
+        raise DownloadError("没有可下载的内容，请至少勾选一项。")
+
+    total_bytes = sum(int(j.size or 0) for j in jobs)
+    workers = 4 if source == "bmclapi" else 12
+    ctx.set_totals(total_bytes, len(jobs), f"准备下载 {len(jobs)} 个文件")
+    ctx.log(f"共 {len(jobs)} 个文件，约 {fmt_bytes(total_bytes)}，开始下载（{workers} 线程）…", "STEP")
+
+    if ctx.cancelled():
+        raise TaskCancelled()
+
+    failed: List[Tuple[str, str]] = []
+    ex = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mc-dl")
+    futures: Dict[Any, FileJob] = {}
+    it = iter(jobs)
+
+    def submit_next() -> bool:
+        while True:
+            if ctx.cancelled():
+                return False
+            try:
+                job = next(it)
+            except StopIteration:
+                return False
+            futures[ex.submit(_mc_worker, job, ctx)] = job
+            return True
+
+    try:
+        for _ in range(workers):
+            if not submit_next():
+                break
+        while futures:
+            done, _pending = wait(list(futures.keys()), timeout=0.25, return_when=FIRST_COMPLETED)
+            for fut in done:
+                job = futures.pop(fut)
+                try:
+                    fut.result()
+                except TaskCancelled:
+                    pass
+                except Exception as e:
+                    name = job.label or job.dest.name
+                    failed.append((name, friendly_error(e)))
+                    ctx.log(f"下载失败：{name} — {friendly_error(e)}", "ERROR")
+                if not ctx.cancelled():
+                    submit_next()
+            if ctx.cancelled():
+                break
+    finally:
+        if ctx.cancelled():
+            for fut in futures:
+                fut.cancel()
+        ex.shutdown(wait=True)
+
+    if ctx.cancelled():
+        raise TaskCancelled()
+
+    ok_count = len(jobs) - len(failed)
+    ctx.done = ctx.total
+    ctx.force_progress()
+    elapsed = fmt_duration(time.time() - t0)
+    if failed:
+        for name, why in failed[:5]:
+            ctx.log(f"失败项：{name} — {why}", "ERROR")
+        if len(failed) > 5:
+            ctx.log(f"另有 {len(failed) - 5} 个失败项，详见上方日志。", "ERROR")
+        summary = (f"Minecraft {version_id} 下载完成，但有 {len(failed)} 个文件失败"
+                   f"（成功 {ok_count}/{len(jobs)}），用时 {elapsed}。")
+        return TaskResult(summary, warning=True)
+    summary = (f"Minecraft {version_id} 下载完成：成功 {ok_count}/{len(jobs)} 个文件，"
+               f"约 {fmt_bytes(total_bytes)}，用时 {elapsed} → {game_dir}")
+    ctx.log(summary, "OK")
+    return TaskResult(summary)
+
+
+# ===========================================================================
+# 二、Java 下载逻辑（Adoptium Temurin JDK）
+# ===========================================================================
+ADOPTIUM_API = "https://api.adoptium.net/v3"
+TUNA_ADOPTIUM = "https://mirrors.tuna.tsinghua.edu.cn/Adoptium"
+
+JAVA_ARCH_LABELS = ["x64（64 位 · 推荐）", "x86（32 位）", "arm64（ARM 64 位）"]
+JAVA_ARCH_KEYS = {
+    "x64（64 位 · 推荐）": "x64",
+    "x86（32 位）": "x86",
+    "arm64（ARM 64 位）": "arm64",
+}
+JAVA_API_ARCH = {"x64": "x64", "x86": "x86", "arm64": "aarch64"}
+JAVA_TUNA_ARCH = {"x64": "x64", "x86": "x86", "arm64": "aarch64"}
+JAVA_SOURCE_LABELS = ["自动（优先清华镜像）", "清华 TUNA 镜像", "Adoptium 官方（GitHub）"]
+JAVA_SOURCE_KEYS = {
+    "自动（优先清华镜像）": "auto",
+    "清华 TUNA 镜像": "tuna",
+    "Adoptium 官方（GitHub）": "official",
+}
+
+
+def fetch_adoptium_releases(ctx: Optional[TaskContext] = None) -> Dict[str, Any]:
+    data = fetch_json(f"{ADOPTIUM_API}/info/available_releases", timeout=20, ctx=ctx)
+    if not isinstance(data, dict):
+        raise DownloadError("Adoptium 返回数据格式异常")
+    return data
+
+
+def fetch_java_package(feature: int, arch: str = "x64", ctx: Optional[TaskContext] = None) -> Dict[str, Any]:
+    api_arch = JAVA_API_ARCH.get(arch, arch)
+    url = (f"{ADOPTIUM_API}/assets/latest/{int(feature)}/hotspot?os=windows"
+           f"&architecture={urllib.parse.quote(api_arch)}&image_type=jdk&vendor=eclipse")
+    data = fetch_json(url, timeout=25, ctx=ctx)
+    if not isinstance(data, list) or not data:
+        raise DownloadError(f"Adoptium 暂未提供 Java {feature} 的 Windows {arch} 构建，请更换架构或 Java 版本。")
+    item = data[0] or {}
+    pkg = (item.get("binary") or {}).get("package") or {}
+    if not pkg.get("link") or not pkg.get("name"):
+        raise DownloadError(f"Adoptium 返回的 Java {feature} 包信息不完整。")
+    return {
+        "feature": int(feature),
+        "arch": arch,
+        "name": pkg.get("name"),
+        "size": pkg.get("size"),
+        "checksum": pkg.get("checksum"),
+        "link": pkg.get("link"),
+        "release_name": item.get("release_name") or "",
+        "semver": (item.get("version") or {}).get("semver") or "",
+    }
+
+
+def java_download_urls(meta: Dict[str, Any], source: str = "auto") -> List[str]:
+    feature = meta["feature"]
+    arch = meta["arch"]
+    name = meta["name"]
+    tuna = f"{TUNA_ADOPTIUM}/{feature}/jdk/{JAVA_TUNA_ARCH.get(arch, arch)}/windows/{urllib.parse.quote(name)}"
+    official = meta["link"]
+    order = [official, tuna] if source == "official" else [tuna, official]
+    out: List[str] = []
+    for u in order:
+        if u and u not in out:
+            out.append(u)
+    return out
+
+
+def extract_zip_safe(zip_path: Any, dest_dir: Any, ctx: Optional[TaskContext] = None) -> Path:
+    """安全解压 ZIP（防目录穿越），返回包含 bin/java.exe 的目录。"""
+    zip_path = Path(zip_path)
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        zf = zipfile.ZipFile(zip_path)
+    except Exception as e:
+        raise DownloadError(f"压缩包无法打开（可能已损坏）：{friendly_error(e)}")
+    with zf:
+        infos = zf.infolist()
+        if not infos:
+            raise DownloadError("压缩包为空")
+        for info in infos:
+            norm = info.filename.replace("\\", "/")
+            if norm.startswith("/") or ".." in norm.split("/") or re.match(r"^[A-Za-z]:", norm):
+                raise DownloadError("压缩包内包含不安全路径，已中止解压")
+        first = infos[0].filename.replace("\\", "/").split("/")[0]
+        target = dest_dir / first if first else dest_dir
+        if (target / "bin" / "java.exe").is_file():
+            if ctx is not None:
+                ctx.log(f"已存在解压结果，跳过解压：{target}", "INFO")
+            return target
+        files = [i for i in infos if not i.is_dir()]
+        total = len(files)
+        done = 0
+        for info in files:
+            if ctx is not None:
+                ctx.check_cancel()
+                ctx.set_status(f"解压中 {done}/{total}")
+            zf.extract(info, dest_dir)
+            done += 1
+        if ctx is not None:
+            ctx.set_status(f"解压中 {total}/{total}")
+        if (target / "bin" / "java.exe").is_file():
+            return target
+        for info in files:
+            if info.filename.replace("\\", "/").endswith("/bin/java.exe"):
+                return dest_dir / info.filename.replace("\\", "/").rsplit("/bin/java.exe", 1)[0]
+        return target
+
+
+def run_java_task(ctx: TaskContext, feature: int, arch: str, source: str, dest_dir: Any,
+                  auto_extract: bool = True) -> TaskResult:
+    t0 = time.time()
+    dest_dir = Path(str(dest_dir)).expanduser()
+    if not str(dest_dir).strip():
+        raise DownloadError("保存目录不能为空")
+    ctx.log(f"开始任务：Java {feature}（{arch}）", "STEP")
+    ctx.set_status("获取 Adoptium 包信息…")
+    meta = fetch_java_package(feature, arch, ctx=ctx)
+    ctx.log(f"最新版本：{meta.get('release_name') or meta.get('semver') or feature}", "INFO")
+    ctx.log(f"文件：{meta['name']}（{fmt_bytes(meta.get('size'))}）", "INFO")
+    urls = java_download_urls(meta, source)
+    order_names = " → ".join("清华 TUNA 镜像" if "tuna.tsinghua" in u else "Adoptium 官方" for u in urls)
+    ctx.log(f"下载地址顺序：{order_names}", "INFO")
+    checksum = meta.get("checksum") or ""
+    if checksum:
+        ctx.log(f"SHA-256：{checksum}", "DIM")
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = dest_dir / safe_filename(meta["name"])
+    ctx.set_totals(int(meta.get("size") or 0), 1, f"下载 {meta['name']}")
+    status = download_file(urls, zip_path, ctx=ctx, size=meta.get("size"), sha256=checksum or None,
+                           label=meta["name"], verify_existing=True, verbose=True)
+    if status == "skipped":
+        ctx.log(f"压缩包已存在且 SHA-256 校验通过：{zip_path}", "OK")
+    else:
+        ctx.log(f"压缩包已下载并通过校验：{zip_path}", "OK")
+    ctx.done = ctx.total
+    ctx.files_done = ctx.files_total
+    ctx.force_progress()
+
+    warn = False
+    if auto_extract:
+        ctx.set_status("正在解压 JDK…")
+        ctx.log(f"正在解压到：{dest_dir} …", "STEP")
+        java_home = extract_zip_safe(zip_path, dest_dir, ctx=ctx)
+        java_exe = java_home / "bin" / "java.exe"
+        if java_exe.is_file():
+            ctx.log(f"Java 解压完成：{java_home}", "OK")
+            ctx.log(f"java.exe：{java_exe}", "OK")
+        else:
+            warn = True
+            ctx.log(f"解压完成，但未找到 bin\\java.exe，请检查目录：{java_home}", "WARN")
+        summary = f"Java {feature}（{arch}）下载并解压完成：{java_home}"
+    else:
+        summary = f"Java {feature}（{arch}）下载完成：{zip_path}"
+    summary += f" · 用时 {fmt_duration(time.time() - t0)}"
+    return TaskResult(summary, warning=warn)
+
+
+# ===========================================================================
+# 三、MOD 下载逻辑（Modrinth）
+# ===========================================================================
+MODRINTH_API = "https://api.modrinth.com/v2"
+MOD_LOADERS = ["全部", "Fabric", "Forge", "NeoForge", "Quilt"]
+MOD_SORTS = {"相关度": "relevance", "下载量": "downloads", "最近更新": "updated", "最新发布": "newest"}
+MOD_TYPE_CN = {"release": "正式版", "beta": "测试版", "alpha": "内测版"}
+
+
+def modrinth_get(path: str, params: Optional[Dict[str, str]] = None, timeout: int = 25,
+                 ctx: Optional[TaskContext] = None) -> Any:
+    url = MODRINTH_API + path
+    if params:
+        clean = {k: v for k, v in params.items() if v is not None}
+        if clean:
+            url += "?" + urllib.parse.urlencode(clean)
+    raw = http_get_bytes(url, timeout=timeout, ctx=ctx,
+                         headers={"User-Agent": MODRINTH_UA, "Accept": "application/json"})
+    try:
+        return json.loads(raw.decode("utf-8", errors="replace"))
+    except Exception as e:
+        raise DownloadError(f"Modrinth 返回数据解析失败：{e}")
+
+
+def modrinth_search(query: str = "", game_version: str = "", loader: str = "",
+                    sort: str = "relevance", limit: int = 30,
+                    ctx: Optional[TaskContext] = None) -> Dict[str, Any]:
+    facets: List[List[str]] = [["project_type:mod"]]
+    gv = (game_version or "").strip()
+    if gv and gv != "全部":
+        facets.append([f"versions:{gv}"])
+    ld = (loader or "").strip()
+    if ld and ld != "全部":
+        facets.append([f"categories:{ld.lower()}"])
+    params = {
+        "query": (query or "").strip(),
+        "limit": str(int(limit)),
+        "index": sort or "relevance",
+        "facets": json.dumps(facets, separators=(",", ":")),
+    }
+    return modrinth_get("/search", params, ctx=ctx)
+
+
+def modrinth_versions(project_id: str, game_version: str = "", loader: str = "",
+                      ctx: Optional[TaskContext] = None) -> List[Dict[str, Any]]:
+    params: Dict[str, str] = {}
+    gv = (game_version or "").strip()
+    if gv and gv != "全部":
+        params["game_versions"] = json.dumps([gv])
+    ld = (loader or "").strip()
+    if ld and ld != "全部":
+        params["loaders"] = json.dumps([ld.lower()])
+    data = modrinth_get(f"/project/{urllib.parse.quote(str(project_id))}/version", params, ctx=ctx)
+    return data if isinstance(data, list) else []
+
+
+def primary_mod_file(version: Dict[str, Any]) -> Dict[str, Any]:
+    files = version.get("files") or []
+    if not files:
+        raise DownloadError("该版本没有可下载的文件")
+    for f in files:
+        if isinstance(f, dict) and f.get("primary"):
+            return f
+    return files[0]
+
+
+def resolve_mod_dependencies(root_version: Dict[str, Any], game_version: str = "", loader: str = "",
+                             ctx: Optional[TaskContext] = None, max_deps: int = 30) -> List[Dict[str, Any]]:
+    """广度优先解析 required 依赖，返回需要一并下载的 version 字典列表。"""
+    resolved: List[Dict[str, Any]] = []
+    visited_projects = {root_version.get("project_id")}
+    visited_versions = {root_version.get("id")}
+    queue_list: List[Dict[str, Any]] = [root_version]
+
+    def log(msg: str, level: str = "WARN") -> None:
+        if ctx is not None:
+            ctx.log(msg, level)
+
+    while queue_list and len(resolved) < max_deps:
+        cur = queue_list.pop(0)
+        for dep in cur.get("dependencies") or []:
+            if not isinstance(dep, dict) or dep.get("dependency_type") != "required":
+                continue
+            vid = dep.get("version_id")
+            pid = dep.get("project_id")
+            dv: Optional[Dict[str, Any]] = None
+            if vid:
+                if vid in visited_versions:
+                    continue
+                try:
+                    dv = modrinth_get(f"/version/{urllib.parse.quote(str(vid))}")
+                except Exception as e:
+                    log(f"依赖版本获取失败（{vid}）：{friendly_error(e)}")
+                    continue
+                visited_versions.add(vid)
+                pid = dv.get("project_id") or pid
+                if not pid or pid in visited_projects:
+                    continue
+            elif pid:
+                if pid in visited_projects:
+                    continue
+                gv = game_version.strip() if (game_version and game_version.strip() != "全部") else None
+                if not gv:
+                    gvs = cur.get("game_versions") or []
+                    gv = gvs[-1] if gvs else ""
+                ld = loader.strip() if (loader and loader.strip() != "全部") else None
+                if not ld:
+                    cur_loaders = [str(x).lower() for x in (cur.get("loaders") or [])]
+                    for cand in ("fabric", "neoforge", "forge", "quilt"):
+                        if cand in cur_loaders:
+                            ld = cand
+                            break
+                    if not ld and cur_loaders:
+                        ld = cur_loaders[0]
+                try:
+                    cands = modrinth_versions(pid, gv, ld or "", ctx=None)
+                    if not cands and ld:
+                        cands = modrinth_versions(pid, gv, "", ctx=None)
+                except Exception as e:
+                    log(f"依赖 {pid} 查询失败：{friendly_error(e)}")
+                    continue
+                if not cands:
+                    log(f"未找到必需前置 {pid} 的兼容版本（{gv or '任意版本'} / {ld or '任意加载器'}），可手动搜索下载。")
+                    continue
+                dv = cands[0]
+                pid = dv.get("project_id") or pid
+            else:
+                continue
+            if not dv or not pid or pid in visited_projects:
+                continue
+            visited_projects.add(pid)
+            if dv.get("id"):
+                visited_versions.add(dv.get("id"))
+            resolved.append(dv)
+            queue_list.append(dv)
+        if len(resolved) >= max_deps:
+            log(f"必需前置超过 {max_deps} 个，已停止继续解析。")
+            break
+    return resolved
+
+
+def _mod_download_worker(job: FileJob, ctx: TaskContext) -> str:
+    return download_file(job.urls, job.dest, ctx=ctx, size=job.size, sha1=job.sha1,
+                         sha512=job.sha512, label=job.label, verbose=False)
+
+
+def run_mod_batch_task(ctx: TaskContext, items: List[Dict[str, Any]], game_version: str, loader: str,
+                       dest_dir: Any, auto_deps: bool = True,
+                       workers: int = DEFAULT_FILE_WORKERS) -> TaskResult:
+    """同时下载多个 MOD（每个 item 为 {'title': 项目名, 'version': version dict}）。
+
+    可选自动解析每个 MOD 的必需前置依赖；所有文件通过线程池并发下载。
+    """
+    t0 = time.time()
+    dest_dir = Path(str(dest_dir)).expanduser()
+    if not str(dest_dir).strip():
+        raise DownloadError("保存目录不能为空")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    if not items:
+        raise DownloadError("没有选择要下载的 MOD")
+    try:
+        workers = max(1, min(int(workers or DEFAULT_FILE_WORKERS), 16))
+    except (TypeError, ValueError):
+        workers = DEFAULT_FILE_WORKERS
+    titles = "、".join(str(it.get("title") or "?") for it in items[:5])
+    if len(items) > 5:
+        titles += f" 等 {len(items)} 个"
+    ctx.log(f"开始任务：MOD 下载「{titles}」（{workers} 个文件并发下载）", "STEP")
+
+    plan: List[Tuple[str, Dict[str, Any], bool]] = []  # (标题, version, 是否前置依赖)
+    seen_keys = set()
+    seen_projects = set()
+    skipped_items: List[str] = []
+
+    def _add_version(title: str, ver: Dict[str, Any], is_dep: bool) -> bool:
+        if not isinstance(ver, dict):
+            return False
+        vid = ver.get("id")
+        try:
+            f = primary_mod_file(ver)
+            key = str(f.get("url") or f.get("filename") or vid or "")
+        except Exception:
+            key = str(vid or "")
+        if key and key in seen_keys:
+            return False
+        if key:
+            seen_keys.add(key)
+        plan.append((title, ver, is_dep))
+        return True
+
+    for it in items:
+        if ctx.cancelled():
+            raise TaskCancelled()
+        title = str(it.get("title") or "MOD")
+        root_version = it.get("version") or {}
+        if not root_version:
+            skipped_items.append(title)
+            ctx.log(f"「{title}」没有可用版本，已跳过。", "WARN")
+            continue
+        pid = root_version.get("project_id")
+        if pid:
+            seen_projects.add(pid)
+        _add_version(title, root_version, False)
+        if auto_deps:
+            ctx.set_status(f"解析「{title}」的必需前置依赖…")
+            ctx.log(f"正在解析「{title}」的必需前置依赖…", "STEP")
+            try:
+                deps = resolve_mod_dependencies(root_version, game_version, loader, ctx=ctx)
+            except TaskCancelled:
+                raise
+            except Exception as e:
+                deps = []
+                ctx.log(f"「{title}」依赖解析出错（将只下载本体）：{friendly_error(e)}", "WARN")
+            added = 0
+            for dv in deps:
+                dpid = dv.get("project_id")
+                if dpid and dpid in seen_projects:
+                    continue
+                if _add_version(str(dv.get("project_id") or "前置依赖"), dv, True):
+                    added += 1
+                    if dpid:
+                        seen_projects.add(dpid)
+            if added:
+                ctx.log(f"「{title}」发现 {added} 个必需前置依赖，将一并下载。", "INFO")
+            else:
+                ctx.log(f"「{title}」没有额外需要下载的必需前置依赖。", "INFO")
+
+    jobs: List[FileJob] = []
+    job_titles: List[str] = []
+    total_bytes = 0
+    bad_plan = 0
+    for title, ver, is_dep in plan:
+        try:
+            f = primary_mod_file(ver)
+        except Exception as e:
+            bad_plan += 1
+            ctx.log(f"跳过「{title}」：{friendly_error(e)}", "ERROR")
+            continue
+        filename = safe_filename(f.get("filename"))
+        dest = dest_dir / filename
+        hashes = f.get("hashes") or {}
+        job = FileJob(
+            urls=[f.get("url")], dest=dest, size=f.get("size"),
+            sha1=hashes.get("sha1"), sha512=hashes.get("sha512"),
+            label=filename,
+        )
+        jobs.append(job)
+        job_titles.append(filename if not is_dep else f"{filename}（{title} 的前置）")
+        try:
+            total_bytes += int(f.get("size") or 0)
+        except (TypeError, ValueError):
+            pass
+    if not jobs:
+        raise DownloadError("没有找到可下载的 MOD 文件，请检查筛选条件后重试。")
+
+    ctx.set_totals(total_bytes, len(jobs), f"共 {len(jobs)} 个文件（{workers} 线程并发）")
+    ctx.log(f"共 {len(jobs)} 个文件，约 {fmt_bytes(total_bytes)}，开始同时下载（{workers} 线程并发）…", "STEP")
+    if ctx.cancelled():
+        raise TaskCancelled()
+
+    failed: List[Tuple[str, str]] = []
+    ex = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mod-dl")
+    futures: Dict[Any, Tuple[FileJob, str]] = {}
+    it_jobs = iter(zip(jobs, job_titles))
+
+    def submit_next() -> bool:
+        while True:
+            if ctx.cancelled():
+                return False
+            try:
+                job, jt = next(it_jobs)
+            except StopIteration:
+                return False
+            futures[ex.submit(_mod_download_worker, job, ctx)] = (job, jt)
+            return True
+
+    try:
+        for _ in range(workers):
+            if not submit_next():
+                break
+        while futures:
+            done, _pending = wait(list(futures.keys()), timeout=0.25, return_when=FIRST_COMPLETED)
+            for fut in done:
+                job, _jt = futures.pop(fut)
+                try:
+                    status = fut.result()
+                    if status == "skipped":
+                        ctx.log(f"已存在，跳过：{job.label}", "INFO")
+                    else:
+                        ctx.log(f"已下载：{job.label}（{fmt_bytes(job.size)}）", "OK")
+                except TaskCancelled:
+                    pass
+                except Exception as e:
+                    failed.append((job.label or job.dest.name, friendly_error(e)))
+                    ctx.log(f"下载失败：{job.label or job.dest.name} — {friendly_error(e)}", "ERROR")
+                if not ctx.cancelled():
+                    submit_next()
+            if ctx.cancelled():
+                break
+    finally:
+        if ctx.cancelled():
+            for fut in futures:
+                fut.cancel()
+        ex.shutdown(wait=True)
+
+    if ctx.cancelled():
+        raise TaskCancelled()
+
+    ctx.done = ctx.total
+    ctx.force_progress()
+    elapsed = fmt_duration(time.time() - t0)
+    ok_count = len(jobs) - len(failed)
+    extra = f"（共 {len(items)} 个 MOD 请求，含自动前置依赖）" if len(items) > 1 else ""
+    if failed or skipped_items or bad_plan:
+        notes = []
+        if failed:
+            notes.append(f"{len(failed)} 个文件失败")
+        if skipped_items:
+            notes.append(f"{len(skipped_items)} 个 MOD 无可用版本")
+        note_txt = "，" + "、".join(notes) if notes else ""
+        summary = (f"MOD 下载完成{note_txt}（成功 {ok_count}/{len(jobs)} 个文件），"
+                   f"用时 {elapsed} → {dest_dir}")
+        return TaskResult(summary, warning=True)
+    summary = f"MOD 下载完成：{ok_count} 个文件{extra}，用时 {elapsed} → {dest_dir}"
+    ctx.log(summary, "OK")
+    return TaskResult(summary)
+
+
+def run_mod_task(ctx: TaskContext, root_version: Dict[str, Any], game_version: str, loader: str,
+                 dest_dir: Any, auto_deps: bool = True,
+                 project_title: str = "") -> TaskResult:
+    title = project_title or root_version.get("project_id") or "MOD"
+    return run_mod_batch_task(ctx, [{"title": title, "version": root_version}],
+                              game_version, loader, dest_dir, auto_deps)
+
+
+# ===========================================================================
+# 四、启动已下载的 Minecraft（离线模式）
+# ===========================================================================
+def load_launch_version_json(game_dir: Any, version_id: str) -> Tuple[Dict[str, Any], Path, List[str]]:
+    """读取版本 JSON（支持 inheritsFrom 继承合并），返回 (合并后的 JSON, 客户端 jar 路径, 版本链)。"""
+    game_dir = Path(str(game_dir)).expanduser()
+    chain: List[Tuple[str, Dict[str, Any]]] = []
+    seen = set()
+    cur = str(version_id)
+    while cur and cur not in seen:
+        seen.add(cur)
+        p = game_dir / "versions" / cur / f"{cur}.json"
+        if not p.is_file():
+            if not chain:
+                raise DownloadError(f"找不到版本 {cur} 的 JSON 文件，请先下载该版本：{p}")
+            break
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception as e:
+            raise DownloadError(f"版本 JSON 解析失败：{friendly_error(e)}")
+        if not isinstance(data, dict):
+            raise DownloadError("版本 JSON 格式异常")
+        chain.append((cur, data))
+        parent = data.get("inheritsFrom")
+        if not parent:
+            break
+        cur = str(parent)
+    if not chain:
+        raise DownloadError(f"找不到版本 {version_id}，请先下载该版本。")
+    chain_rev = list(reversed(chain))  # 父版本在前
+    merged: Dict[str, Any] = {}
+    libs: List[Any] = []
+    jvm_args: List[Any] = []
+    game_args: List[Any] = []
+    for _cid, data in chain_rev:
+        merged.update({k: v for k, v in data.items() if k not in ("libraries", "arguments")})
+        if isinstance(data.get("libraries"), list):
+            libs.extend(data["libraries"])
+        args = data.get("arguments")
+        if isinstance(args, dict):
+            if isinstance(args.get("jvm"), list):
+                jvm_args.extend(args["jvm"])
+            if isinstance(args.get("game"), list):
+                game_args.extend(args["game"])
+    merged["libraries"] = libs
+    if jvm_args or game_args:
+        merged["arguments"] = {"jvm": jvm_args, "game": game_args}
+    merged["id"] = str(version_id)
+    client_jar: Optional[Path] = None
+    for cid, _data in chain:
+        p = game_dir / "versions" / cid / f"{cid}.jar"
+        if p.is_file():
+            client_jar = p
+            break
+    if client_jar is None:
+        raise DownloadError(f"缺少客户端 {version_id}.jar，请先点击「开始下载所选版本」（勾选客户端 client.jar）。")
+    return merged, client_jar, [c[0] for c in chain]
+
+
+def list_installed_mc_versions(game_dir: Any) -> List[str]:
+    """列出目录中已存在版本 JSON 的 Minecraft 版本（按 JSON 修改时间倒序）。"""
+    game_dir = Path(str(game_dir)).expanduser()
+    vroot = game_dir / "versions"
+    out: List[str] = []
+    try:
+        for child in vroot.iterdir():
+            if child.is_dir() and (child / f"{child.name}.json").is_file():
+                out.append(child.name)
+    except Exception:
+        return []
+
+    def _mtime(vid: str) -> float:
+        try:
+            return (vroot / vid / f"{vid}.json").stat().st_mtime
+        except Exception:
+            return 0.0
+
+    out.sort(key=_mtime, reverse=True)
+    return out
+
+
+def _collect_launch_files(vj: Dict[str, Any], game_dir: Path, client_jar: Path) -> Dict[str, Any]:
+    os_name = local_os_name()
+    os_arch = local_os_arch()
+    bits = "32" if os_arch == "x86" else "64"
+    cp_paths: List[str] = []
+    native_jars: List[Path] = []
+    missing: List[str] = []
+    seen_cp = set()
+    seen_native = set()
+
+    def add_cp(rel: Any) -> None:
+        rel = str(rel or "").replace("\\", "/").lstrip("/")
+        if not rel or ".." in rel.split("/") or rel in seen_cp:
+            return
+        seen_cp.add(rel)
+        p = game_dir / "libraries" / rel
+        if not p.is_file():
+            missing.append(rel.split("/")[-1])
+        cp_paths.append(str(p))
+
+    def add_native(rel: Any) -> None:
+        rel = str(rel or "").replace("\\", "/").lstrip("/")
+        if not rel or ".." in rel.split("/") or rel in seen_native:
+            return
+        seen_native.add(rel)
+        p = game_dir / "libraries" / rel
+        if not p.is_file():
+            missing.append(rel.split("/")[-1])
+            return
+        native_jars.append(p)
+
+    for lib in vj.get("libraries") or []:
+        if not isinstance(lib, dict):
+            continue
+        if not rules_allow(lib.get("rules"), os_name, os_arch):
+            continue
+        downloads = lib.get("downloads")
+        name = str(lib.get("name") or "")
+        parts = name.split(":") if name else []
+        classifier = parts[3] if len(parts) >= 4 else ""
+        artifact_path: Optional[str] = None
+        if isinstance(downloads, dict):
+            art = downloads.get("artifact")
+            if isinstance(art, dict) and art.get("path"):
+                artifact_path = str(art.get("path"))
+        elif name:
+            # 仅极早期没有 downloads 字段的版本库才按 Maven 命名规则拼 artifact；
+            # 有 downloads 但没有 artifact 的是「纯 natives 库」（如 jinput-platform），不能加入 classpath。
+            path, _fn = maven_path_from_name(name)
+            artifact_path = path
+        if artifact_path:
+            low = artifact_path.lower()
+            is_native_artifact = ("natives" in classifier.lower()) or ("-natives-" in low)
+            if is_native_artifact:
+                add_native(artifact_path)
+            else:
+                add_cp(artifact_path)
+        natives = lib.get("natives")
+        if isinstance(natives, dict):
+            key = natives.get(os_name)
+            if key:
+                key = str(key).replace("${arch}", bits)
+                classifier_path = None
+                if isinstance(downloads, dict):
+                    cls = downloads.get("classifiers") or {}
+                    if isinstance(cls, dict) and isinstance(cls.get(key), dict):
+                        classifier_path = cls[key].get("path")
+                if not classifier_path and name:
+                    classifier_path, _fn = maven_path_from_name(f"{name}:{key}")
+                if classifier_path:
+                    add_native(classifier_path)
+    return {"classpath": cp_paths + [str(client_jar)], "native_jars": native_jars, "missing": missing}
+
+
+def extract_minecraft_natives(native_jars: List[Path], natives_dir: Path) -> int:
+    """清空并解压 natives 原生库（DLL）到版本目录的 natives 文件夹。"""
+    natives_dir.mkdir(parents=True, exist_ok=True)
+    for old in list(natives_dir.iterdir()):
+        try:
+            if old.is_file():
+                old.unlink()
+            elif old.is_dir():
+                shutil.rmtree(old, ignore_errors=True)
+        except Exception:
+            pass
+    count = 0
+    for jar in native_jars:
+        try:
+            zf = zipfile.ZipFile(jar)
+        except Exception:
+            continue
+        with zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                name = info.filename.replace("\\", "/")
+                if name.upper().startswith("META-INF/") or ".." in name.split("/"):
+                    continue
+                base = name.rsplit("/", 1)[-1]
+                if not base:
+                    continue
+                out = natives_dir / base
+                try:
+                    with zf.open(info) as src, open(out, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    count += 1
+                except Exception:
+                    continue
+    return count
+
+
+_JAVA_MAJOR_CACHE: Dict[str, Optional[int]] = {}
+
+
+def _java_major_from_path(java_exe: Path) -> Optional[int]:
+    key = str(java_exe)
+    if key in _JAVA_MAJOR_CACHE:
+        return _JAVA_MAJOR_CACHE[key]
+    major: Optional[int] = None
+    try:
+        release = Path(java_exe).parent.parent / "release"
+        if release.is_file():
+            text = release.read_text(encoding="utf-8", errors="ignore")
+            m = re.search(r'JAVA_VERSION="(?:1\.)?(\d+)', text)
+            if m:
+                major = int(m.group(1))
+    except Exception:
+        pass
+    if major is None:
+        try:
+            proc_kwargs: Dict[str, Any] = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "timeout": 8}
+            if os.name == "nt":
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                if flags:
+                    proc_kwargs["creationflags"] = flags
+            proc = subprocess.run([str(java_exe), "-version"], **proc_kwargs)
+            text = (proc.stderr or b"").decode("utf-8", errors="ignore") + (proc.stdout or b"").decode("utf-8", errors="ignore")
+            m = re.search(r'version "(?:1\.)?(\d+)', text)
+            if m:
+                major = int(m.group(1))
+        except Exception:
+            pass
+    _JAVA_MAJOR_CACHE[key] = major
+    return major
+
+
+def discover_java_installations(game_dir: Any = None,
+                                java_dirs: Optional[List[Any]] = None) -> List[Dict[str, Any]]:
+    """查找常见位置的 java.exe 并识别大版本（含 .minecraft/runtime 与常见 JDK 安装目录）。"""
+    roots: List[Path] = []
+    seen_roots = set()
+
+    def add_root(p: Any) -> None:
+        if not p:
+            return
+        try:
+            rp = Path(str(p)).expanduser()
+        except Exception:
+            return
+        key = str(rp).lower() if os.name == "nt" else str(rp)
+        if key in seen_roots:
+            return
+        seen_roots.add(key)
+        roots.append(rp)
+
+    for d in (java_dirs or []):
+        add_root(d)
+    if game_dir:
+        try:
+            gd = Path(str(game_dir)).expanduser()
+            add_root(gd / "Java")
+            add_root(gd / "runtime")
+            add_root(gd.parent / "Java")
+            add_root(gd.parent / "runtime")
+            add_root(gd.parent.parent / "Java")
+            add_root(gd.parent.parent / "runtime")
+        except Exception:
+            pass
+    add_root(DEFAULT_JAVA_DIR)
+    env_jh = os.environ.get("JAVA_HOME")
+    if env_jh:
+        add_root(env_jh)
+    if os.name == "nt":
+        pf = os.environ.get("ProgramFiles")
+        pfx = os.environ.get("ProgramFiles(x86)")
+        lad = os.environ.get("LOCALAPPDATA")
+        appd = os.environ.get("APPDATA")
+        vendors = ["Java", "Eclipse Adoptium", "AdoptOpenJDK", "Microsoft", "Zulu", "BellSoft",
+                   "Amazon Corretto", "Temurin", "Semeru", "Azul", "OpenJDK"]
+        for base in (pf, pfx):
+            if base:
+                for child in vendors:
+                    add_root(Path(base) / child)
+        if lad:
+            for child in vendors:
+                add_root(Path(lad) / "Programs" / child)
+            add_root(Path(lad) / "Packages" / "Microsoft.4297127D64EC6_8wekyb3d8bbwe"
+                     / "LocalCache" / "Local" / "runtime")
+        if appd:
+            add_root(Path(appd) / ".minecraft" / "runtime")
+
+    cand: List[Path] = []
+    seen = set()
+
+    def add(p: Path) -> None:
+        try:
+            rp = p.resolve()
+        except Exception:
+            rp = p
+        key = str(rp).lower() if os.name == "nt" else str(rp)
+        if key in seen:
+            return
+        seen.add(key)
+        cand.append(p)
+
+    exe_names = ("java.exe",) if os.name == "nt" else ("java", "java.exe")
+    for root in roots:
+        try:
+            r = Path(root)
+            if not r.exists():
+                continue
+            if r.is_file():
+                if r.name.lower() in ("java.exe", "java"):
+                    add(r)
+                continue
+            if (r / "bin" / exe_names[0]).is_file():
+                add(r / "bin" / exe_names[0])
+                continue
+            if not r.is_dir():
+                continue
+            stack: List[Tuple[Path, int]] = [(r, 0)]
+            visited = 0
+            while stack and visited < 1500:
+                d, depth = stack.pop()
+                if depth >= 3:
+                    continue
+                try:
+                    entries = list(d.iterdir())
+                except Exception:
+                    continue
+                for sub in entries:
+                    if visited >= 1500:
+                        break
+                    if not sub.is_dir():
+                        continue
+                    visited += 1
+                    found = False
+                    for exe_name in exe_names:
+                        if (sub / "bin" / exe_name).is_file():
+                            add(sub / "bin" / exe_name)
+                            found = True
+                            break
+                    if not found and depth + 1 < 3:
+                        stack.append((sub, depth + 1))
+        except Exception:
+            continue
+    which = shutil.which("java.exe") or shutil.which("java")
+    if which:
+        add(Path(which))
+    out: List[Dict[str, Any]] = []
+    seen_exe = set()
+    for p in cand:
+        key = str(p).lower() if os.name == "nt" else str(p)
+        if key in seen_exe:
+            continue
+        seen_exe.add(key)
+        out.append({"path": str(p), "major": _java_major_from_path(p)})
+    return out
+
+
+def select_java_for_version(required_major: Optional[int], game_dir: Any = None,
+                            explicit_java: Optional[str] = None,
+                            java_dirs: Optional[List[Any]] = None) -> Dict[str, Any]:
+    warnings: List[str] = []
+    if explicit_java:
+        p = Path(str(explicit_java)).expanduser()
+        if not p.is_file():
+            raise DownloadError(f"指定的 Java 不存在：{p}")
+        major = _java_major_from_path(p)
+        if required_major and major and major != required_major:
+            warnings.append(f"指定的 Java 是 Java {major}，但该版本推荐 Java {required_major}，仍按指定路径启动。")
+        return {"path": str(p), "major": major, "warnings": warnings}
+    installs = discover_java_installations(game_dir, java_dirs)
+    if not installs:
+        raise DownloadError(
+            f"未检测到可用的 Java。该版本需要 Java {required_major or 8}，请先在「Java 下载」页下载并解压，或在「Java」栏填写 java.exe 路径。")
+    exact = [i for i in installs if required_major and i.get("major") == required_major]
+    if exact:
+        chosen = exact[0]
+        return {"path": chosen["path"], "major": chosen.get("major"), "warnings": warnings}
+    known = [i for i in installs if i.get("major")]
+    if known:
+        ge = sorted([i for i in known if required_major and i["major"] >= required_major], key=lambda x: x["major"])
+        chosen = ge[0] if ge else sorted(known, key=lambda x: x["major"], reverse=True)[0]
+    else:
+        chosen = installs[0]
+    if required_major and chosen.get("major") != required_major:
+        warnings.append(
+            f"未找到精确匹配的 Java {required_major}，改用 Java {chosen.get('major') or '未知版本'}（{chosen['path']}）。"
+            f"如启动报错，请先在「Java 下载」页下载 Java {required_major} 后再试。")
+    return {"path": chosen["path"], "major": chosen.get("major"), "warnings": warnings}
+
+
+def _expand_launch_entries(entries: Any, repl: Dict[str, str], os_name: str, os_arch: str) -> List[str]:
+    raw_list: List[str] = []
+    if isinstance(entries, list):
+        for item in entries:
+            if isinstance(item, str):
+                raw_list.append(item)
+            elif isinstance(item, dict):
+                if not rules_allow(item.get("rules"), os_name, os_arch):
+                    continue
+                val = item.get("value")
+                if isinstance(val, str):
+                    raw_list.append(val)
+                elif isinstance(val, list):
+                    for v in val:
+                        if isinstance(v, str):
+                            raw_list.append(v)
+
+    def _sub(m):
+        return str(repl.get(m.group(1), ""))
+
+    return [re.sub(r"\$\{([A-Za-z0-9_]+)\}", _sub, token) for token in raw_list]
+
+
+def build_minecraft_launch(game_dir: Any, version_id: str, player_name: str = "Player",
+                           java_exe: Optional[str] = None, max_mem_mb: int = 2048,
+                           min_mem_mb: Optional[int] = None,
+                           java_dirs: Optional[List[Any]] = None) -> Dict[str, Any]:
+    """检查已下载的版本文件并生成离线启动命令（不真正启动进程）。"""
+    game_dir = Path(str(game_dir)).expanduser()
+    version_id = str(version_id or "").strip()
+    if not version_id:
+        raise DownloadError("版本号不能为空")
+    vj, client_jar, chain = load_launch_version_json(game_dir, version_id)
+    files = _collect_launch_files(vj, game_dir, client_jar)
+    if files["missing"]:
+        miss = list(dict.fromkeys(files["missing"]))
+        raise DownloadError(f"缺少 {len(miss)} 个依赖库文件（例如 {miss[0]}），请先点击「开始下载所选版本」补全依赖库。")
+    ai = vj.get("assetIndex") or {}
+    asset_id = str(ai.get("id") or vj.get("assets") or "legacy")
+    index_path = game_dir / "assets" / "indexes" / f"{asset_id}.json"
+    if not index_path.is_file():
+        raise DownloadError(f"缺少资源索引 {index_path.name}，请先下载该版本并勾选「资源文件 assets」。")
+    warnings: List[str] = []
+    try:
+        max_mem_mb = int(max_mem_mb)
+    except (TypeError, ValueError):
+        max_mem_mb = 2048
+    max_mem_mb = max(256, min(65536, max_mem_mb))
+    if min_mem_mb is None:
+        min_mem_mb = min(512, max_mem_mb)
+    try:
+        min_mem_mb = max(128, min(int(min_mem_mb), max_mem_mb))
+    except (TypeError, ValueError):
+        min_mem_mb = min(512, max_mem_mb)
+
+    jv_major = (vj.get("javaVersion") or {}).get("majorVersion") if isinstance(vj.get("javaVersion"), dict) else None
+    try:
+        required_major = int(jv_major) if jv_major else 8
+    except (TypeError, ValueError):
+        required_major = 8
+    java_info = select_java_for_version(required_major, game_dir, java_exe, java_dirs)
+    java_path = java_info["path"]
+    warnings.extend(java_info.get("warnings") or [])
+
+    natives_dir = game_dir / "versions" / version_id / "natives"
+    extracted = extract_minecraft_natives(files["native_jars"], natives_dir)
+    if not files["native_jars"]:
+        warnings.append("该版本没有 natives 原生库条目，已跳过原生库解压。")
+
+    name = str(player_name or "").strip() or "Player"
+    if len(name) > 16:
+        name = name[:16]
+    offline_uuid = uuid.UUID(bytes=hashlib.md5(("OfflinePlayer:" + name).encode("utf-8")).digest(), version=3).hex
+    cp_str = os.pathsep.join(files["classpath"])
+    repl: Dict[str, str] = {
+        "auth_player_name": name,
+        "version_name": version_id,
+        "game_directory": str(game_dir),
+        "assets_root": str(game_dir / "assets"),
+        "game_assets": str(game_dir / "assets" / "virtual" / asset_id),
+        "assets_index_name": asset_id,
+        "auth_uuid": offline_uuid,
+        "auth_access_token": "0",
+        "auth_session": "0",
+        "clientid": "0",
+        "auth_xuid": "0",
+        "user_type": "legacy",
+        "user_properties": "{}",
+        "version_type": str(vj.get("type") or "release"),
+        "natives_directory": str(natives_dir),
+        "launcher_name": "PythonMC",
+        "launcher_version": APP_VERSION,
+        "classpath": cp_str,
+        "classpath_separator": os.pathsep,
+        "library_directory": str(game_dir / "libraries"),
+        "resolution_width": "",
+        "resolution_height": "",
+        "quickPlayPath": "",
+        "quickPlaySingleplayer": "",
+        "quickPlayMultiplayer": "",
+        "quickPlayRealms": "",
+    }
+    os_name = local_os_name()
+    os_arch = local_os_arch()
+    args_obj = vj.get("arguments") if isinstance(vj.get("arguments"), dict) else {}
+    jvm_entries = args_obj.get("jvm") if isinstance(args_obj.get("jvm"), list) else []
+    game_entries = args_obj.get("game") if isinstance(args_obj.get("game"), list) else []
+
+    jvm_args: List[str] = [f"-Xms{min_mem_mb}M", f"-Xmx{max_mem_mb}M"]
+    if jvm_entries:
+        jvm_args.extend(_expand_launch_entries(jvm_entries, repl, os_name, os_arch))
+    else:
+        jvm_args.append(f"-Djava.library.path={natives_dir}")
+    log_obj = vj.get("logging") if isinstance(vj.get("logging"), dict) else {}
+    log_client = log_obj.get("client") if isinstance(log_obj.get("client"), dict) else {}
+    log_file = log_client.get("file") if isinstance(log_client.get("file"), dict) else {}
+    log_arg = log_client.get("argument")
+    if log_file.get("id") and log_arg:
+        log_path = game_dir / "assets" / "log_configs" / str(log_file.get("id"))
+        if log_path.is_file():
+            jvm_args.append(str(log_arg).replace("${path}", str(log_path)))
+        else:
+            warnings.append(f"缺少日志配置文件 {log_file.get('id')}（不影响启动，可重新下载该版本补全）。")
+    if not any(a in ("-cp", "-classpath") for a in jvm_args):
+        jvm_args.extend(["-cp", cp_str])
+    elif cp_str not in jvm_args:
+        # 某些版本 JSON 中 -cp 后面没有使用 ${classpath}，补上 classpath 以防万一
+        try:
+            ci = max(i for i, a in enumerate(jvm_args) if a in ("-cp", "-classpath"))
+            if ci == len(jvm_args) - 1:
+                jvm_args.append(cp_str)
+        except Exception:
+            jvm_args.extend(["-cp", cp_str])
+
+    if game_entries:
+        game_args = _expand_launch_entries(game_entries, repl, os_name, os_arch)
+    else:
+        raw = str(vj.get("minecraftArguments") or "")
+        if not raw:
+            raise DownloadError("版本 JSON 缺少启动参数（arguments / minecraftArguments）。")
+        game_args = [re.sub(r"\$\{([A-Za-z0-9_]+)\}",
+                            lambda m: str(repl.get(m.group(1), "")), tok) for tok in raw.split()]
+    main_class = str(vj.get("mainClass") or "").strip()
+    if not main_class:
+        raise DownloadError("版本 JSON 缺少 mainClass，无法启动。")
+    argv = [java_path] + [a for a in jvm_args if a != ""] + [main_class] + game_args
+    return {
+        "argv": argv,
+        "java": java_path,
+        "java_major": java_info.get("major"),
+        "required_java": required_major,
+        "version_id": version_id,
+        "game_dir": str(game_dir),
+        "natives_dir": str(natives_dir),
+        "natives_extracted": extracted,
+        "classpath_count": len(files["classpath"]),
+        "warnings": warnings,
+        "chain": chain,
+        "player": name,
+    }
+
+
+def format_launch_plan(plan: Dict[str, Any]) -> str:
+    return (f"Minecraft {plan.get('version_id')} 已启动：Java {plan.get('java_major') or '?'}"
+            f"（版本推荐 Java {plan.get('required_java')}） · 依赖库 {plan.get('classpath_count')} 个"
+            f" · 玩家 {plan.get('player')}")
+
+
+def start_minecraft_game(plan: Dict[str, Any], no_window: Optional[bool] = None) -> subprocess.Popen:
+    """启动 Minecraft Java 进程，返回 Popen 对象。"""
+    argv = list(plan.get("argv") or [])
+    if not argv:
+        raise DownloadError("启动命令为空")
+    game_dir = Path(str(plan.get("game_dir") or "."))
+    log_path = game_dir / "logs" / "pythonmc_launch.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    kwargs: Dict[str, Any] = {"cwd": str(game_dir), "stdin": subprocess.DEVNULL}
+    if os.name == "nt":
+        use_no_window = True if no_window is None else bool(no_window)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if use_no_window else 0
+        if flags:
+            kwargs["creationflags"] = flags
+    log_fh = None
+    try:
+        log_fh = open(str(log_path), "wb")
+        kwargs["stdout"] = log_fh
+        kwargs["stderr"] = subprocess.STDOUT
+    except Exception:
+        kwargs["stdout"] = subprocess.DEVNULL
+        kwargs["stderr"] = subprocess.DEVNULL
+    try:
+        proc = subprocess.Popen(argv, **kwargs)
+    except Exception as e:
+        raise DownloadError(f"无法启动 Java 进程：{friendly_error(e)}")
+    finally:
+        if log_fh is not None:
+            try:
+                log_fh.close()
+            except Exception:
+                pass
+    return proc
+
+
+# ===========================================================================
+# 三·五、MOD 加载器下载（Fabric / Quilt / Forge / NeoForge）与游戏目录辅助
+# ===========================================================================
+LOADER_KINDS = ["Fabric", "Quilt", "Forge", "NeoForge"]
+LOADER_DESCRIPTIONS = {
+    "Fabric": "轻量、更新快的 MOD 加载器，适合性能优化与小型整合",
+    "Quilt": "Fabric 分支加载器，兼容大部分 Fabric MOD",
+    "Forge": "老牌 MOD 加载器，大型整合包与内容 MOD 常用",
+    "NeoForge": "Forge 分支，面向 Minecraft 1.20.2 及以上版本",
+}
+
+
+def canonical_loader(loader: Any) -> str:
+    key = str(loader or "").strip().lower().replace("-", "").replace("_", "")
+    if key in ("neoforge", "neoforged"):
+        return "NeoForge"
+    if key == "fabric":
+        return "Fabric"
+    if key == "quilt":
+        return "Quilt"
+    if key == "forge":
+        return "Forge"
+    raise DownloadError(f"不支持的 MOD 加载器：{loader}（支持 Fabric / Quilt / Forge / NeoForge）")
+
+
+def loader_uses_installer(loader: Any) -> bool:
+    return canonical_loader(loader) in ("Forge", "NeoForge")
+
+
+def normalize_mc_dir_path(raw: Any) -> Optional[Path]:
+    """把用户选择的路径规范成 .minecraft 游戏目录：支持选择 .minecraft 本身、它的上级目录或普通文件夹。"""
+    if raw is None:
+        return None
+    text = str(raw).strip().strip('"')
+    if not text:
+        return None
+    try:
+        p = Path(text).expanduser()
+        if p.exists():
+            try:
+                p = p.resolve()
+            except Exception:
+                pass
+        if p.name.lower() == ".minecraft":
+            return p
+        sub = p / ".minecraft"
+        if sub.is_dir():
+            try:
+                return sub.resolve()
+            except Exception:
+                return sub
+        if (p / "versions").is_dir() or (p / "launcher_profiles.json").is_file():
+            return p
+        return p
+    except Exception:
+        return None
+
+
+def discover_mc_game_dirs(extra_dirs: Optional[List[Any]] = None) -> List[str]:
+    """列出已存在的常见 Minecraft 游戏目录（以及用户添加的目录）。"""
+    cands: List[Path] = []
+    seen = set()
+
+    def add(raw: Any) -> None:
+        p = normalize_mc_dir_path(raw)
+        if p is None:
+            return
+        try:
+            key = str(p).lower() if os.name == "nt" else str(p)
+        except Exception:
+            key = str(p)
+        if key in seen:
+            return
+        if not p.is_dir():
+            return
+        seen.add(key)
+        cands.append(p)
+
+    for raw in (extra_dirs or []):
+        add(raw)
+    appd = os.environ.get("APPDATA")
+    if appd:
+        add(Path(appd) / ".minecraft")
+    try:
+        add(Path.home() / "AppData" / "Roaming" / ".minecraft")
+    except Exception:
+        pass
+    add(DEFAULT_MC_DIR)
+    return [str(p) for p in cands]
+
+
+def _guess_loader_kind(version_id: str, vj: Dict[str, Any]) -> str:
+    low = (str(version_id) + " " + str(vj.get("mainClass") or "")).lower()
+    if "neoforge" in low:
+        return "NeoForge"
+    if "quilt" in low:
+        return "Quilt"
+    if "fabric" in low:
+        return "Fabric"
+    if "forge" in low:
+        return "Forge"
+    return "原版"
+
+
+def detect_installed_version_info(game_dir: Any, version_id: str) -> Dict[str, Any]:
+    game_dir = Path(str(game_dir)).expanduser()
+    vid = str(version_id)
+    info: Dict[str, Any] = {"id": vid, "loader": "原版", "java": "?", "base": vid, "type": ""}
+    p = game_dir / "versions" / vid / f"{vid}.json"
+    if not p.is_file():
+        return info
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return info
+    if not isinstance(data, dict):
+        return info
+    info["type"] = str(data.get("type") or "")
+    cur_id = vid
+    cur: Any = data
+    seen = set()
+    base = vid
+    while isinstance(cur, dict) and cur_id not in seen:
+        seen.add(cur_id)
+        if info["loader"] == "原版":
+            info["loader"] = _guess_loader_kind(cur_id, cur)
+        if info["java"] == "?":
+            jv = cur.get("javaVersion")
+            if isinstance(jv, dict) and jv.get("majorVersion"):
+                info["java"] = str(jv.get("majorVersion"))
+        parent = cur.get("inheritsFrom")
+        if not parent:
+            base = cur_id
+            break
+        cur_id = str(parent)
+        base = cur_id
+        pp = game_dir / "versions" / cur_id / f"{cur_id}.json"
+        if not pp.is_file():
+            break
+        try:
+            cur = json.loads(pp.read_text(encoding="utf-8"))
+        except Exception:
+            break
+    info["base"] = base
+    return info
+
+
+def _fetch_text_urls(urls: List[str], timeout: int = 30, ctx: Optional["TaskContext"] = None) -> str:
+    last_err: Any = None
+    for url in urls:
+        if ctx is not None:
+            ctx.check_cancel()
+        try:
+            raw = http_get_bytes(url, timeout=timeout, ctx=ctx)
+            return raw.decode("utf-8", errors="replace")
+        except TaskCancelled:
+            raise
+        except Exception as e:
+            last_err = e
+            if ctx is not None:
+                ctx.log(f"请求失败，尝试下一个地址：{url}（{friendly_error(e)}）", "WARN")
+    raise DownloadError(f"获取数据失败：{friendly_error(last_err)}")
+
+
+_MAVEN_META_CACHE: Dict[str, List[str]] = {}
+
+
+def _maven_metadata_versions(urls: List[str], ctx: Optional["TaskContext"] = None) -> List[str]:
+    last_err: Any = None
+    for url in urls:
+        if url in _MAVEN_META_CACHE and _MAVEN_META_CACHE[url]:
+            return list(_MAVEN_META_CACHE[url])
+        for attempt in range(2):
+            try:
+                text = _fetch_text_urls([url], timeout=30, ctx=ctx)
+                versions = re.findall(r"<version>\s*([^<\s]+)\s*</version>", text)
+                if versions:
+                    _MAVEN_META_CACHE[url] = versions
+                    return versions
+                last_err = DownloadError("元数据中没有 version 列表")
+            except TaskCancelled:
+                raise
+            except Exception as e:
+                last_err = e
+                if attempt == 0:
+                    time.sleep(0.6)
+    raise DownloadError(f"获取加载器版本列表失败：{friendly_error(last_err)}")
+
+
+def _version_tuple(text: str) -> Tuple[int, ...]:
+    nums = [int(x) for x in re.findall(r"\d+", str(text or ""))]
+    return tuple(nums)
+
+
+def _loader_stable_flag(ver: str) -> bool:
+    low = str(ver or "").lower()
+    return not any(x in low for x in ("beta", "alpha", "rc", "pre", "snapshot"))
+
+
+def _neoforge_prefixes(mc_version: str) -> List[str]:
+    mc = str(mc_version or "").strip()
+    parts = mc.split(".")
+    if not parts:
+        return []
+    if parts[0] == "1":
+        if len(parts) < 3:
+            return []
+        try:
+            minor = int(parts[1])
+            patch = int(parts[2])
+        except Exception:
+            return []
+        if (minor, patch) < (20, 2):
+            return []
+        return [f"{minor}.{patch}."]
+    # 2026+ 新版本号（如 26.4.1 → NeoForge 26.4.1.x）
+    prefixes = [mc + "."]
+    if len(parts) >= 2:
+        prefixes.append(".".join(parts[:2]) + ".")
+    return prefixes
+
+
+def list_loader_versions(loader: Any, mc_version: str,
+                         ctx: Optional["TaskContext"] = None) -> List[Dict[str, Any]]:
+    """查询指定加载器在指定 Minecraft 版本下的可用版本列表（最新在前）。"""
+    kind = canonical_loader(loader)
+    mc = str(mc_version or "").strip()
+    if not mc:
+        raise DownloadError("请先选择或输入 Minecraft 游戏版本")
+    quote_mc = urllib.parse.quote(mc, safe="")
+    out: List[Dict[str, Any]] = []
+    if kind in ("Fabric", "Quilt"):
+        if kind == "Fabric":
+            api = "https://meta.fabricmc.net/v2/versions/loader/" + quote_mc
+            profile_tpl = "https://meta.fabricmc.net/v2/versions/loader/{mc}/{ver}/profile/json"
+        else:
+            api = "https://meta.quiltmc.org/v3/versions/loader/" + quote_mc
+            profile_tpl = "https://meta.quiltmc.org/v3/versions/loader/{mc}/{ver}/profile/json"
+        data = fetch_json([api], timeout=30, ctx=ctx)
+        if not isinstance(data, list) or not data:
+            raise DownloadError(f"{kind} 暂无适用于 Minecraft {mc} 的版本")
+        for item in data[:180]:
+            if not isinstance(item, dict):
+                continue
+            lm = item.get("loader") if isinstance(item.get("loader"), dict) else {}
+            ver = str(lm.get("version") or "").strip()
+            if not ver:
+                continue
+            if "stable" in lm:
+                stable = bool(lm.get("stable"))
+            else:
+                stable = _loader_stable_flag(ver)
+            out.append({
+                "loader": kind,
+                "version": ver,
+                "badge": "稳定版" if stable else "开发版",
+                "stable": stable,
+                "mc_version": mc,
+                "kind": "profile",
+                "profile_url": profile_tpl.format(mc=quote_mc, ver=urllib.parse.quote(ver, safe="")),
+            })
+        if not out:
+            raise DownloadError(f"{kind} 暂无适用于 Minecraft {mc} 的可用版本")
+        return out
+
+    if kind == "Forge":
+        versions = _maven_metadata_versions([
+            "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml",
+            "https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/maven-metadata.xml",
+        ], ctx=ctx)
+        prefix = mc + "-"
+        matched = sorted({v for v in versions if v.startswith(prefix)}, key=_version_tuple, reverse=True)
+        if not matched:
+            raise DownloadError(f"未找到适用于 Minecraft {mc} 的 Forge 版本（可能尚未发布）")
+        for v in matched[:150]:
+            out.append({
+                "loader": kind, "version": v, "badge": "官方安装器", "stable": True,
+                "mc_version": mc, "kind": "installer",
+                "filename": f"forge-{v}-installer.jar",
+                "urls": [
+                    f"https://maven.minecraftforge.net/net/minecraftforge/forge/{v}/forge-{v}-installer.jar",
+                    f"https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/{v}/forge-{v}-installer.jar",
+                ],
+            })
+        return out
+
+    if kind == "NeoForge":
+        prefixes = _neoforge_prefixes(mc)
+        if not prefixes:
+            raise DownloadError(f"NeoForge 仅支持 Minecraft 1.20.2 及以上版本（当前选择 {mc}）")
+        versions = _maven_metadata_versions([
+            "https://mirror.sjtu.edu.cn/bmclapi/net/neoforged/neoforge/maven-metadata.xml",
+            "https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/maven-metadata.xml",
+            "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml",
+        ], ctx=ctx)
+        matched = sorted({v for v in versions if any(v.startswith(p) for p in prefixes)},
+                         key=_version_tuple, reverse=True)
+        if not matched:
+            raise DownloadError(f"未找到适用于 Minecraft {mc} 的 NeoForge 版本（可能尚未发布）")
+        for v in matched[:150]:
+            beta = "beta" in v.lower()
+            out.append({
+                "loader": kind, "version": v, "badge": "测试版" if beta else "官方安装器", "stable": not beta,
+                "mc_version": mc, "kind": "installer",
+                "filename": f"neoforge-{v}-installer.jar",
+                "urls": [
+                    f"https://mirror.sjtu.edu.cn/bmclapi/net/neoforged/neoforge/{v}/neoforge-{v}-installer.jar",
+                    f"https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/{v}/neoforge-{v}-installer.jar",
+                    f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{v}/neoforge-{v}-installer.jar",
+                ],
+            })
+        return out
+
+    raise DownloadError(f"不支持的 MOD 加载器：{loader}")
+
+
+def _base_mc_ready(game_dir: Any, mc_version: str) -> bool:
+    gd = Path(str(game_dir)).expanduser()
+    mc = str(mc_version)
+    vj_path = gd / "versions" / mc / f"{mc}.json"
+    jar_path = gd / "versions" / mc / f"{mc}.jar"
+    if not vj_path.is_file() or not jar_path.is_file():
+        return False
+    try:
+        vj = json.loads(vj_path.read_text(encoding="utf-8"))
+        if not isinstance(vj, dict):
+            return False
+        ai = vj.get("assetIndex") or {}
+        aid = str(ai.get("id") or vj.get("assets") or "legacy")
+        if not (gd / "assets" / "indexes" / f"{aid}.json").is_file():
+            return False
+        for lib in iter_mc_libraries(vj):
+            parts = str(lib["path"]).split("/")
+            if not gd.joinpath("libraries", *parts).is_file():
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _run_loader_jobs(ctx: "TaskContext", jobs: List[FileJob], workers: int = 8) -> List[Tuple[str, str]]:
+    if not jobs:
+        return []
+    workers = max(1, min(int(workers), len(jobs), 16))
+    total_bytes = sum(int(j.size or 0) for j in jobs)
+    ctx.set_totals(total_bytes, len(jobs), f"准备下载 {len(jobs)} 个依赖库")
+    ctx.log(f"共 {len(jobs)} 个依赖库文件，约 {fmt_bytes(total_bytes)}，开始并发下载（{workers} 线程）…", "STEP")
+    if ctx.cancelled():
+        raise TaskCancelled()
+    failed: List[Tuple[str, str]] = []
+    ex = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="loader-dl")
+    futures: Dict[Any, FileJob] = {}
+    it = iter(jobs)
+
+    def submit_next() -> bool:
+        while True:
+            if ctx.cancelled():
+                return False
+            try:
+                job = next(it)
+            except StopIteration:
+                return False
+            futures[ex.submit(_mc_worker, job, ctx)] = job
+            return True
+
+    try:
+        for _ in range(workers):
+            if not submit_next():
+                break
+        while futures:
+            done, _pending = wait(list(futures.keys()), timeout=0.25, return_when=FIRST_COMPLETED)
+            for fut in done:
+                job = futures.pop(fut)
+                try:
+                    fut.result()
+                except TaskCancelled:
+                    pass
+                except Exception as e:
+                    name = job.label or job.dest.name
+                    failed.append((name, friendly_error(e)))
+                    ctx.log(f"下载失败：{name} — {friendly_error(e)}", "ERROR")
+                if not ctx.cancelled():
+                    submit_next()
+            if ctx.cancelled():
+                break
+    finally:
+        if ctx.cancelled():
+            for fut in futures:
+                fut.cancel()
+        ex.shutdown(wait=True)
+    if ctx.cancelled():
+        raise TaskCancelled()
+    return failed
+
+
+def run_loader_task(ctx: "TaskContext", loader: Any, mc_version: str, loader_version: str,
+                    game_dir: Any, source: str = "auto", auto_base: bool = True,
+                    item: Optional[Dict[str, Any]] = None) -> TaskResult:
+    """下载并安装 MOD 加载器：Fabric/Quilt 直接写入 .minecraft，Forge/NeoForge 下载官方安装器。"""
+    t0 = time.time()
+    kind = canonical_loader(loader)
+    mc = str(mc_version or "").strip()
+    ver = str(loader_version or "").strip()
+    if not mc:
+        raise DownloadError("Minecraft 游戏版本不能为空")
+    if not ver:
+        raise DownloadError("加载器版本不能为空")
+    game_dir = Path(str(game_dir or "")).expanduser()
+    if not str(game_dir).strip() or str(game_dir) == ".":
+        raise DownloadError("游戏目录不能为空")
+    ctx.log(f"开始任务：MOD 加载器 {kind} {ver} · Minecraft {mc} · 目标目录：{game_dir}", "STEP")
+
+    if not _base_mc_ready(game_dir, mc):
+        if not auto_base:
+            raise DownloadError(f"游戏目录中尚未安装完整的 Minecraft {mc} 基础版本")
+        ctx.log(f"未检测到完整的 Minecraft {mc} 基础版本，将先自动下载基础版本（客户端 + 依赖库 + 资源文件）…", "STEP")
+        manifest = fetch_mc_manifest(source, ctx=ctx)
+        entry = None
+        for v in manifest.get("versions") or []:
+            if isinstance(v, dict) and str(v.get("id")) == mc:
+                entry = v
+                break
+        if not entry:
+            raise DownloadError(f"找不到 Minecraft {mc} 的版本信息，请检查版本号是否正确")
+        base_res = run_mc_task(ctx, mc, entry, source, game_dir, True, True, True, False)
+        if base_res.warning:
+            raise DownloadError("Minecraft 基础版本下载存在失败项，已停止安装加载器；请查看日志后重试")
+        ctx.log(f"Minecraft {mc} 基础版本已就绪。", "OK")
+    else:
+        ctx.log(f"已检测到完整的 Minecraft {mc} 基础版本。", "INFO")
+
+    if kind in ("Fabric", "Quilt"):
+        info = item if isinstance(item, dict) else {}
+        profile_url = str(info.get("profile_url") or "").strip()
+        if not profile_url:
+            if kind == "Fabric":
+                base = "https://meta.fabricmc.net/v2/versions/loader"
+            else:
+                base = "https://meta.quiltmc.org/v3/versions/loader"
+            profile_url = base + "/" + urllib.parse.quote(mc, safe="") + "/" + urllib.parse.quote(ver, safe="") + "/profile/json"
+        ctx.set_status(f"获取 {kind} {ver} 版本配置…")
+        profile = fetch_json([profile_url], timeout=30, ctx=ctx)
+        if not isinstance(profile, dict) or not isinstance(profile.get("libraries"), list):
+            raise DownloadError(f"{kind} 返回的版本配置格式异常")
+        vid = str(profile.get("id") or f"{kind.lower()}-loader-{ver}-{mc}").strip()
+        profile["id"] = vid
+        if not profile.get("inheritsFrom"):
+            profile["inheritsFrom"] = mc
+        vdir = game_dir / "versions" / vid
+        vdir.mkdir(parents=True, exist_ok=True)
+        (vdir / f"{vid}.json").write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
+        ctx.log(f"{kind} 版本配置已写入：{vid}.json", "OK")
+        jobs: List[FileJob] = []
+        for lib in iter_mc_libraries(profile):
+            rel = str(lib["path"])
+            parts = rel.split("/")
+            jobs.append(FileJob(
+                urls=[lib["url"]],
+                dest=game_dir.joinpath("libraries", *parts),
+                size=lib.get("size"),
+                sha1=lib.get("sha1"),
+                label=f"依赖库 {parts[-1]}",
+            ))
+        failed = _run_loader_jobs(ctx, jobs, workers=8)
+        if failed:
+            raise DownloadError(f"{kind} 依赖库有 {len(failed)} 个文件下载失败（例如 {failed[0][0]}），请重试")
+        if ctx.total > 0:
+            ctx.done = ctx.total
+            ctx.force_progress()
+        elapsed = fmt_duration(time.time() - t0)
+        summary = (f"{kind} {ver} 已安装到 Minecraft {mc}：版本「{vid}」，依赖库 {len(jobs)} 个，用时 {elapsed}。"
+                   f"可在启动页选择该版本直接启动。")
+        ctx.log(summary, "OK")
+        return TaskResult(summary)
+
+    # Forge / NeoForge：下载官方安装器 jar
+    info = item if isinstance(item, dict) else {}
+    ver_full = str(info.get("version") or ver).strip()
+    urls = info.get("urls") if isinstance(info.get("urls"), list) else None
+    if not urls:
+        if kind == "Forge":
+            urls = [
+                f"https://maven.minecraftforge.net/net/minecraftforge/forge/{ver_full}/forge-{ver_full}-installer.jar",
+                f"https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/{ver_full}/forge-{ver_full}-installer.jar",
+            ]
+        else:
+            urls = [
+                f"https://mirror.sjtu.edu.cn/bmclapi/net/neoforged/neoforge/{ver_full}/neoforge-{ver_full}-installer.jar",
+                f"https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/{ver_full}/neoforge-{ver_full}-installer.jar",
+                f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{ver_full}/neoforge-{ver_full}-installer.jar",
+            ]
+    if kind == "Forge":
+        fname = str(info.get("filename") or f"forge-{ver_full}-installer.jar")
+    else:
+        fname = str(info.get("filename") or f"neoforge-{ver_full}-installer.jar")
+    dest = game_dir / "PythonMC加载器" / kind / fname
+    ctx.set_totals(0, 1, f"准备下载 {kind} {ver_full} 官方安装器")
+    ctx.log(f"下载 {kind} {ver_full} 官方安装器：{fname}", "STEP")
+    download_file(urls, dest, ctx=ctx, label=f"{kind} {ver_full} 安装器", verbose=True)
+    if ctx.total > 0:
+        ctx.done = ctx.total
+        ctx.force_progress()
+    elapsed = fmt_duration(time.time() - t0)
+    summary = (f"{kind} {ver_full} 官方安装器已下载：{dest}（用时 {elapsed}）。"
+               f"请用 Java 运行该安装器，选择「Install client」，游戏目录选择 {game_dir}")
+    ctx.log(summary, "OK")
+    return TaskResult(summary)
+
+
+# ===========================================================================
+# 四、图形界面（tkinter）
+# ===========================================================================
+import tkinter as tk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
+
+C = {
+    "bg": "#13151d",
+    "panel": "#1b1e2a",
+    "panel2": "#242838",
+    "panel3": "#30354c",
+    "border": "#2c3146",
+    "text": "#e9ecf5",
+    "muted": "#939bb4",
+    "dim": "#6d748b",
+    "accent": "#4f8cff",
+    "accent_hover": "#6da2ff",
+    "accent_disabled": "#2f3c5a",
+    "green": "#4fc26b",
+    "yellow": "#e2b14b",
+    "red": "#f56c6c",
+    "selected": "#2d4b8f",
+    "input_bg": "#202434",
+    "log_bg": "#0d0f16",
+}
+FONT_FAMILY = "Microsoft YaHei UI"
+
+
+def pick_font_family(root: tk.Misc) -> str:
+    try:
+        fams = set(tkfont.families(root))
+        for cand in ("Microsoft YaHei UI", "Microsoft YaHei", "微软雅黑", "Segoe UI", "Arial"):
+            if cand in fams:
+                return cand
+    except Exception:
+        pass
+    return "TkDefaultFont"
+
+
+def make_block_icon(root: tk.Misc, scale: int = 1) -> tk.PhotoImage:
+    """用像素点绘制一个 16x16 的草方块图标（可选整数倍放大）。"""
+    img = tk.PhotoImage(master=root, width=16, height=16)
+    grass = ["#6cc04a", "#63b843", "#77cb53", "#57a83a", "#6cc04a", "#5eb33f"]
+    dirt = ["#8b5a2b", "#7c4f25", "#976432", "#70471f", "#845427", "#7a4d22"]
+    rows = []
+    for y in range(16):
+        row = []
+        for x in range(16):
+            if y < 2:
+                c = grass[(x + y * 2) % len(grass)]
+            elif y < 6:
+                edge = 6 + ((x * 5 + 1) % 3)
+                c = grass[(x * 2 + y) % len(grass)] if y < edge else dirt[(x * 5 + y * 3) % len(dirt)]
+            else:
+                c = dirt[(x * 5 + y * 3) % len(dirt)]
+            row.append(c)
+        rows.append("{" + " ".join(row) + "}")
+    img.put(" ".join(rows))
+    if scale > 1:
+        return img.zoom(scale)
+    return img
+
+
+def make_mod_icon_photo(root: tk.Misc, data: bytes, size: int = 20) -> Optional[tk.PhotoImage]:
+    """把 Modrinth 图标（PNG/WebP 等）解码成指定大小的 Tk PhotoImage；失败返回 None。"""
+    if not data:
+        return None
+    if HAS_PIL and _PILImage is not None:
+        try:
+            from PIL import ImageOps  # type: ignore
+            with _PILImage.open(io.BytesIO(data)) as im:
+                try:
+                    im.seek(0)
+                except Exception:
+                    pass
+                im = im.convert("RGBA")
+                try:
+                    im = ImageOps.fit(im, (size, size), method=_PILImage.LANCZOS)
+                except Exception:
+                    im.thumbnail((size, size))
+                buf = io.BytesIO()
+                im.save(buf, format="PNG")
+            return tk.PhotoImage(master=root, data=base64.b64encode(buf.getvalue()).decode("ascii"))
+        except Exception:
+            pass
+    try:
+        img = tk.PhotoImage(master=root, data=base64.b64encode(data).decode("ascii"))
+        small = min(img.width(), img.height())
+        factor = max(1, small // max(1, size))
+        if factor > 1:
+            img = img.subsample(factor)
+        return img
+    except Exception:
+        return None
+
+
+def setup_style(root: tk.Tk) -> ttk.Style:
+    style = ttk.Style(root)
+    try:
+        style.theme_use("clam")
+    except Exception:
+        pass
+    style.configure(".", background=C["panel"], foreground=C["text"], fieldbackground=C["input_bg"],
+                    bordercolor=C["border"], lightcolor=C["panel"], darkcolor=C["panel"],
+                    font=(FONT_FAMILY, 10))
+    style.configure("TNotebook", background=C["bg"], borderwidth=0, tabmargins=(6, 6, 0, 0))
+    style.configure("TNotebook.Tab", background=C["panel"], foreground=C["muted"], padding=(20, 9),
+                    borderwidth=0, focuscolor=C["panel"], font=(FONT_FAMILY, 10, "bold"))
+    style.map("TNotebook.Tab",
+              background=[("selected", C["panel2"]), ("active", C["panel3"])],
+              foreground=[("selected", "#ffffff"), ("active", C["text"])],
+              expand=[("selected", (0, 0, 0, 0))])
+    style.configure("Dark.TCombobox", fieldbackground=C["input_bg"], background=C["panel3"],
+                    foreground=C["text"], arrowcolor=C["text"], bordercolor=C["border"],
+                    lightcolor=C["input_bg"], darkcolor=C["input_bg"], padding=(8, 5), arrowsize=14)
+    style.map("Dark.TCombobox",
+              fieldbackground=[("readonly", C["input_bg"]), ("disabled", C["panel"])],
+              foreground=[("readonly", C["text"]), ("disabled", C["dim"])],
+              selectbackground=[("readonly", C["input_bg"])],
+              selectforeground=[("readonly", C["text"])],
+              bordercolor=[("focus", C["accent"])],
+              arrowcolor=[("disabled", C["dim"])])
+    style.configure("Dark.Treeview", background=C["panel2"], fieldbackground=C["panel2"],
+                    foreground=C["text"], rowheight=27, borderwidth=0, font=(FONT_FAMILY, 9))
+    style.map("Dark.Treeview", background=[("selected", C["selected"])], foreground=[("selected", "#ffffff")])
+    style.configure("Dark.Treeview.Heading", background="#2a2f44", foreground=C["muted"],
+                    borderwidth=0, relief="flat", font=(FONT_FAMILY, 9, "bold"), padding=(8, 7))
+    style.map("Dark.Treeview.Heading", background=[("active", C["panel3"])], foreground=[("active", C["text"])])
+    try:
+        style.layout("Dark.Treeview", [("Dark.Treeview.treearea", {"sticky": "nswe"})])
+    except Exception:
+        pass
+    style.configure("Card.TCheckbutton", background=C["panel"], foreground=C["text"],
+                    focuscolor=C["panel"], font=(FONT_FAMILY, 9), padding=(0, 2))
+    style.map("Card.TCheckbutton",
+              background=[("active", C["panel"])],
+              foreground=[("disabled", C["dim"])],
+              indicatorcolor=[("selected", C["accent"]), ("!selected", C["panel3"])])
+    style.configure("Dark.Vertical.TScrollbar", background=C["panel3"], troughcolor=C["panel2"],
+                    bordercolor=C["panel2"], arrowcolor=C["muted"], darkcolor=C["panel3"],
+                    lightcolor=C["panel3"], gripcount=0, arrowsize=12)
+    style.map("Dark.Vertical.TScrollbar", background=[("active", "#3d4560")])
+    style.configure("Dark.Horizontal.TProgressbar", troughcolor=C["panel2"], background=C["accent"],
+                    bordercolor=C["panel2"], lightcolor=C["accent"], darkcolor=C["accent"], thickness=10)
+    root.option_add("*TCombobox*Listbox.background", C["input_bg"])
+    root.option_add("*TCombobox*Listbox.foreground", C["text"])
+    root.option_add("*TCombobox*Listbox.selectBackground", C["selected"])
+    root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+    root.option_add("*TCombobox*Listbox.font", (FONT_FAMILY, 10))
+    return style
+
+
+def ui_label(parent: tk.Misc, text: str = "", size: int = 10, bold: bool = False,
+             fg: Optional[str] = None, bg: Optional[str] = None, **kw) -> tk.Label:
+    return tk.Label(parent, text=text, font=(FONT_FAMILY, size, "bold" if bold else "normal"),
+                    fg=fg or C["text"], bg=bg or C["panel"], **kw)
+
+
+def ui_entry(parent: tk.Misc, textvariable: tk.Variable, width: int = 24, **kw) -> tk.Entry:
+    return tk.Entry(parent, textvariable=textvariable, width=width, bg=C["input_bg"], fg=C["text"],
+                    insertbackground=C["text"], relief="flat", highlightthickness=1,
+                    highlightbackground=C["border"], highlightcolor=C["accent"],
+                    font=(FONT_FAMILY, 10), **kw)
+
+
+def ui_combo(parent: tk.Misc, textvariable: tk.Variable, values: List[str], width: int = 20,
+             state: str = "readonly") -> ttk.Combobox:
+    return ttk.Combobox(parent, textvariable=textvariable, values=values, width=width, state=state,
+                        style="Dark.TCombobox")
+
+
+class PythonMCApp:
+    def __init__(self, root: tk.Tk):
+        global FONT_FAMILY
+        self.root = root
+        FONT_FAMILY = pick_font_family(root)
+        self.cfg = self._load_config()
+        self.no_popup = bool(os.environ.get("PYMC_NO_POPUP"))
+        self.queue: "queue.Queue[tuple]" = queue.Queue()
+        self.busy = False
+        self.cancel_event = threading.Event()
+        self._action_btns: List[tk.Button] = []
+        self._speed = 0.0
+        self._speed_time = time.time()
+        self._speed_bytes = 0
+        self._mc_search_job = None
+
+        # ---- 状态 ----
+        self.mc_manifest: Optional[Dict[str, Any]] = None
+        self.mc_manifest_map: Dict[str, Dict[str, Any]] = {}
+        self.mc_detail_cache: Dict[str, Dict[str, Any]] = {}
+        self.mc_current_vid: Optional[str] = None
+        self.java_feature_map: Dict[str, int] = {}
+        self.java_meta_cache: Dict[Tuple[int, str], Dict[str, Any]] = {}
+        self.java_meta_current: Optional[Dict[str, Any]] = None
+        self._java_meta_key: Optional[Tuple[int, str]] = None
+        self.mod_hits: Dict[str, Dict[str, Any]] = {}
+        self.mod_current_pid: Optional[str] = None
+        self.mod_current_project: Optional[Dict[str, Any]] = None
+        self.mod_versions_list: List[Dict[str, Any]] = []
+        self.mod_selected_version: Optional[Dict[str, Any]] = None
+        self.mod_search_token = 0
+        self.mod_versions_token = 0
+        self.mod_row_icons: Dict[str, Any] = {}
+        self.mod_icon_cache: Dict[str, bytes] = {}
+        self.mod_default_icon = None
+        self.active_tasks: Dict[int, Dict[str, Any]] = {}
+        self._task_seq = 0
+        self._cancelling = False
+        self._launching = False
+
+        # ---- 启动页 / MOD 加载器 状态 ----
+        self.home_versions: List[str] = []
+        self.home_selected_vid: Optional[str] = None
+        self.home_java_map: Dict[str, str] = {}
+        self.home_java_items: List[Dict[str, Any]] = []
+        self._home_java_busy = False
+        self.loader_items: List[Dict[str, Any]] = []
+        self.loader_selected: Optional[Dict[str, Any]] = None
+        self.loader_token = 0
+        self.mc_dirs: List[str] = []
+        _raw_dirs = self.cfg.get("mc_dirs")
+        if isinstance(_raw_dirs, list):
+            for _d in _raw_dirs:
+                _p = normalize_mc_dir_path(_d)
+                if _p:
+                    _s = str(_p)
+                    _k = _s.lower() if os.name == "nt" else _s
+                    if all((x.lower() if os.name == "nt" else x) != _k for x in self.mc_dirs):
+                        self.mc_dirs.append(_s)
+
+        # ---- 变量 ----
+        cfg = self.cfg
+        mc_source = cfg.get("mc_source") if cfg.get("mc_source") in MC_SOURCE_LABELS else MC_SOURCE_LABELS[0]
+        java_arch = cfg.get("java_arch") if cfg.get("java_arch") in JAVA_ARCH_LABELS else JAVA_ARCH_LABELS[0]
+        java_source = cfg.get("java_source") if cfg.get("java_source") in JAVA_SOURCE_LABELS else JAVA_SOURCE_LABELS[0]
+        mod_loader = cfg.get("mod_loader") if cfg.get("mod_loader") in MOD_LOADERS else MOD_LOADERS[0]
+        mod_sort = cfg.get("mod_sort") if cfg.get("mod_sort") in MOD_SORTS else "相关度"
+
+        self.mc_source_var = tk.StringVar(value=mc_source)
+        self.mc_dir_var = tk.StringVar(value=str(cfg.get("mc_dir") or DEFAULT_MC_DIR))
+        self.mc_search_var = tk.StringVar()
+        self.mc_type_var = tk.StringVar(value=MC_TYPE_FILTERS[0])
+        self.mc_chk_client = tk.BooleanVar(value=True)
+        self.mc_chk_libs = tk.BooleanVar(value=True)
+        self.mc_chk_assets = tk.BooleanVar(value=True)
+        self.mc_chk_server = tk.BooleanVar(value=False)
+        self.launch_player_var = tk.StringVar(value=str(cfg.get("launch_player") or "Player"))
+        self.launch_mem_var = tk.StringVar(value=str(cfg.get("launch_mem_mb") or "2048"))
+        self.launch_java_var = tk.StringVar(value=str(cfg.get("launch_java") or ""))
+
+        self.java_feature_var = tk.StringVar(value="")
+        self.java_arch_var = tk.StringVar(value=java_arch)
+        self.java_source_var = tk.StringVar(value=java_source)
+        self.java_dir_var = tk.StringVar(value=str(cfg.get("java_dir") or DEFAULT_JAVA_DIR))
+        self.java_extract_var = tk.BooleanVar(value=bool(cfg.get("java_extract", True)))
+
+        self.mod_query_var = tk.StringVar(value=str(cfg.get("mod_query") or ""))
+        self.mod_gv_var = tk.StringVar(value=str(cfg.get("mod_gv") or ""))
+        self.mod_loader_var = tk.StringVar(value=mod_loader)
+        self.mod_sort_var = tk.StringVar(value=mod_sort)
+        self.mod_dir_var = tk.StringVar(value=str(cfg.get("mod_dir") or DEFAULT_MOD_DIR))
+        self.mod_auto_deps_var = tk.BooleanVar(value=bool(cfg.get("mod_auto_deps", True)))
+
+        self.home_dir_var = tk.StringVar(value=str(cfg.get("mc_dir") or DEFAULT_MC_DIR))
+        self.home_java_var = tk.StringVar(value="自动选择（按游戏版本自动匹配）")
+        self.loader_mc_var = tk.StringVar(value=str(cfg.get("loader_mc_version") or ""))
+        loader_kind_cfg = cfg.get("loader_kind") if cfg.get("loader_kind") in LOADER_KINDS else LOADER_KINDS[0]
+        self.loader_kind_var = tk.StringVar(value=loader_kind_cfg)
+
+        # ---- 窗口 ----
+        root.title(f"{APP_NAME} v{APP_VERSION}")
+        root.configure(bg=C["bg"])
+        self._center_window(1200, 900)
+        root.minsize(1040, 740)
+        try:
+            self.icon_img = make_block_icon(root, 1)
+            self.logo_img = self.icon_img.zoom(3)
+            root.iconphoto(True, self.icon_img)
+        except Exception:
+            self.icon_img = None
+            self.logo_img = None
+        setup_style(root)
+
+        self._build_ui()
+        self._bind_events()
+        root.protocol("WM_DELETE_WINDOW", self._on_close)
+        root.after(60, self._poll_queue)
+        root.after(150, self._startup)
+
+    # ------------------------------------------------------------------ 窗口与样式
+    def _center_window(self, w: int, h: int) -> None:
+        try:
+            sw = self.root.winfo_screenwidth()
+            sh = self.root.winfo_screenheight()
+            x = max(0, (sw - w) // 2)
+            y = max(0, (sh - h) // 2 - 20)
+            self.root.geometry(f"{w}x{h}+{x}+{y}")
+        except Exception:
+            self.root.geometry(f"{w}x{h}")
+
+    def _load_config(self) -> Dict[str, Any]:
+        try:
+            p = config_path()
+            if p.is_file():
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+        return {}
+
+    def _save_config(self) -> None:
+        try:
+            data = {
+                "mc_dir": self.mc_dir_var.get().strip(),
+                "mc_source": self.mc_source_var.get(),
+                "java_dir": self.java_dir_var.get().strip(),
+                "java_arch": self.java_arch_var.get(),
+                "java_source": self.java_source_var.get(),
+                "java_feature": self._java_feature_value(),
+                "java_extract": bool(self.java_extract_var.get()),
+                "mod_dir": self.mod_dir_var.get().strip(),
+                "mod_query": self.mod_query_var.get().strip(),
+                "mod_gv": self.mod_gv_var.get().strip(),
+                "mod_loader": self.mod_loader_var.get(),
+                "mod_sort": self.mod_sort_var.get(),
+                "mod_auto_deps": bool(self.mod_auto_deps_var.get()),
+                "launch_player": self.launch_player_var.get().strip() or "Player",
+                "launch_mem_mb": self.launch_mem_var.get().strip() or "2048",
+                "launch_java": self.launch_java_var.get().strip(),
+                "mc_dirs": self._collect_known_mc_dirs(),
+                "loader_mc_version": self.loader_mc_var.get().strip(),
+                "loader_kind": self.loader_kind_var.get(),
+            }
+            p = config_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def make_button(self, parent: tk.Misc, text: str, command: Callable, kind: str = "normal",
+                    font_size: int = 10, padx: int = 12, pady: int = 6) -> tk.Button:
+        if kind == "accent":
+            bg, fg, hbg, hfg = C["accent"], "#ffffff", C["accent_hover"], "#ffffff"
+        else:
+            bg, fg, hbg, hfg = C["panel2"], C["text"], C["panel3"], C["text"]
+        is_accent = kind == "accent"
+        btn = tk.Button(parent, text=text, command=command, bg=bg, fg=fg,
+                        activebackground=hbg, activeforeground=hfg, relief="flat", bd=0,
+                        highlightthickness=0, cursor="hand2",
+                        font=(FONT_FAMILY, font_size, "bold" if is_accent else "normal"),
+                        padx=padx, pady=pady, disabledforeground=C["dim"])
+        btn._normal_bg = bg       # type: ignore[attr-defined]
+        btn._hover_bg = hbg       # type: ignore[attr-defined]
+        btn._normal_fg = fg       # type: ignore[attr-defined]
+        btn._hover_fg = hfg       # type: ignore[attr-defined]
+        btn._is_accent = is_accent  # type: ignore[attr-defined]
+
+        def on_enter(_e=None):
+            if str(btn["state"]) != "disabled":
+                btn.configure(bg=hbg, fg=hfg)
+
+        def on_leave(_e=None):
+            if str(btn["state"]) != "disabled":
+                btn.configure(bg=bg, fg=fg)
+
+        btn.bind("<Enter>", on_enter)
+        btn.bind("<Leave>", on_leave)
+        return btn
+
+    def _register_action_btn(self, btn: tk.Button) -> None:
+        self._action_btns.append(btn)
+
+    def _set_busy_ui(self, busy: bool) -> None:
+        """只切换「取消任务」按钮；下载/启动按钮保持可用，允许同时发起多个任务。"""
+        self.busy = busy
+        if busy:
+            self.btn_cancel.configure(state="normal", bg=C["panel2"], fg=C["text"], cursor="hand2")
+        else:
+            self.btn_cancel.configure(state="disabled", bg=C["panel"], fg=C["dim"], cursor="arrow")
+        for btn in self._action_btns:
+            try:
+                btn.configure(state="normal", bg=btn._normal_bg, fg=btn._normal_fg, cursor="hand2")  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------ 界面构建
+    def _build_ui(self) -> None:
+        self._build_header()
+        self._build_bottom()
+        self._build_notebook()
+
+    def _build_header(self) -> None:
+        header = tk.Frame(self.root, bg=C["bg"])
+        header.pack(fill="x", padx=18, pady=(12, 6))
+        if self.logo_img is not None:
+            tk.Label(header, image=self.logo_img, bg=C["bg"]).pack(side="left", padx=(0, 12))
+        txt = tk.Frame(header, bg=C["bg"])
+        txt.pack(side="left")
+        tk.Label(txt, text=APP_NAME, font=(FONT_FAMILY, 19, "bold"), fg=C["text"], bg=C["bg"]).pack(anchor="w")
+        tk.Label(txt, text="Minecraft 启动中心  ·  游戏与 Java 下载  ·  MOD 加载器  ·  默认简体中文",
+                 font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["bg"]).pack(anchor="w", pady=(1, 0))
+        engine = "网络引擎：requests" if USE_REQUESTS else "网络引擎：内置 urllib（requests 未安装，仍可正常使用）"
+        tk.Label(header, text=f"{engine}  ·  v{APP_VERSION}", font=(FONT_FAMILY, 9), fg=C["dim"],
+                 bg=C["bg"]).pack(side="right", anchor="s")
+
+    def _build_bottom(self) -> None:
+        bottom = tk.Frame(self.root, bg=C["bg"])
+        bottom.pack(side="bottom", fill="x", padx=18, pady=(6, 12))
+
+        row = tk.Frame(bottom, bg=C["bg"])
+        row.pack(fill="x")
+        self.pb = ttk.Progressbar(row, style="Dark.Horizontal.TProgressbar", mode="determinate",
+                                  maximum=100, value=0)
+        self.pb.pack(side="left", fill="x", expand=True, ipady=2)
+        self.lbl_percent = tk.Label(row, text="0.0%", width=7, anchor="e",
+                                    font=(FONT_FAMILY, 10, "bold"), fg=C["accent"], bg=C["bg"])
+        self.lbl_percent.pack(side="left", padx=(10, 10))
+        self.btn_cancel = self.make_button(row, "取消任务", self._on_cancel, font_size=9, padx=10, pady=4)
+        self.btn_cancel.configure(state="disabled", bg=C["panel"], fg=C["dim"], cursor="arrow")
+        self.btn_cancel.pack(side="left", padx=(0, 6))
+        btn_open = self.make_button(row, "打开当前目录", self._open_current_dir, font_size=9, padx=10, pady=4)
+        btn_open.pack(side="left", padx=(0, 6))
+        btn_clear = self.make_button(row, "清空日志", self._clear_log, font_size=9, padx=10, pady=4)
+        btn_clear.pack(side="left")
+
+        self.lbl_status = tk.Label(bottom, text="就绪 · 等待操作", anchor="w", font=(FONT_FAMILY, 9),
+                                   fg=C["muted"], bg=C["bg"])
+        self.lbl_status.pack(fill="x", pady=(6, 4))
+
+        log_wrap = tk.Frame(bottom, bg=C["border"], highlightthickness=1, highlightbackground=C["border"])
+        log_wrap.pack(fill="x")
+        self.log_text = tk.Text(log_wrap, height=6, bg=C["log_bg"], fg=C["text"], relief="flat", bd=0,
+                                wrap="word", state="disabled", font=(FONT_FAMILY, 9), padx=10, pady=7,
+                                insertbackground=C["text"], highlightthickness=0)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        lsb = ttk.Scrollbar(log_wrap, orient="vertical", command=self.log_text.yview,
+                            style="Dark.Vertical.TScrollbar")
+        self.log_text.configure(yscrollcommand=lsb.set)
+        lsb.pack(side="right", fill="y")
+        for tag, color in (("INFO", "#c9d0e3"), ("OK", "#62d67d"), ("WARN", "#e6b450"),
+                           ("ERROR", "#ff7070"), ("STEP", "#7da9ff"), ("DIM", "#7a829b")):
+            self.log_text.tag_configure(tag, foreground=color)
+
+    def _build_notebook(self) -> None:
+        self.nb = ttk.Notebook(self.root)
+        self.nb.pack(fill="both", expand=True, padx=14, pady=(0, 0))
+        self.tab_home = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_mc = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_loader = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_mod = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_java = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
+        self.nb.add(self.tab_home, text="  启动页  ")
+        self.nb.add(self.tab_mc, text="  Minecraft 下载  ")
+        self.nb.add(self.tab_loader, text="  MOD 加载器  ")
+        self.nb.add(self.tab_mod, text="  MOD 下载  ")
+        self.nb.add(self.tab_java, text="  Java 下载  ")
+        self._build_home_tab()
+        self._build_mc_tab()
+        self._build_loader_tab()
+        self._build_mod_tab()
+        self._build_java_tab()
+        try:
+            self.nb.select(self.tab_home)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ 启动页（首页）
+    def _build_home_tab(self) -> None:
+        tab = self.tab_home
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(1, weight=1)
+
+        hero = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        hero.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        hin = tk.Frame(hero, bg=C["panel"])
+        hin.pack(fill="x", padx=16, pady=10)
+        if self.logo_img is not None:
+            tk.Label(hin, image=self.logo_img, bg=C["panel"]).pack(side="left", padx=(0, 12))
+        htxt = tk.Frame(hin, bg=C["panel"])
+        htxt.pack(side="left", fill="x", expand=True)
+        tk.Label(htxt, text="Minecraft 启动中心", font=(FONT_FAMILY, 15, "bold"),
+                 fg=C["text"], bg=C["panel"]).pack(anchor="w")
+        tk.Label(htxt, text="默认简体中文  ·  选择游戏目录与版本一键离线启动  ·  支持 Fabric / Quilt / Forge / NeoForge 加载器",
+                 font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(1, 0))
+        self.lbl_home_summary = tk.Label(hin, text="正在检测…", font=(FONT_FAMILY, 8),
+                                        fg=C["muted"], bg=C["panel"], justify="right", wraplength=430)
+        self.lbl_home_summary.pack(side="right", anchor="center")
+
+        body = tk.Frame(tab, bg=C["bg"])
+        body.grid(row=1, column=0, sticky="nsew")
+        body.grid_columnconfigure(0, weight=3, uniform="homecol")
+        body.grid_columnconfigure(1, weight=2, uniform="homecol")
+        body.grid_rowconfigure(0, weight=1)
+
+        # ---- 左：游戏目录 + 已安装版本列表 ----
+        left = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        lhead = tk.Frame(left, bg=C["panel"])
+        lhead.pack(fill="x", padx=12, pady=(10, 4))
+        tk.Label(lhead, text="游戏目录", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.home_dir_cb = ui_combo(lhead, self.home_dir_var, [str(DEFAULT_MC_DIR)], width=24, state="normal")
+        self.home_dir_cb.pack(side="left", fill="x", expand=True, padx=(6, 6))
+        btn_add = self.make_button(lhead, "添加文件夹", self._on_home_add_folder, font_size=9, padx=8, pady=4)
+        btn_add.pack(side="left")
+        btn_ref = self.make_button(lhead, "刷新", self._on_home_refresh, font_size=9, padx=8, pady=4)
+        btn_ref.pack(side="left", padx=(6, 0))
+        tk.Label(left, text="可添加任意 .minecraft 文件夹（或它的上级目录）；程序会自动在该目录及其上级与常见位置查找 Java。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w",
+                 justify="left", wraplength=580).pack(fill="x", padx=12, pady=(0, 8))
+
+        vhead = tk.Frame(left, bg=C["panel"])
+        vhead.pack(fill="x", padx=12, pady=(0, 5))
+        tk.Label(vhead, text="已安装版本", font=(FONT_FAMILY, 11, "bold"), fg=C["text"],
+                 bg=C["panel"]).pack(side="left")
+        self.lbl_home_versions_count = tk.Label(vhead, text="正在检测…", font=(FONT_FAMILY, 9),
+                                                fg=C["muted"], bg=C["panel"])
+        self.lbl_home_versions_count.pack(side="right")
+        vwrap = tk.Frame(left, bg=C["panel"])
+        vwrap.pack(fill="both", expand=True, padx=(12, 0), pady=(0, 6))
+        self.home_versions_tree = ttk.Treeview(vwrap, columns=("loader", "java"),
+                                               show="tree headings", style="Dark.Treeview",
+                                               selectmode="browse", height=5)
+        self.home_versions_tree.heading("#0", text="版本名称（双击启动）", anchor="w")
+        self.home_versions_tree.column("#0", width=230, minwidth=150, stretch=True, anchor="w")
+        self.home_versions_tree.heading("loader", text="类型", anchor="w")
+        self.home_versions_tree.column("loader", width=82, minwidth=62, stretch=False, anchor="w")
+        self.home_versions_tree.heading("java", text="推荐 Java", anchor="w")
+        self.home_versions_tree.column("java", width=80, minwidth=64, stretch=False, anchor="w")
+        hsb = ttk.Scrollbar(vwrap, orient="vertical", command=self.home_versions_tree.yview,
+                            style="Dark.Vertical.TScrollbar")
+        self.home_versions_tree.configure(yscrollcommand=hsb.set)
+        self.home_versions_tree.pack(side="left", fill="both", expand=True)
+        hsb.pack(side="right", fill="y")
+
+        quick = tk.Frame(left, bg=C["panel"])
+        quick.pack(fill="x", padx=12, pady=(2, 10))
+        tk.Label(quick, text="快速下载：", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        for _txt, _key in (("Minecraft", "mc"), ("MOD 加载器", "loader"), ("MOD", "mod"), ("Java", "java")):
+            _b = self.make_button(quick, _txt, (lambda k=_key: self._select_tab(k)),
+                                  font_size=9, padx=8, pady=3)
+            _b.pack(side="left", padx=(0, 6))
+
+        # ---- 右：启动设置 ----
+        right = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        right.grid(row=0, column=1, sticky="nsew")
+        rin = tk.Frame(right, bg=C["panel"])
+        rin.pack(fill="both", expand=True, padx=14, pady=12)
+        tk.Label(rin, text="启动设置", font=(FONT_FAMILY, 11, "bold"), fg=C["text"],
+                 bg=C["panel"]).pack(anchor="w")
+        self.lbl_home_selected = tk.Label(rin, text="尚未选择版本", font=(FONT_FAMILY, 13, "bold"),
+                                         fg=C["text"], bg=C["panel"], anchor="w", justify="left")
+        self.lbl_home_selected.pack(fill="x", pady=(8, 2))
+        self.lbl_home_meta = tk.Label(rin, text="在左侧列表选择已安装版本，或先下载新版本。",
+                                     font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"],
+                                     anchor="w", justify="left", wraplength=370)
+        self.lbl_home_meta.pack(fill="x", pady=(0, 8))
+
+        # 底部按钮固定在最下方，避免窗口高度较小时被截断
+        self.btn_home_launch = self.make_button(rin, "启动游戏", self._on_home_launch,
+                                                kind="accent", font_size=13, padx=16, pady=9)
+        self.btn_home_launch.pack(side="bottom", fill="x")
+        self._register_action_btn(self.btn_home_launch)
+        hbtm = tk.Frame(rin, bg=C["panel"])
+        hbtm.pack(side="bottom", fill="x", pady=(0, 8))
+        btn_open = self.make_button(hbtm, "打开游戏目录", self._open_home_dir, font_size=9, padx=8, pady=4)
+        btn_open.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        btn_mc_cfg = self.make_button(hbtm, "更多启动设置", lambda: self._select_tab("mc"),
+                                      font_size=9, padx=8, pady=4)
+        btn_mc_cfg.pack(side="left", fill="x", expand=True, padx=(4, 0))
+
+        form = tk.Frame(rin, bg=C["panel"])
+        form.pack(fill="x", pady=(0, 4))
+        form.grid_columnconfigure(1, weight=1)
+        tk.Label(form, text="玩家名", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(
+            row=0, column=0, sticky="w", pady=4)
+        ui_entry(form, self.launch_player_var, width=14).grid(
+            row=0, column=1, sticky="ew", padx=(8, 0), ipady=4, pady=4)
+        tk.Label(form, text="最大内存 (MB)", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(
+            row=1, column=0, sticky="w", pady=4)
+        ui_entry(form, self.launch_mem_var, width=14).grid(
+            row=1, column=1, sticky="ew", padx=(8, 0), ipady=4, pady=4)
+        tk.Label(form, text="Java 版本", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(
+            row=2, column=0, sticky="w", pady=4)
+        self.home_java_cb = ui_combo(form, self.home_java_var,
+                                     ["自动选择（按游戏版本自动匹配）"], width=1, state="readonly")
+        self.home_java_cb.grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=4)
+        btn_java_find = self.make_button(form, "重新检测 Java", self._refresh_home_java,
+                                         font_size=9, padx=8, pady=3)
+        btn_java_find.grid(row=3, column=1, sticky="w", padx=(8, 0), pady=(2, 0))
+
+        self.lbl_home_java_hint = tk.Label(rin, text="启动时自动按游戏版本匹配最佳 Java。",
+                                          font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"],
+                                          anchor="w", justify="left", wraplength=370)
+        self.lbl_home_java_hint.pack(fill="x", pady=(6, 8))
+
+    # ------------------------------------------------------------------ Tab 1: MC
+    def _build_mc_tab(self) -> None:
+        tab = self.tab_mc
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_columnconfigure(1, weight=0)
+        tab.grid_rowconfigure(1, weight=1)
+
+        top = tk.Frame(tab, bg=C["bg"])
+        top.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+        tk.Label(top, text="下载源", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["bg"]).pack(side="left")
+        self.mc_source_cb = ui_combo(top, self.mc_source_var, MC_SOURCE_LABELS, width=27)
+        self.mc_source_cb.pack(side="left", padx=(6, 10))
+        btn_refresh = self.make_button(top, "刷新版本列表", self._on_mc_refresh, font_size=9, padx=10, pady=4)
+        btn_refresh.pack(side="left", padx=(0, 8))
+        btn_latest = self.make_button(top, "选中最新正式版", self._on_mc_pick_latest, font_size=9, padx=10, pady=4)
+        btn_latest.pack(side="left")
+        self.lbl_mc_latest = tk.Label(top, text="正在获取版本信息…", font=(FONT_FAMILY, 9),
+                                      fg=C["muted"], bg=C["bg"])
+        self.lbl_mc_latest.pack(side="right")
+
+        # ---- 左：版本列表 ----
+        left = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        left.grid(row=1, column=0, sticky="nsew", padx=(0, 12))
+
+        lf_head = tk.Frame(left, bg=C["panel"])
+        lf_head.pack(fill="x", padx=12, pady=(10, 6))
+        tk.Label(lf_head, text="版本列表", font=(FONT_FAMILY, 11, "bold"), fg=C["text"],
+                 bg=C["panel"]).pack(side="left")
+        self.lbl_mc_count = tk.Label(lf_head, text="正在获取版本列表…", font=(FONT_FAMILY, 9),
+                                     fg=C["muted"], bg=C["panel"])
+        self.lbl_mc_count.pack(side="right")
+
+        lf_filter = tk.Frame(left, bg=C["panel"])
+        lf_filter.pack(fill="x", padx=12, pady=(0, 8))
+        tk.Label(lf_filter, text="搜索", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.mc_search_entry = ui_entry(lf_filter, self.mc_search_var, width=18)
+        self.mc_search_entry.pack(side="left", padx=(6, 10), ipady=3)
+        tk.Label(lf_filter, text="类型", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.mc_type_cb = ui_combo(lf_filter, self.mc_type_var, MC_TYPE_FILTERS, width=10)
+        self.mc_type_cb.pack(side="left", padx=(6, 0))
+
+        tree_wrap = tk.Frame(left, bg=C["panel"])
+        tree_wrap.pack(fill="both", expand=True, padx=(12, 0), pady=(0, 12))
+        self.mc_tree = ttk.Treeview(tree_wrap, columns=("type", "time"), show="tree headings",
+                                    style="Dark.Treeview", selectmode="browse", height=12)
+        self.mc_tree.heading("#0", text="版本号", anchor="w")
+        self.mc_tree.column("#0", width=210, minwidth=120, stretch=True, anchor="w")
+        self.mc_tree.heading("type", text="类型", anchor="w")
+        self.mc_tree.column("type", width=95, minwidth=70, stretch=False, anchor="w")
+        self.mc_tree.heading("time", text="发布时间", anchor="w")
+        self.mc_tree.column("time", width=170, minwidth=110, stretch=False, anchor="w")
+        mc_sb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.mc_tree.yview,
+                              style="Dark.Vertical.TScrollbar")
+        self.mc_tree.configure(yscrollcommand=mc_sb.set)
+        self.mc_tree.pack(side="left", fill="both", expand=True)
+        mc_sb.pack(side="right", fill="y")
+
+        # ---- 右：版本详情 ----
+        right = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        right.grid(row=1, column=1, sticky="nsew")
+        inner = tk.Frame(right, bg=C["panel"])
+        inner.pack(fill="both", expand=True, padx=16, pady=8)
+
+        tk.Label(inner, text="版本详情", font=(FONT_FAMILY, 9, "bold"), fg=C["muted"],
+                 bg=C["panel"]).pack(anchor="w")
+        self.mc_detail_name = tk.Label(inner, text="请选择版本", font=(FONT_FAMILY, 17, "bold"),
+                                       fg=C["text"], bg=C["panel"], anchor="w")
+        self.mc_detail_name.pack(fill="x", pady=(1, 2))
+        self.mc_detail_sub = tk.Label(inner, text="在左侧列表中选择一个 Minecraft 版本", font=(FONT_FAMILY, 9),
+                                      fg=C["muted"], bg=C["panel"], anchor="w", justify="left", wraplength=330)
+        self.mc_detail_sub.pack(fill="x")
+        self.mc_detail_info = tk.Label(inner, text="", font=(FONT_FAMILY, 9), fg=C["text"], bg=C["panel"],
+                                       anchor="w", justify="left", wraplength=330)
+        self.mc_detail_info.pack(fill="x", pady=(4, 0))
+
+        tk.Frame(inner, bg=C["border"], height=1).pack(fill="x", pady=5)
+        tk.Label(inner, text="下载内容", font=(FONT_FAMILY, 9, "bold"), fg=C["muted"],
+                 bg=C["panel"]).pack(anchor="w")
+        chk = tk.Frame(inner, bg=C["panel"])
+        chk.pack(fill="x", pady=(2, 2))
+        ttk.Checkbutton(chk, text="客户端 client.jar", variable=self.mc_chk_client,
+                        style="Card.TCheckbutton").grid(row=0, column=0, sticky="w", padx=(0, 14), pady=1)
+        ttk.Checkbutton(chk, text="依赖库 libraries", variable=self.mc_chk_libs,
+                        style="Card.TCheckbutton").grid(row=0, column=1, sticky="w", pady=1)
+        ttk.Checkbutton(chk, text="资源文件 assets", variable=self.mc_chk_assets,
+                        style="Card.TCheckbutton").grid(row=1, column=0, sticky="w", padx=(0, 14), pady=1)
+        ttk.Checkbutton(chk, text="服务端 server.jar", variable=self.mc_chk_server,
+                        style="Card.TCheckbutton").grid(row=1, column=1, sticky="w", pady=1)
+
+        tk.Label(inner, text="游戏目录（.minecraft 结构）", font=(FONT_FAMILY, 9, "bold"), fg=C["muted"],
+                 bg=C["panel"]).pack(anchor="w", pady=(5, 2))
+        drow = tk.Frame(inner, bg=C["panel"])
+        drow.pack(fill="x")
+        self.mc_dir_entry = ui_entry(drow, self.mc_dir_var, width=1)
+        self.mc_dir_entry.pack(side="left", fill="x", expand=True, ipady=5)
+        btn_browse = self.make_button(drow, "浏览…", self._browse_mc_dir, font_size=9, padx=8, pady=4)
+        btn_browse.pack(side="left", padx=(6, 0))
+        tk.Label(inner, text="标准 .minecraft 结构，可被 HMCL / PCL2 等启动器直接识别。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], wraplength=330,
+                 justify="left").pack(anchor="w", pady=(3, 0))
+
+        tk.Frame(inner, bg=C["border"], height=1).pack(fill="x", pady=(5, 4))
+        tk.Label(inner, text="启动游戏（离线模式）", font=(FONT_FAMILY, 9, "bold"), fg=C["muted"],
+                 bg=C["panel"]).pack(anchor="w")
+        lrow1 = tk.Frame(inner, bg=C["panel"])
+        lrow1.pack(fill="x", pady=(4, 0))
+        tk.Label(lrow1, text="玩家名", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        ui_entry(lrow1, self.launch_player_var, width=10).pack(side="left", padx=(4, 10), ipady=2)
+        tk.Label(lrow1, text="最大内存(MB)", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        ui_entry(lrow1, self.launch_mem_var, width=6).pack(side="left", padx=(4, 0), ipady=2)
+        lrow2 = tk.Frame(inner, bg=C["panel"])
+        lrow2.pack(fill="x", pady=(4, 0))
+        tk.Label(lrow2, text="Java", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        ui_entry(lrow2, self.launch_java_var, width=1).pack(side="left", fill="x", expand=True, padx=(4, 4), ipady=2)
+        btn_jb = self.make_button(lrow2, "浏览…", self._browse_java_exe, font_size=9, padx=6, pady=3)
+        btn_jb.pack(side="left")
+        tk.Label(inner, text="Java 留空=自动匹配该版本所需 Java（含「Java 下载」目录）",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], wraplength=330,
+                 justify="left").pack(anchor="w", pady=(2, 0))
+        btn_row = tk.Frame(inner, bg=C["panel"])
+        btn_row.pack(fill="x", pady=(6, 0))
+        self.btn_mc_download = self.make_button(btn_row, "开始下载所选版本", self._on_mc_download,
+                                                kind="accent", font_size=10, padx=8, pady=6)
+        self.btn_mc_download.pack(side="left", fill="x", expand=True, padx=(0, 5))
+        self.btn_mc_launch = self.make_button(btn_row, "启动游戏", self._on_mc_launch,
+                                              kind="accent", font_size=10, padx=12, pady=6)
+        self.btn_mc_launch.pack(side="left")
+        self._register_action_btn(self.btn_mc_download)
+        self._register_action_btn(self.btn_mc_launch)
+
+    # ------------------------------------------------------------------ Tab 2: Java
+    # ------------------------------------------------------------------ MOD 加载器页
+    def _build_loader_tab(self) -> None:
+        tab = self.tab_loader
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(1, weight=1)
+
+        card = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        card.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        inner = tk.Frame(card, bg=C["panel"])
+        inner.pack(fill="x", padx=14, pady=10)
+        r1 = tk.Frame(inner, bg=C["panel"])
+        r1.pack(fill="x")
+        tk.Label(r1, text="Minecraft 版本", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.loader_mc_cb = ui_combo(r1, self.loader_mc_var, [], width=12, state="normal")
+        self.loader_mc_cb.pack(side="left", padx=(6, 12))
+        tk.Label(r1, text="MOD 加载器", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.loader_kind_cb = ui_combo(r1, self.loader_kind_var, LOADER_KINDS, width=10)
+        self.loader_kind_cb.pack(side="left", padx=(6, 12))
+        self.btn_loader_query = self.make_button(r1, "查询可用版本", self._on_loader_query,
+                                                 kind="accent", font_size=10, padx=16, pady=5)
+        self.btn_loader_query.pack(side="right")
+        self._register_action_btn(self.btn_loader_query)
+
+        r2 = tk.Frame(inner, bg=C["panel"])
+        r2.pack(fill="x", pady=(8, 0))
+        tk.Label(r2, text="游戏目录", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.loader_dir_entry = ui_entry(r2, self.mc_dir_var, width=1)
+        self.loader_dir_entry.pack(side="left", fill="x", expand=True, padx=(6, 6), ipady=4)
+        btn_browse = self.make_button(r2, "浏览…", self._on_loader_browse_dir, font_size=9, padx=8, pady=3)
+        btn_browse.pack(side="left")
+        tk.Label(inner, text="Fabric / Quilt：直接安装到 .minecraft（缺少基础版本会自动先下载）。Forge / NeoForge：下载官方安装器 .jar 到「PythonMC加载器」文件夹。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"]).pack(anchor="w", pady=(7, 0))
+
+        body = tk.Frame(tab, bg=C["bg"])
+        body.grid(row=1, column=0, sticky="nsew")
+        body.grid_columnconfigure(0, weight=11, uniform="loadercol")
+        body.grid_columnconfigure(1, weight=9, uniform="loadercol")
+        body.grid_rowconfigure(0, weight=1)
+
+        lcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        lcard.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        lhead = tk.Frame(lcard, bg=C["panel"])
+        lhead.pack(fill="x", padx=12, pady=(10, 6))
+        tk.Label(lhead, text="可用加载器版本", font=(FONT_FAMILY, 11, "bold"), fg=C["text"],
+                 bg=C["panel"]).pack(side="left")
+        self.lbl_loader_count = tk.Label(lhead, text="请选择版本与加载器后点击「查询可用版本」",
+                                         font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"])
+        self.lbl_loader_count.pack(side="right")
+        lwrap = tk.Frame(lcard, bg=C["panel"])
+        lwrap.pack(fill="both", expand=True, padx=(12, 0), pady=(0, 10))
+        self.loader_versions_tree = ttk.Treeview(lwrap, columns=("badge", "desc"),
+                                                show="tree headings", style="Dark.Treeview",
+                                                selectmode="browse", height=8)
+        self.loader_versions_tree.heading("#0", text="版本号（双击下载）", anchor="w")
+        self.loader_versions_tree.column("#0", width=150, minwidth=100, stretch=True, anchor="w")
+        self.loader_versions_tree.heading("badge", text="类型", anchor="w")
+        self.loader_versions_tree.column("badge", width=86, minwidth=66, stretch=False, anchor="w")
+        self.loader_versions_tree.heading("desc", text="说明", anchor="w")
+        self.loader_versions_tree.column("desc", width=210, minwidth=120, stretch=True, anchor="w")
+        lsb = ttk.Scrollbar(lwrap, orient="vertical", command=self.loader_versions_tree.yview,
+                            style="Dark.Vertical.TScrollbar")
+        self.loader_versions_tree.configure(yscrollcommand=lsb.set)
+        self.loader_versions_tree.pack(side="left", fill="both", expand=True)
+        lsb.pack(side="right", fill="y")
+
+        rcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        rcard.grid(row=0, column=1, sticky="nsew")
+        rinner = tk.Frame(rcard, bg=C["panel"])
+        rinner.pack(fill="both", expand=True, padx=14, pady=12)
+        tk.Label(rinner, text="下载与安装", font=(FONT_FAMILY, 11, "bold"), fg=C["text"],
+                 bg=C["panel"]).pack(anchor="w")
+        self.lbl_loader_title = tk.Label(rinner, text="尚未选择加载器版本", font=(FONT_FAMILY, 13, "bold"),
+                                        fg=C["text"], bg=C["panel"], anchor="w", justify="left", wraplength=340)
+        self.lbl_loader_title.pack(fill="x", pady=(10, 4))
+        self.lbl_loader_desc = tk.Label(rinner, text="选择左侧版本后，这里会显示下载与安装说明。",
+                                       font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"],
+                                       anchor="nw", justify="left", wraplength=340)
+        self.lbl_loader_desc.pack(fill="x")
+        self.lbl_loader_result = tk.Label(rinner, text="", font=(FONT_FAMILY, 8), fg=C["muted"],
+                                         bg=C["panel"], anchor="w", justify="left", wraplength=340)
+        self.lbl_loader_result.pack(fill="x", pady=(0, 8))
+        self.btn_loader_open = self.make_button(rinner, "打开游戏目录", self._on_loader_open_dir,
+                                                font_size=9, padx=10, pady=5)
+        self.btn_loader_open.pack(side="bottom", fill="x", pady=(8, 0))
+        self.btn_loader_install = self.make_button(rinner, "下载并安装所选加载器", self._on_loader_install,
+                                                   kind="accent", font_size=11, padx=14, pady=8)
+        self.btn_loader_install.pack(side="bottom", fill="x")
+        self._register_action_btn(self.btn_loader_install)
+
+    def _build_java_tab(self) -> None:
+        tab = self.tab_java
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(0, weight=1)
+
+        card = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        card.grid(row=0, column=0, sticky="new")
+        inner = tk.Frame(card, bg=C["panel"])
+        inner.pack(fill="x", padx=20, pady=16)
+
+        tk.Label(inner, text="Java 运行时下载（Eclipse Temurin JDK）", font=(FONT_FAMILY, 14, "bold"),
+                 fg=C["text"], bg=C["panel"]).pack(anchor="w")
+        tk.Label(inner, text="用于启动 Minecraft / 整合包 / 服务端  ·  包信息来自 Adoptium 官方接口  ·  下载优先走清华 TUNA 镜像并自动校验 SHA-256",
+                 font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(3, 14))
+
+        form = tk.Frame(inner, bg=C["panel"])
+        form.pack(fill="x")
+        form.grid_columnconfigure(1, weight=1)
+        form.grid_columnconfigure(3, weight=1)
+
+        tk.Label(form, text="Java 版本", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=6)
+        self.java_feature_cb = ui_combo(form, self.java_feature_var, ["正在获取可用版本…"], width=28)
+        self.java_feature_cb.grid(row=0, column=1, sticky="w", padx=(0, 24))
+        tk.Label(form, text="系统架构", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(
+            row=0, column=2, sticky="w", padx=(0, 8), pady=6)
+        self.java_arch_cb = ui_combo(form, self.java_arch_var, JAVA_ARCH_LABELS, width=22)
+        self.java_arch_cb.grid(row=0, column=3, sticky="w")
+
+        tk.Label(form, text="下载源", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(
+            row=1, column=0, sticky="w", padx=(0, 8), pady=6)
+        self.java_source_cb = ui_combo(form, self.java_source_var, JAVA_SOURCE_LABELS, width=28)
+        self.java_source_cb.grid(row=1, column=1, sticky="w", padx=(0, 24))
+        self.java_extract_chk = ttk.Checkbutton(form, text="下载后自动解压 ZIP 并定位 java.exe",
+                                                variable=self.java_extract_var, style="Card.TCheckbutton")
+        self.java_extract_chk.grid(row=1, column=2, columnspan=2, sticky="w", pady=6)
+
+        tk.Label(form, text="保存目录", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(
+            row=2, column=0, sticky="w", padx=(0, 8), pady=6)
+        dbox = tk.Frame(form, bg=C["panel"])
+        dbox.grid(row=2, column=1, columnspan=3, sticky="ew", pady=6)
+        self.java_dir_entry = ui_entry(dbox, self.java_dir_var, width=1)
+        self.java_dir_entry.pack(side="left", fill="x", expand=True, ipady=5)
+        btn_browse = self.make_button(dbox, "浏览…", lambda: self._ask_dir(self.java_dir_var, "选择 Java 保存目录"),
+                                      font_size=9, padx=8, pady=4)
+        btn_browse.pack(side="left", padx=(8, 0))
+
+        info_box = tk.Frame(inner, bg=C["panel2"], highlightthickness=1, highlightbackground=C["border"])
+        info_box.pack(fill="x", pady=(12, 0))
+        self.java_info = tk.Label(info_box, text="正在读取 Java 包信息…", font=(FONT_FAMILY, 9),
+                                  fg=C["text"], bg=C["panel2"], justify="left", anchor="w",
+                                  wraplength=1040)
+        self.java_info.pack(fill="x", padx=14, pady=10)
+
+        tk.Label(inner, text="常用对照：旧版整合包 → Java 8   ｜   MC 1.17 ~ 1.20.4 → Java 17   ｜   MC 1.20.5 之后 → Java 21 或 25（具体以「Minecraft 下载」页显示的所需 Java 为准）",
+                 font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"], justify="left",
+                 wraplength=1060).pack(anchor="w", pady=(12, 0))
+
+        arow = tk.Frame(inner, bg=C["panel"])
+        arow.pack(fill="x", pady=(14, 0))
+        self.btn_java_download = self.make_button(arow, "下载 Java", self._on_java_download,
+                                                  kind="accent", font_size=11, padx=18, pady=9)
+        self.btn_java_download.pack(side="left")
+        self._register_action_btn(self.btn_java_download)
+        tk.Label(arow, text="解压完成后会直接显示 java.exe 的完整路径，可直接填进启动器的 Java 设置。",
+                 font=(FONT_FAMILY, 9), fg=C["dim"], bg=C["panel"]).pack(side="left", padx=(12, 0))
+
+    # ------------------------------------------------------------------ Tab 3: MOD
+    def _build_mod_tab(self) -> None:
+        tab = self.tab_mod
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(1, weight=1)
+
+        scard = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        scard.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        sin = tk.Frame(scard, bg=C["panel"])
+        sin.pack(fill="x", padx=14, pady=10)
+        r1 = tk.Frame(sin, bg=C["panel"])
+        r1.pack(fill="x")
+        tk.Label(r1, text="关键词", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.mod_query_entry = ui_entry(r1, self.mod_query_var, width=24)
+        self.mod_query_entry.pack(side="left", padx=(6, 12), ipady=4)
+        tk.Label(r1, text="游戏版本", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.mod_gv_cb = ui_combo(r1, self.mod_gv_var, ["全部"], width=10, state="normal")
+        self.mod_gv_cb.pack(side="left", padx=(6, 12))
+        tk.Label(r1, text="加载器", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.mod_loader_cb = ui_combo(r1, self.mod_loader_var, MOD_LOADERS, width=9)
+        self.mod_loader_cb.pack(side="left", padx=(6, 12))
+        tk.Label(r1, text="排序", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.mod_sort_cb = ui_combo(r1, self.mod_sort_var, list(MOD_SORTS.keys()), width=9)
+        self.mod_sort_cb.pack(side="left", padx=(6, 12))
+        self.btn_mod_search = self.make_button(r1, "搜索", self._on_mod_search, kind="accent",
+                                               font_size=10, padx=18, pady=5)
+        self.btn_mod_search.pack(side="right")
+        tk.Label(sin, text="数据来源：Modrinth 公开接口  ·  英文关键词更准确，留空关键词可按筛选浏览热门 MOD  ·  勾选「自动下载必需前置」后会连同 Fabric API、Sodium 等依赖一起下载",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"]).pack(anchor="w", pady=(7, 0))
+
+        body = tk.Frame(tab, bg=C["bg"])
+        body.grid(row=1, column=0, sticky="nsew")
+        body.grid_columnconfigure(0, weight=11, uniform="modcol")
+        body.grid_columnconfigure(1, weight=13, uniform="modcol")
+        body.grid_rowconfigure(0, weight=1)
+
+        # ---- 左：搜索结果 ----
+        lcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        lcard.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        lhead = tk.Frame(lcard, bg=C["panel"])
+        lhead.pack(fill="x", padx=12, pady=(10, 6))
+        tk.Label(lhead, text="搜索结果", font=(FONT_FAMILY, 11, "bold"), fg=C["text"], bg=C["panel"]).pack(side="left")
+        self.lbl_mod_count = tk.Label(lhead, text="输入关键词后点击搜索", font=(FONT_FAMILY, 9),
+                                      fg=C["muted"], bg=C["panel"])
+        self.lbl_mod_count.pack(side="right")
+        lwrap = tk.Frame(lcard, bg=C["panel"])
+        lwrap.pack(fill="both", expand=True, padx=(12, 0), pady=(0, 6))
+        self.mod_results_tree = ttk.Treeview(lwrap, columns=("desc", "downloads", "loaders"),
+                                             show="tree headings", style="Dark.Treeview",
+                                             selectmode="extended", height=10)
+        self.mod_results_tree.heading("#0", text="MOD 名称（Ctrl/Shift 可多选）", anchor="w")
+        self.mod_results_tree.column("#0", width=150, minwidth=110, stretch=False, anchor="w")
+        self.mod_results_tree.heading("desc", text="简介", anchor="w")
+        self.mod_results_tree.column("desc", width=170, minwidth=80, stretch=True, anchor="w")
+        self.mod_results_tree.heading("downloads", text="下载量", anchor="e")
+        self.mod_results_tree.column("downloads", width=66, minwidth=58, stretch=False, anchor="e")
+        self.mod_results_tree.heading("loaders", text="加载器", anchor="w")
+        self.mod_results_tree.column("loaders", width=122, minwidth=80, stretch=False, anchor="w")
+        msb = ttk.Scrollbar(lwrap, orient="vertical", command=self.mod_results_tree.yview,
+                            style="Dark.Vertical.TScrollbar")
+        self.mod_results_tree.configure(yscrollcommand=msb.set)
+        self.mod_results_tree.pack(side="left", fill="both", expand=True)
+        msb.pack(side="right", fill="y")
+        bbar = tk.Frame(lcard, bg=C["panel"])
+        bbar.pack(fill="x", padx=12, pady=(0, 10))
+        self.btn_mod_batch = self.make_button(bbar, "同时下载选中的多个 MOD（各自取最新兼容版）",
+                                              self._on_mod_batch_download, kind="accent",
+                                              font_size=9, padx=8, pady=5)
+        self.btn_mod_batch.pack(fill="x")
+        self._register_action_btn(self.btn_mod_batch)
+
+        # ---- 右：项目详情与版本 ----
+        rcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        rcard.grid(row=0, column=1, sticky="nsew")
+        inner = tk.Frame(rcard, bg=C["panel"])
+        inner.pack(fill="both", expand=True, padx=14, pady=12)
+
+        head = tk.Frame(inner, bg=C["panel"])
+        head.pack(fill="x")
+        self.mod_icon_box = tk.Frame(head, bg=C["panel2"], width=56, height=56,
+                                     highlightthickness=1, highlightbackground=C["border"])
+        self.mod_icon_box.pack(side="left")
+        self.mod_icon_box.pack_propagate(False)
+        self.mod_icon_lbl = tk.Label(self.mod_icon_box, text="MOD", font=(FONT_FAMILY, 10, "bold"),
+                                     fg=C["dim"], bg=C["panel2"])
+        self.mod_icon_lbl.pack(fill="both", expand=True)
+        hinfo = tk.Frame(head, bg=C["panel"])
+        hinfo.pack(side="left", fill="x", expand=True, padx=(10, 0))
+        self.mod_title_lbl = tk.Label(hinfo, text="请选择左侧搜索结果", font=(FONT_FAMILY, 13, "bold"),
+                                      fg=C["text"], bg=C["panel"], anchor="w", justify="left", wraplength=380)
+        self.mod_title_lbl.pack(fill="x", anchor="w")
+        self.mod_meta_lbl = tk.Label(hinfo, text="", font=(FONT_FAMILY, 8), fg=C["muted"],
+                                     bg=C["panel"], anchor="w")
+        self.mod_meta_lbl.pack(fill="x", anchor="w", pady=(2, 0))
+        self.mod_desc_lbl = tk.Label(inner, text="搜索并选择一个 MOD 后，这里会显示可用版本列表。",
+                                     font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"], anchor="w",
+                                     justify="left", wraplength=480, height=2)
+        self.mod_desc_lbl.pack(fill="x", pady=(8, 4))
+
+        vrow = tk.Frame(inner, bg=C["panel"])
+        vrow.pack(fill="x", pady=(4, 3))
+        tk.Label(vrow, text="可用版本", font=(FONT_FAMILY, 9, "bold"), fg=C["muted"],
+                 bg=C["panel"]).pack(side="left")
+        self.mod_version_filter_lbl = tk.Label(vrow, text="", font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"])
+        self.mod_version_filter_lbl.pack(side="right")
+
+        vbox = tk.Frame(inner, bg=C["panel2"])
+        vbox.pack(fill="both", expand=True)
+        self.mod_versions_tree = ttk.Treeview(vbox, columns=("loader", "size", "type", "date"),
+                                              show="tree headings", style="Dark.Treeview",
+                                              selectmode="browse", height=3)
+        self.mod_versions_tree.heading("#0", text="版本号", anchor="w")
+        self.mod_versions_tree.column("#0", width=155, minwidth=100, stretch=True, anchor="w")
+        self.mod_versions_tree.heading("loader", text="加载器", anchor="w")
+        self.mod_versions_tree.column("loader", width=78, minwidth=60, stretch=False, anchor="w")
+        self.mod_versions_tree.heading("size", text="大小", anchor="e")
+        self.mod_versions_tree.column("size", width=68, minwidth=56, stretch=False, anchor="e")
+        self.mod_versions_tree.heading("type", text="类型", anchor="w")
+        self.mod_versions_tree.column("type", width=54, minwidth=46, stretch=False, anchor="w")
+        self.mod_versions_tree.heading("date", text="发布日期", anchor="w")
+        self.mod_versions_tree.column("date", width=82, minwidth=72, stretch=False, anchor="w")
+        vsb = ttk.Scrollbar(vbox, orient="vertical", command=self.mod_versions_tree.yview,
+                            style="Dark.Vertical.TScrollbar")
+        self.mod_versions_tree.configure(yscrollcommand=vsb.set)
+        self.mod_versions_tree.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="right", fill="y")
+
+        self.lbl_mod_version_hint = tk.Label(inner, text="", font=(FONT_FAMILY, 8), fg=C["dim"],
+                                             bg=C["panel"], anchor="w", justify="left", wraplength=520)
+        self.lbl_mod_version_hint.pack(fill="x", pady=(4, 0))
+
+        dest_row = tk.Frame(inner, bg=C["panel"])
+        dest_row.pack(fill="x", pady=(8, 0))
+        tk.Label(dest_row, text="保存到", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.mod_dir_entry = ui_entry(dest_row, self.mod_dir_var, width=1)
+        self.mod_dir_entry.pack(side="left", fill="x", expand=True, padx=(6, 6), ipady=4)
+        btn_browse = self.make_button(dest_row, "浏览…", lambda: self._ask_dir(self.mod_dir_var, "选择 MOD 保存目录"),
+                                      font_size=9, padx=8, pady=3)
+        btn_browse.pack(side="left")
+
+        orow = tk.Frame(inner, bg=C["panel"])
+        orow.pack(fill="x", pady=(8, 0))
+        ttk.Checkbutton(orow, text="自动下载必需前置依赖", variable=self.mod_auto_deps_var,
+                        style="Card.TCheckbutton").pack(side="left")
+        self.btn_mod_download = self.make_button(orow, "下载选中版本", self._on_mod_download,
+                                                 kind="accent", font_size=10, padx=14, pady=6)
+        self.btn_mod_download.pack(side="right")
+        self._register_action_btn(self.btn_mod_download)
+
+    # ------------------------------------------------------------------ 事件绑定
+    def _bind_events(self) -> None:
+        self.nb.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self.home_dir_cb.bind("<<ComboboxSelected>>", lambda e: self._on_home_dir_selected())
+        self.home_dir_cb.bind("<Return>", lambda e: self._on_home_dir_selected())
+        self.home_java_cb.bind("<<ComboboxSelected>>", lambda e: self._on_home_java_changed())
+        self.home_versions_tree.bind("<<TreeviewSelect>>", self._on_home_version_select)
+        self.home_versions_tree.bind("<Double-1>", lambda e: self._on_home_launch())
+        self.loader_kind_cb.bind("<<ComboboxSelected>>", lambda e: self._on_loader_kind_changed())
+        self.loader_versions_tree.bind("<<TreeviewSelect>>", self._on_loader_version_select)
+        self.loader_versions_tree.bind("<Double-1>", lambda e: self._on_loader_install())
+
+        self.mc_source_cb.bind("<<ComboboxSelected>>", lambda e: self._on_mc_source_changed())
+        self.mc_type_cb.bind("<<ComboboxSelected>>", lambda e: self._populate_mc_versions())
+        self.mc_search_entry.bind("<KeyRelease>", self._on_mc_search_key)
+        self.mc_tree.bind("<<TreeviewSelect>>", self._on_mc_tree_select)
+
+        self.java_feature_cb.bind("<<ComboboxSelected>>", lambda e: self._on_java_selection_changed())
+        self.java_arch_cb.bind("<<ComboboxSelected>>", lambda e: self._on_java_selection_changed())
+        self.java_source_cb.bind("<<ComboboxSelected>>", lambda e: self._on_java_source_changed())
+        self.java_extract_var.trace_add("write", lambda *a: self._update_java_btn_text())
+
+        self.mod_results_tree.bind("<<TreeviewSelect>>", self._on_mod_results_select)
+        self.mod_versions_tree.bind("<<TreeviewSelect>>", lambda e: self._on_mod_version_select())
+        self.mod_gv_cb.bind("<<ComboboxSelected>>", lambda e: self._on_mod_filter_changed())
+        self.mod_loader_cb.bind("<<ComboboxSelected>>", lambda e: self._on_mod_filter_changed())
+        self.mod_query_entry.bind("<Return>", self._on_mod_search)
+        self.mod_gv_cb.bind("<Return>", self._on_mod_search)
+
+    # ------------------------------------------------------------------ 队列与日志/进度
+    def _poll_queue(self) -> None:
+        try:
+            while True:
+                try:
+                    evt = self.queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._handle_event(evt)
+                except Exception:
+                    traceback.print_exc()
+        finally:
+            self.root.after(60, self._poll_queue)
+
+    def _handle_event(self, evt: tuple) -> None:
+        kind = evt[0]
+        if kind == "log":
+            self._append_log(evt[1], evt[2])
+        elif kind == "progress":
+            self._apply_progress(evt[1] if len(evt) > 1 else None)
+        elif kind == "done":
+            self._handle_done(evt[1])
+        elif kind == "mc_manifest":
+            self._handle_mc_manifest(evt[1])
+        elif kind == "mc_detail":
+            self._handle_mc_detail(evt[1])
+        elif kind == "java_releases":
+            self._handle_java_releases(evt[1])
+        elif kind == "java_meta":
+            self._handle_java_meta(evt[1])
+        elif kind == "mod_search":
+            self._handle_mod_search(evt[1])
+        elif kind == "mod_versions":
+            self._handle_mod_versions(evt[1])
+        elif kind == "mod_icon":
+            self._handle_mod_icon(evt[1])
+        elif kind == "mod_list_icon":
+            self._handle_mod_list_icon(evt[1])
+        elif kind == "launch_result":
+            self._handle_launch_result(evt[1])
+        elif kind == "home_java":
+            self._handle_home_java(evt[1])
+        elif kind == "loader_versions":
+            self._handle_loader_versions(evt[1])
+        elif kind == "loader_result":
+            self._handle_loader_result(evt[1])
+
+    def _append_log(self, level: str, msg: str) -> None:
+        ts = time.strftime("%H:%M:%S")
+        prefix = {"INFO": "•", "OK": "✔", "WARN": "!", "ERROR": "✘", "STEP": "▶", "DIM": "·"}.get(level, "•")
+        line = f"[{ts}] {prefix} {msg}\n"
+        try:
+            self.log_text.configure(state="normal")
+            self.log_text.insert("end", line, level if level in ("INFO", "OK", "WARN", "ERROR", "STEP", "DIM") else "INFO")
+            if int(self.log_text.index("end-1c").split(".")[0]) > 1500:
+                self.log_text.delete("1.0", "400.0")
+            self.log_text.see("end")
+            self.log_text.configure(state="disabled")
+        except Exception:
+            pass
+
+    def _clear_log(self) -> None:
+        try:
+            self.log_text.configure(state="normal")
+            self.log_text.delete("1.0", "end")
+            self.log_text.configure(state="disabled")
+            self._append_log("INFO", "日志已清空")
+        except Exception:
+            pass
+
+    def _apply_progress(self, task_id: Any = None) -> None:
+        snaps: List[Dict[str, Any]] = []
+        active_n = 0
+        for info in list(self.active_tasks.values()):
+            snap = info.get("progress")
+            if snap:
+                snaps.append(snap)
+                if int(snap.get("total") or 0) > 0 or int(snap.get("files_total") or 0) > 0:
+                    active_n += 1
+        if not snaps:
+            return
+        done = sum(int(x.get("done") or 0) for x in snaps)
+        total = sum(int(x.get("total") or 0) for x in snaps)
+        fd = sum(int(x.get("files_done") or 0) for x in snaps)
+        ft = sum(int(x.get("files_total") or 0) for x in snaps)
+        if total > 0:
+            pct = min(100.0, max(0.0, done * 100.0 / total))
+        elif ft > 0:
+            pct = min(100.0, max(0.0, fd * 100.0 / ft))
+        else:
+            pct = 0.0
+        now = time.time()
+        try:
+            self.pb.configure(value=pct)
+            self.lbl_percent.configure(text=f"{pct:.1f}%")
+        except Exception:
+            pass
+        dt = now - self._speed_time
+        if dt >= 0.5:
+            inst = (done - self._speed_bytes) / dt
+            if inst >= 0:
+                self._speed = inst if self._speed <= 0 else self._speed * 0.5 + inst * 0.5
+            self._speed_time = now
+            self._speed_bytes = done
+        parts = []
+        n_tasks = len(self.active_tasks)
+        if n_tasks > 1:
+            parts.append(f"同时 {n_tasks} 个任务（{active_n or n_tasks} 个下载中）")
+        if ft:
+            parts.append(f"文件 {fd:,}/{ft:,}")
+        if total:
+            parts.append(f"{fmt_bytes(done)} / {fmt_bytes(total)}")
+        if self._speed > 1024:
+            parts.append(f"{fmt_bytes(int(self._speed))}/s")
+        if n_tasks == 1:
+            for snap in reversed(snaps):
+                if snap.get("status"):
+                    parts.append(str(snap["status"]))
+                    break
+        elif snaps:
+            st = [str(x.get("status") or "").strip() for x in snaps if x.get("status")]
+            st = [x for x in st if x]
+            if st:
+                parts.append(st[-1])
+        try:
+            self.lbl_status.configure(text="  ·  ".join(parts) if parts else "就绪")
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ 任务控制
+    def _start_task(self, title: str, fn: Callable[[TaskContext], TaskResult]) -> None:
+        if self._cancelling:
+            if not self.no_popup:
+                messagebox.showinfo("提示", "正在取消任务，请等待取消完成后再开始新任务。", parent=self.root)
+            return
+        if len(self.active_tasks) >= MAX_CONCURRENT_TASKS:
+            msg = f"同时运行的任务已达上限（{MAX_CONCURRENT_TASKS} 个），请等待部分任务完成，或点击「取消任务」。"
+            if not self.no_popup:
+                messagebox.showinfo("提示", msg, parent=self.root)
+            return
+        if not self.active_tasks:
+            self.cancel_event = threading.Event()
+            self._speed = 0.0
+            self._speed_time = time.time()
+            self._speed_bytes = 0
+            self.pb.configure(mode="determinate", value=0)
+            self.lbl_percent.configure(text="0.0%")
+        self._task_seq += 1
+        task_id = self._task_seq
+        self.active_tasks[task_id] = {"title": title, "progress": {}, "ctx": None}
+        self.busy = True
+        self._set_busy_ui(True)
+        n_running = len(self.active_tasks)
+        status_tail = f"（同时 {n_running} 个任务）" if n_running > 1 else ""
+        self.lbl_status.configure(text=f"{title}：准备中…{status_tail}")
+        self._append_log("STEP", f"===== 开始：{title} =====")
+        cancel_event = self.cancel_event
+
+        def emit_for_task(evt: tuple) -> None:
+            kind = evt[0]
+            if kind == "log":
+                self.queue.put(("log", evt[1], f"[{title}] {evt[2]}"))
+            elif kind == "progress":
+                info = self.active_tasks.get(task_id)
+                if info is not None:
+                    info["progress"] = evt[1]
+                self.queue.put(("progress", task_id))
+
+        ctx = TaskContext(emit_for_task, cancel_event)
+        self.active_tasks[task_id]["ctx"] = ctx
+
+        def runner() -> None:
+            res = {"name": title, "task_id": task_id, "ok": True, "cancelled": False,
+                   "warning": False, "summary": ""}
+            try:
+                out = fn(ctx)
+                if isinstance(out, TaskResult):
+                    res["summary"] = out.summary
+                    res["warning"] = out.warning
+                elif out:
+                    res["summary"] = str(out)
+                else:
+                    res["summary"] = f"{title} 完成"
+            except TaskCancelled:
+                res["cancelled"] = True
+                res["ok"] = False
+                res["summary"] = "任务已取消"
+            except Exception as e:
+                res["ok"] = False
+                res["summary"] = f"{title} 失败：{friendly_error(e)}"
+                self.queue.put(("log", "ERROR", f"[{title}] 异常：{friendly_error(e)}"))
+                for line in traceback.format_exc().strip().splitlines()[-3:]:
+                    self.queue.put(("log", "DIM", line.strip()))
+            self.queue.put(("done", res))
+
+        threading.Thread(target=runner, name=f"pymc-task-{task_id}", daemon=True).start()
+
+    def _handle_done(self, res: Dict[str, Any]) -> None:
+        task_id = res.get("task_id")
+        self.active_tasks.pop(task_id, None)
+        remaining = len(self.active_tasks)
+        self.busy = remaining > 0
+        if not self.busy:
+            self._cancelling = False
+            self._set_busy_ui(False)
+        name = res.get("name") or "任务"
+        summary = res.get("summary") or "任务结束"
+        if res.get("cancelled"):
+            self._append_log("WARN", f"[{name}] 任务已取消")
+            if remaining > 0:
+                self._apply_progress(None)
+                return
+            self.lbl_status.configure(text="任务已取消")
+            self.lbl_percent.configure(text="0.0%")
+            self.pb.configure(value=0)
+            return
+        if res.get("ok"):
+            level = "WARN" if res.get("warning") else "OK"
+            self._append_log(level, f"[{name}] {summary}")
+            if remaining > 0:
+                self._apply_progress(None)
+                self.lbl_status.configure(
+                    text=f"[{name}] 完成 · 还有 {remaining} 个任务进行中 · {self.lbl_status.cget('text')}")
+                return
+            self.lbl_status.configure(text=summary if len(summary) <= 130 else summary[:127] + "…")
+            self.lbl_percent.configure(text="100.0%")
+            self.pb.configure(value=100)
+            if not self.no_popup:
+                if res.get("warning"):
+                    messagebox.showwarning("完成（有警告）", summary, parent=self.root)
+                else:
+                    messagebox.showinfo("完成", summary, parent=self.root)
+        else:
+            self._append_log("ERROR", f"[{name}] {summary}")
+            if remaining > 0:
+                self._apply_progress(None)
+                if not self.no_popup:
+                    messagebox.showerror("任务失败", summary, parent=self.root)
+                return
+            self.lbl_status.configure(text=summary if len(summary) <= 130 else summary[:127] + "…")
+            self.pb.configure(value=0)
+            if not self.no_popup:
+                messagebox.showerror("任务失败", summary, parent=self.root)
+
+    def _on_cancel(self) -> None:
+        if not self.active_tasks:
+            return
+        self._cancelling = True
+        self.cancel_event.set()
+        self.btn_cancel.configure(state="disabled", fg=C["dim"], bg=C["panel"], cursor="arrow")
+        n = len(self.active_tasks)
+        self.lbl_status.configure(text=f"正在取消全部 {n} 个任务…（等待当前文件中断）")
+        self._append_log("WARN", f"用户请求取消任务（共 {n} 个）…")
+
+    # ------------------------------------------------------------------ 路径工具
+    def _ask_dir(self, var: tk.StringVar, title: str) -> None:
+        cur = var.get().strip()
+        init = cur if cur and Path(cur).exists() else str(APP_HOME_DIR)
+        chosen = filedialog.askdirectory(title=title, initialdir=init, parent=self.root)
+        if chosen:
+            var.set(str(Path(chosen)))
+
+    def _browse_mc_dir(self) -> None:
+        self._ask_dir(self.mc_dir_var, "选择 .minecraft 游戏目录")
+
+    def _browse_java_exe(self) -> None:
+        cur = self.launch_java_var.get().strip()
+        init = str(Path(cur).parent) if cur and Path(cur).parent.exists() else str(APP_HOME_DIR)
+        chosen = filedialog.askopenfilename(
+            title="选择 java.exe（留空则自动查找）", initialdir=init, parent=self.root,
+            filetypes=[("java.exe", "java.exe"), ("Java 可执行文件", "java*.*"), ("所有文件", "*.*")])
+        if chosen:
+            self.launch_java_var.set(str(Path(chosen)))
+
+    def _open_current_dir(self) -> None:
+        try:
+            idx = self.nb.index(self.nb.select())
+        except Exception:
+            idx = 0
+        if idx == 0:
+            p = Path(self.mc_dir_var.get().strip() or str(DEFAULT_MC_DIR))
+        elif idx == 1:
+            p = Path(self.java_dir_var.get().strip() or str(DEFAULT_JAVA_DIR))
+        else:
+            p = Path(self.mod_dir_var.get().strip() or str(DEFAULT_MOD_DIR))
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            if hasattr(os, "startfile"):
+                os.startfile(str(p))  # type: ignore[attr-defined]
+            else:
+                webbrowser.open(p.as_uri())
+        except Exception as e:
+            self._append_log("ERROR", f"无法打开目录：{friendly_error(e)}")
+
+    # ------------------------------------------------------------------ 启动
+    def _startup(self) -> None:
+        self._append_log("STEP", f"欢迎使用 {APP_NAME} v{APP_VERSION}")
+        engine = "requests（已安装，bat 自动补齐生效）" if USE_REQUESTS else "内置 urllib（未安装 requests，仍可正常下载）"
+        self._append_log("INFO", f"网络引擎：{engine}")
+        self._append_log("DIM", f"默认下载根目录：{DEFAULT_BASE_DIR}")
+        self._append_log("DIM", "默认语言：简体中文  ·  已打开启动页")
+        self._refresh_home_dir_choices()
+        self._refresh_home_versions()
+        self._refresh_home_java()
+        self._reload_mc_manifest()
+        threading.Thread(target=self._java_releases_worker, daemon=True).start()
+
+    # ------------------------------------------------------------------ Minecraft
+    def _mc_source_key(self) -> str:
+        return MC_SOURCE_KEYS.get(self.mc_source_var.get(), "auto")
+
+    def _on_mc_source_changed(self) -> None:
+        self._append_log("INFO", f"Minecraft 下载源已切换为：{self.mc_source_var.get()}")
+        self._reload_mc_manifest()
+
+    def _reload_mc_manifest(self) -> None:
+        src = self._mc_source_key()
+        self.lbl_mc_count.configure(text="正在获取版本列表…")
+        threading.Thread(target=self._mc_manifest_worker, args=(src,), daemon=True).start()
+
+    def _on_mc_refresh(self) -> None:
+        self._append_log("STEP", f"正在刷新 Minecraft 版本列表（{MC_SOURCE_CN.get(self._mc_source_key(), '')}）…")
+        self._reload_mc_manifest()
+
+    def _mc_manifest_worker(self, src: str) -> None:
+        ctx = TaskContext(self.queue.put, threading.Event())
+        try:
+            data = fetch_mc_manifest(src, ctx=ctx)
+            self.queue.put(("mc_manifest", {"source": src, "data": data, "error": None}))
+        except Exception as e:
+            self.queue.put(("mc_manifest", {"source": src, "data": None, "error": friendly_error(e)}))
+
+    def _handle_mc_manifest(self, evt: Dict[str, Any]) -> None:
+        if evt.get("source") != self._mc_source_key():
+            return
+        if not evt.get("data"):
+            self.lbl_mc_count.configure(text="版本列表获取失败")
+            self.lbl_mc_latest.configure(text="获取失败，可点击「刷新版本列表」重试")
+            self._append_log("ERROR", f"获取 Minecraft 版本列表失败：{evt.get('error')}")
+            return
+        manifest = evt["data"]
+        self.mc_manifest = manifest
+        self.mc_manifest_map = {}
+        for v in manifest.get("versions") or []:
+            if isinstance(v, dict) and v.get("id"):
+                self.mc_manifest_map[v["id"]] = v
+        latest = manifest.get("latest") or {}
+        self.lbl_mc_latest.configure(text=f"最新正式版 {latest.get('release', '?')}  ·  最新快照 {latest.get('snapshot', '?')}")
+        self._append_log("OK", f"Minecraft 版本列表已加载：共 {len(self.mc_manifest_map)} 个版本（最新正式版 {latest.get('release', '?')}）")
+        self._update_mod_gv_choices(latest.get("release"))
+        self._update_loader_mc_choices(latest.get("release"))
+        self._populate_mc_versions()
+
+    def _update_mod_gv_choices(self, latest_release: Optional[str]) -> None:
+        releases: List[str] = []
+        for v in (self.mc_manifest or {}).get("versions") or []:
+            if isinstance(v, dict) and v.get("type") == "release" and v.get("id"):
+                releases.append(str(v["id"]))
+        values = ["全部"] + releases
+        try:
+            self.mod_gv_cb["values"] = values
+        except Exception:
+            pass
+        cur = self.mod_gv_var.get().strip()
+        if not cur:
+            self.mod_gv_var.set(latest_release or "全部")
+
+    def _populate_mc_versions(self) -> None:
+        self._mc_search_job = None
+        try:
+            self.mc_tree.delete(*self.mc_tree.get_children())
+        except Exception:
+            return
+        if not self.mc_manifest:
+            return
+        q = self.mc_search_var.get().strip().lower()
+        type_filter = self.mc_type_var.get()
+        want = {"全部类型": None, "正式版": "release", "快照": "snapshot", "远古版本": ("old_beta", "old_alpha")}.get(type_filter)
+        count = 0
+        for v in self.mc_manifest.get("versions") or []:
+            if not isinstance(v, dict):
+                continue
+            vid = str(v.get("id") or "")
+            if not vid:
+                continue
+            vtype = v.get("type") or ""
+            if q and q not in vid.lower():
+                continue
+            if want:
+                if isinstance(want, tuple):
+                    if vtype not in want:
+                        continue
+                elif vtype != want:
+                    continue
+                pass
+            label = MC_TYPE_CN.get(vtype, vtype or "未知")
+            date = str(v.get("releaseTime") or "").replace("T", " ")[:16]
+            try:
+                self.mc_tree.insert("", "end", iid=vid, text=vid, values=(label, date))
+                count += 1
+            except Exception:
+                pass
+        if count:
+            self.lbl_mc_count.configure(text=f"共 {count} 个版本")
+        else:
+            self.lbl_mc_count.configure(text="没有匹配的版本")
+        children = self.mc_tree.get_children()
+        if self.mc_current_vid and self.mc_current_vid in children:
+            self.mc_tree.selection_set(self.mc_current_vid)
+            self.mc_tree.see(self.mc_current_vid)
+        elif self.mc_current_vid:
+            self._clear_mc_detail()
+
+    def _clear_mc_detail(self) -> None:
+        self.mc_current_vid = None
+        try:
+            self.mc_detail_name.configure(text="请选择版本", fg=C["text"])
+            self.mc_detail_sub.configure(text="在左侧列表中选择一个 Minecraft 版本")
+            self.mc_detail_info.configure(text="")
+        except Exception:
+            pass
+
+    def _on_mc_search_key(self, _e=None) -> None:
+        if self._mc_search_job is not None:
+            try:
+                self.root.after_cancel(self._mc_search_job)
+            except Exception:
+                pass
+        self._mc_search_job = self.root.after(260, self._populate_mc_versions)
+
+    def _on_mc_pick_latest(self) -> None:
+        if not self.mc_manifest:
+            self._append_log("WARN", "版本列表尚未加载完成，请稍候再试。")
+            return
+        rel = (self.mc_manifest.get("latest") or {}).get("release")
+        if not rel:
+            return
+        children = self.mc_tree.get_children()
+        if rel not in children:
+            self.mc_search_var.set("")
+            self.mc_type_var.set(MC_TYPE_FILTERS[0])
+            self._populate_mc_versions()
+        try:
+            self.mc_tree.selection_set(rel)
+            self.mc_tree.see(rel)
+            self.mc_tree.focus(rel)
+        except Exception:
+            pass
+
+    def _on_mc_tree_select(self, _e=None) -> None:
+        sel = self.mc_tree.selection()
+        if not sel:
+            return
+        vid = sel[0]
+        self._request_mc_detail(vid)
+
+    def _request_mc_detail(self, vid: str) -> None:
+        entry = self.mc_manifest_map.get(vid)
+        if not entry:
+            return
+        self.mc_current_vid = vid
+        cached = self.mc_detail_cache.get(vid)
+        if cached:
+            self._show_mc_detail(vid, cached)
+            return
+        try:
+            self.mc_detail_name.configure(text=vid, fg=C["text"])
+            self.mc_detail_sub.configure(text="正在读取版本详情…")
+            self.mc_detail_info.configure(text="")
+        except Exception:
+            pass
+        threading.Thread(target=self._mc_detail_worker, args=(vid, entry.get("url"), self._mc_source_key()),
+                         daemon=True).start()
+
+    def _mc_detail_worker(self, vid: str, url: Optional[str], source: str) -> None:
+        try:
+            if not url:
+                raise DownloadError("该版本缺少 JSON 地址")
+            vj = fetch_json(mc_candidates(url, source), timeout=25)
+            if not isinstance(vj, dict):
+                raise DownloadError("版本 JSON 格式异常")
+            detail = summarize_mc_version(vj)
+            self.mc_detail_cache[vid] = detail
+            self.queue.put(("mc_detail", {"vid": vid, "data": detail, "error": None}))
+        except Exception as e:
+            self.queue.put(("mc_detail", {"vid": vid, "data": None, "error": friendly_error(e)}))
+
+    def _handle_mc_detail(self, evt: Dict[str, Any]) -> None:
+        if evt.get("vid") != self.mc_current_vid:
+            return
+        if evt.get("data"):
+            self._show_mc_detail(evt["vid"], evt["data"])
+        else:
+            try:
+                self.mc_detail_sub.configure(text=f"详情读取失败：{evt.get('error')}（仍可直接尝试下载）")
+            except Exception:
+                pass
+
+    def _show_mc_detail(self, vid: str, d: Dict[str, Any]) -> None:
+        self.mc_current_vid = vid
+        type_cn = MC_TYPE_CN.get(d.get("type") or "", d.get("type") or "未知")
+        jv = d.get("java")
+        java_txt = f"Java {jv}" if jv else "未知（旧版本通常为 Java 8）"
+        client_txt = fmt_bytes(d.get("client_size"))
+        asset_txt = fmt_bytes(d.get("asset_total")) if d.get("asset_total") is not None else "未知"
+        lines = [
+            f"所需 Java：{java_txt}    客户端：{client_txt}",
+            f"依赖库：{d.get('lib_count', 0)} 个（约 {fmt_bytes(d.get('lib_size'))}）",
+            f"资源文件：约 {asset_txt}" + ("" if d.get("has_server") else "    · 该版本无官方服务端"),
+        ]
+        try:
+            self.mc_detail_name.configure(text=vid, fg=C["text"])
+            self.mc_detail_sub.configure(text=f"发布时间：{d.get('release') or '未知'}  ·  类型：{type_cn}")
+            self.mc_detail_info.configure(text="\n".join(lines))
+        except Exception:
+            pass
+
+    def _on_mc_download(self) -> None:
+        vid = self.mc_current_vid
+        if not vid or vid not in self.mc_manifest_map:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先在左侧版本列表中选择一个 Minecraft 版本。", parent=self.root)
+            self._append_log("WARN", "尚未选择 Minecraft 版本。")
+            return
+        opts = {
+            "want_client": bool(self.mc_chk_client.get()),
+            "want_libs": bool(self.mc_chk_libs.get()),
+            "want_assets": bool(self.mc_chk_assets.get()),
+            "want_server": bool(self.mc_chk_server.get()),
+        }
+        if not any(opts.values()):
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请至少勾选一项下载内容。", parent=self.root)
+            return
+        dest = self.mc_dir_var.get().strip()
+        if not dest:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请填写游戏目录。", parent=self.root)
+            return
+        entry = self.mc_manifest_map[vid]
+        source = self._mc_source_key()
+
+        def task(ctx: TaskContext) -> TaskResult:
+            return run_mc_task(ctx, vid, entry, source, Path(dest), **opts)
+
+        self._start_task(f"Minecraft {vid} 下载", task)
+
+    def _on_mc_launch(self) -> None:
+        if self._launching:
+            self._append_log("WARN", "正在准备启动游戏，请稍候…")
+            return
+        dest = self.mc_dir_var.get().strip()
+        if not dest:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先填写游戏目录。", parent=self.root)
+            return
+        vid = self.mc_current_vid
+        installed = list_installed_mc_versions(dest)
+        if not vid or vid not in installed:
+            if installed:
+                vid = installed[0]
+                self._append_log("INFO", f"当前未选中已下载版本，自动选择最近下载的版本：{vid}")
+            else:
+                msg = "还没有已下载的 Minecraft 版本。请先在左侧选择版本，点击「开始下载所选版本」（至少勾选客户端、依赖库、资源文件）。"
+                if not self.no_popup:
+                    messagebox.showwarning("提示", msg, parent=self.root)
+                self._append_log("WARN", msg)
+                return
+        player = self.launch_player_var.get().strip() or "Player"
+        mem_text = self.launch_mem_var.get().strip() or "2048"
+        try:
+            mem = int(mem_text)
+        except (TypeError, ValueError):
+            if not self.no_popup:
+                messagebox.showwarning("提示", "最大内存请输入整数（MB），例如 2048。", parent=self.root)
+            return
+        if mem < 256 or mem > 65536:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "最大内存范围：256 ~ 65536 MB（例如 2048）。", parent=self.root)
+            return
+        java_exe = self.launch_java_var.get().strip()
+        java_dirs = []
+        jd = self.java_dir_var.get().strip()
+        if jd:
+            java_dirs.append(jd)
+        self._launching = True
+        self._append_log("STEP", f"准备启动 Minecraft {vid}（玩家 {player}，最大内存 {mem} MB）…")
+
+        def worker() -> None:
+            try:
+                plan = build_minecraft_launch(dest, vid, player_name=player, java_exe=java_exe or None,
+                                              max_mem_mb=mem, java_dirs=java_dirs)
+                proc = start_minecraft_game(plan, no_window=True)
+                self.queue.put(("launch_result", {"ok": True, "vid": vid, "pid": proc.pid,
+                                                  "plan": plan, "error": None}))
+            except Exception as e:
+                self.queue.put(("launch_result", {"ok": False, "vid": vid, "error": friendly_error(e)}))
+
+        threading.Thread(target=worker, name="pymc-launch", daemon=True).start()
+
+    def _handle_launch_result(self, evt: Dict[str, Any]) -> None:
+        self._launching = False
+        if evt.get("ok"):
+            plan = evt.get("plan") or {}
+            for w in plan.get("warnings") or []:
+                self._append_log("WARN", w)
+            summary = format_launch_plan(plan).replace("已启动", "启动成功")
+            pid = evt.get("pid")
+            self._append_log("OK", f"{summary} · 进程 PID {pid}")
+            self.lbl_status.configure(text=f"{summary} · PID {pid}")
+            if not self.no_popup:
+                log_path = Path(plan.get("game_dir") or "") / "logs" / "pythonmc_launch.log"
+                messagebox.showinfo("游戏已启动",
+                                    f"{summary}\n\n游戏进程 PID：{pid}\n日志输出：{log_path}\n\n游戏窗口稍后出现，首次启动可能需要等待几秒。",
+                                    parent=self.root)
+        else:
+            msg = f"启动 Minecraft {evt.get('vid') or ''} 失败：{evt.get('error')}"
+            self._append_log("ERROR", msg)
+            self.lbl_status.configure(text=msg if len(msg) <= 130 else msg[:127] + "…")
+            if not self.no_popup:
+                messagebox.showerror("启动失败", msg, parent=self.root)
+
+    # ------------------------------------------------------------------ Java
+    def _java_arch_value(self) -> str:
+        return JAVA_ARCH_KEYS.get(self.java_arch_var.get(), "x64")
+
+    def _java_source_value(self) -> str:
+        return JAVA_SOURCE_KEYS.get(self.java_source_var.get(), "auto")
+
+    def _java_feature_value(self) -> Optional[int]:
+        label = self.java_feature_var.get().strip()
+        f = getattr(self, "java_feature_map", {}).get(label)
+        if f:
+            return int(f)
+        m = re.search(r"Java\s*(\d+)", label)
+        if m:
+            return int(m.group(1))
+        return None
+
+    def _java_releases_worker(self) -> None:
+        try:
+            rel = fetch_adoptium_releases()
+            self.queue.put(("java_releases", {"data": rel, "error": None}))
+        except Exception as e:
+            self.queue.put(("java_releases", {"data": None, "error": friendly_error(e)}))
+
+    def _handle_java_releases(self, evt: Dict[str, Any]) -> None:
+        rel = evt.get("data")
+        if not rel:
+            self._append_log("WARN", f"获取 Adoptium 版本列表失败：{evt.get('error')}，已使用内置列表（Java 25 / 21 / 17 / 11 / 8）")
+            rel = {"available_lts_releases": [8, 11, 17, 21, 25], "most_recent_lts": 25, "most_recent_feature_release": None}
+        self._populate_java_features(rel)
+
+    def _populate_java_features(self, rel: Dict[str, Any]) -> None:
+        lts: List[int] = []
+        for x in rel.get("available_lts_releases") or []:
+            try:
+                lts.append(int(x))
+            except (TypeError, ValueError):
+                pass
+        lts = sorted(set(lts), reverse=True) or [25, 21, 17, 11, 8]
+        try:
+            most_lts = int(rel.get("most_recent_lts") or lts[0])
+        except (TypeError, ValueError):
+            most_lts = lts[0]
+        most_feat_raw = rel.get("most_recent_feature_release")
+
+        labels: List[str] = []
+        self.java_feature_map = {}
+
+        def add(feature: int, tag: str) -> None:
+            lbl = f"Java {feature}（{tag}）"
+            labels.append(lbl)
+            self.java_feature_map[lbl] = feature
+
+        if most_feat_raw is not None:
+            try:
+                mf = int(most_feat_raw)
+                if mf not in lts:
+                    add(mf, "最新功能版")
+            except (TypeError, ValueError):
+                pass
+        for f in lts:
+            add(f, "LTS · 最新 LTS" if f == most_lts else "LTS")
+        if not labels:
+            add(most_lts, "LTS")
+
+        try:
+            self.java_feature_cb["values"] = labels
+        except Exception:
+            pass
+        saved = self.cfg.get("java_feature")
+        pick: Optional[str] = None
+        try:
+            saved_int = int(saved) if saved is not None else None
+        except (TypeError, ValueError):
+            saved_int = None
+        if saved_int is not None:
+            for lbl, f in self.java_feature_map.items():
+                if f == saved_int:
+                    pick = lbl
+                    break
+        if pick is None:
+            for lbl, f in self.java_feature_map.items():
+                if f == most_lts:
+                    pick = lbl
+                    break
+        if pick is None:
+            pick = labels[0]
+        self.java_feature_var.set(pick)
+        self._request_java_meta()
+
+    def _on_java_selection_changed(self) -> None:
+        self._request_java_meta()
+
+    def _on_java_source_changed(self) -> None:
+        if self.java_meta_current is not None and self._java_meta_key == (self.java_meta_current.get("feature"), self.java_meta_current.get("arch")):
+            self._render_java_meta(self.java_meta_current)
+        else:
+            self._request_java_meta()
+
+    def _request_java_meta(self) -> None:
+        feature = self._java_feature_value()
+        if not feature:
+            return
+        arch = self._java_arch_value()
+        key = (feature, arch)
+        self._java_meta_key = key
+        self.java_meta_current = None
+        cached = self.java_meta_cache.get(key)
+        if cached:
+            self.java_meta_current = cached
+            self._render_java_meta(cached)
+            return
+        try:
+            self.java_info.configure(text=f"正在读取 Java {feature}（{arch}）的包信息…")
+            self.btn_java_download.configure(text=f"下载 Java {feature}")
+        except Exception:
+            pass
+        threading.Thread(target=self._java_meta_worker, args=(feature, arch), daemon=True).start()
+
+    def _java_meta_worker(self, feature: int, arch: str) -> None:
+        try:
+            meta = fetch_java_package(feature, arch)
+            self.queue.put(("java_meta", {"key": (feature, arch), "data": meta, "error": None}))
+        except Exception as e:
+            self.queue.put(("java_meta", {"key": (feature, arch), "data": None, "error": friendly_error(e)}))
+
+    def _handle_java_meta(self, evt: Dict[str, Any]) -> None:
+        if evt.get("key") != self._java_meta_key:
+            return
+        if not evt.get("data"):
+            feature, arch = evt.get("key") or (0, "")
+            try:
+                self.java_info.configure(
+                    text=f"未能获取 Java {feature}（{arch}）的包信息：{evt.get('error')}\n提示：可更换 Java 版本 / 架构，或直接点击下载重试。")
+            except Exception:
+                pass
+            return
+        meta = evt["data"]
+        self.java_meta_cache[evt["key"]] = meta
+        self.java_meta_current = meta
+        self._render_java_meta(meta)
+
+    def _render_java_meta(self, meta: Optional[Dict[str, Any]]) -> None:
+        if not meta:
+            return
+        src = self._java_source_value()
+        urls = java_download_urls(meta, src)
+        order = "  →  ".join("清华 TUNA 镜像" if "tuna.tsinghua" in u else "Adoptium 官方（GitHub）" for u in urls)
+        checksum = meta.get("checksum") or ""
+        lines = [
+            f"文件名：{meta.get('name')}",
+            f"版本：{meta.get('release_name') or meta.get('semver') or meta.get('feature')}    大小：{fmt_bytes(meta.get('size'))}",
+            f"下载顺序：{order}",
+        ]
+        if checksum:
+            lines.append(f"SHA-256：{checksum[:24]}…{checksum[-8:]}（下载完成后自动校验）")
+        try:
+            self.java_info.configure(text="\n".join(lines))
+        except Exception:
+            pass
+        self._update_java_btn_text()
+
+    def _update_java_btn_text(self) -> None:
+        try:
+            feat = self._java_feature_value()
+            if not feat:
+                self.btn_java_download.configure(text="下载 Java")
+            elif self.java_extract_var.get():
+                self.btn_java_download.configure(text=f"下载并解压 Java {feat}")
+            else:
+                self.btn_java_download.configure(text=f"下载 Java {feat} 压缩包")
+        except Exception:
+            pass
+
+    def _on_java_download(self) -> None:
+        feature = self._java_feature_value()
+        if not feature:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "Java 版本列表尚未加载完成，请稍候。", parent=self.root)
+            return
+        arch = self._java_arch_value()
+        source = self._java_source_value()
+        dest = self.java_dir_var.get().strip()
+        if not dest:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请选择 Java 保存目录。", parent=self.root)
+            return
+        auto_extract = bool(self.java_extract_var.get())
+
+        def task(ctx: TaskContext) -> TaskResult:
+            return run_java_task(ctx, feature, arch, source, Path(dest), auto_extract)
+
+        self._start_task(f"Java {feature} 下载", task)
+
+    # ------------------------------------------------------------------ MOD
+    def _on_mod_search(self, _e=None) -> None:
+        q = self.mod_query_var.get().strip()
+        gv = self.mod_gv_var.get().strip()
+        loader = self.mod_loader_var.get().strip()
+        sort = MOD_SORTS.get(self.mod_sort_var.get(), "relevance")
+        self.mod_search_token += 1
+        token = self.mod_search_token
+        self.lbl_mod_count.configure(text="搜索中…")
+        self._append_log("STEP", f"搜索 MOD：关键词「{q or '（空）'}」 游戏版本「{gv or '全部'}」 加载器「{loader or '全部'}」 排序「{self.mod_sort_var.get()}」")
+        threading.Thread(target=self._mod_search_worker, args=(token, q, gv, loader, sort), daemon=True).start()
+
+    def _mod_search_worker(self, token: int, q: str, gv: str, loader: str, sort: str) -> None:
+        try:
+            res = modrinth_search(q, gv, loader, sort, limit=30)
+            self.queue.put(("mod_search", {"token": token, "data": res, "error": None, "q": q}))
+        except Exception as e:
+            self.queue.put(("mod_search", {"token": token, "data": None, "error": friendly_error(e), "q": q}))
+
+    def _handle_mod_search(self, evt: Dict[str, Any]) -> None:
+        if evt.get("token") != self.mod_search_token:
+            return
+        try:
+            self.mod_results_tree.delete(*self.mod_results_tree.get_children())
+        except Exception:
+            pass
+        self.mod_hits = {}
+        self.mod_row_icons = {}
+        if self.mod_default_icon is None:
+            try:
+                self.mod_default_icon = make_block_icon(self.root, 1)
+            except Exception:
+                self.mod_default_icon = None
+        if not evt.get("data"):
+            self.lbl_mod_count.configure(text="搜索失败")
+            self._append_log("ERROR", f"MOD 搜索失败：{evt.get('error')}")
+            self._reset_mod_detail()
+            return
+        res = evt["data"]
+        hits = res.get("hits") or []
+        icon_jobs: List[Tuple[str, Dict[str, Any]]] = []
+        for i, h in enumerate(hits):
+            if not isinstance(h, dict):
+                continue
+            iid = f"hit_{i}"
+            self.mod_hits[iid] = h
+            desc = str(h.get("description") or "").replace("\n", " ").strip()
+            if len(desc) > 46:
+                desc = desc[:45] + "…"
+            cats = [str(x) for x in (h.get("categories") or [])]
+            loaders = " / ".join([x for x in cats if x in ("fabric", "forge", "neoforge", "quilt", "datapack", "paper", "spigot")]) or "—"
+            try:
+                self.mod_results_tree.insert("", "end", iid=iid, text=str(h.get("title") or h.get("slug") or "?"),
+                                             image=self.mod_default_icon if self.mod_default_icon is not None else "",
+                                             values=(desc, fmt_count(h.get("downloads")), loaders))
+            except Exception:
+                pass
+            if h.get("icon_url"):
+                icon_jobs.append((iid, h))
+        total = res.get("total_hits", len(hits))
+        self.lbl_mod_count.configure(text=f"共 {total:,} 个结果（显示前 {len(hits)} 个）" if isinstance(total, int) else f"显示 {len(hits)} 个结果")
+        self._append_log("OK", f"MOD 搜索完成：共 {total} 个匹配结果（列表图标自动加载，无需逐个预览）")
+        token = self.mod_search_token
+        if icon_jobs:
+            self._start_mod_list_icons(token, icon_jobs)
+        self._reset_mod_detail()
+        if self.mod_hits:
+            first = "hit_0"
+            try:
+                self.mod_results_tree.selection_set(first)
+                self.mod_results_tree.focus(first)
+                self._on_mod_results_select()
+            except Exception:
+                pass
+
+    def _start_mod_list_icons(self, token: int, icon_jobs: List[Tuple[str, Dict[str, Any]]]) -> None:
+        """后台并行下载搜索结果列表中每个 MOD 的图标。"""
+        jobs_copy = list(icon_jobs)
+
+        def worker() -> None:
+            def fetch(item: Tuple[str, Dict[str, Any]]) -> None:
+                iid, hit = item
+                url = hit.get("icon_url")
+                data = None
+                try:
+                    data = http_get_bytes(str(url), timeout=15, headers={"User-Agent": MODRINTH_UA})
+                except Exception:
+                    data = None
+                if data:
+                    pid = str(hit.get("project_id") or hit.get("slug") or "")
+                    if pid:
+                        self.mod_icon_cache[pid] = data
+                self.queue.put(("mod_list_icon", {"token": token, "iid": iid, "data": data}))
+
+            try:
+                with ThreadPoolExecutor(max_workers=6, thread_name_prefix="mod-icon") as ex:
+                    list(ex.map(fetch, jobs_copy))
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, name="mod-icons", daemon=True).start()
+
+    def _handle_mod_list_icon(self, evt: Dict[str, Any]) -> None:
+        if evt.get("token") != self.mod_search_token:
+            return
+        iid = evt.get("iid")
+        data = evt.get("data")
+        if not iid or not data or iid not in self.mod_hits:
+            return
+        img = make_mod_icon_photo(self.root, data, 20)
+        if img is None:
+            return
+        try:
+            self.mod_row_icons[iid] = img
+            self.mod_results_tree.item(iid, image=img)
+        except Exception:
+            pass
+
+    def _reset_mod_detail(self) -> None:
+        self.mod_current_pid = None
+        self.mod_current_project = None
+        self.mod_versions_list = []
+        self.mod_selected_version = None
+        self.mod_versions_token += 1  # 使旧请求失效
+        try:
+            self.mod_versions_tree.delete(*self.mod_versions_tree.get_children())
+            self.mod_icon_lbl.configure(image="", text="MOD")
+            self.mod_icon_lbl.image = None
+            self.mod_title_lbl.configure(text="请选择左侧搜索结果")
+            self.mod_meta_lbl.configure(text="")
+            self.mod_desc_lbl.configure(text="搜索并选择一个 MOD 后，这里会显示可用版本列表。")
+            self.mod_version_filter_lbl.configure(text="")
+            self.lbl_mod_version_hint.configure(text="")
+        except Exception:
+            pass
+
+    def _on_mod_results_select(self, _e=None) -> None:
+        sel = self.mod_results_tree.selection()
+        if not sel:
+            return
+        hit = self.mod_hits.get(sel[0])
+        if not hit:
+            return
+        pid = hit.get("project_id") or hit.get("slug")
+        if not pid:
+            return
+        if pid == self.mod_current_pid and self.mod_current_project is hit:
+            return
+        self.mod_current_pid = pid
+        self.mod_current_project = hit
+        self.mod_versions_list = []
+        self.mod_selected_version = None
+        self.mod_versions_token += 1
+        try:
+            self.mod_versions_tree.delete(*self.mod_versions_tree.get_children())
+            self.mod_icon_lbl.configure(image="", text="MOD")
+            self.mod_icon_lbl.image = None
+            self.mod_title_lbl.configure(text=str(hit.get("title") or pid))
+            self.mod_meta_lbl.configure(
+                text=f"作者：{hit.get('author') or '未知'}  ·  下载：{fmt_count(hit.get('downloads'))}  ·  关注：{fmt_count(hit.get('follows'))}")
+            desc = str(hit.get("description") or "").strip()
+            self.mod_desc_lbl.configure(text=desc or "（暂无简介）")
+            self.lbl_mod_version_hint.configure(text="正在获取可用版本列表…")
+        except Exception:
+            pass
+        icon_url = hit.get("icon_url")
+        cached_icon = self.mod_icon_cache.get(str(pid))
+        if cached_icon:
+            self._apply_mod_detail_icon(cached_icon)
+        elif icon_url:
+            threading.Thread(target=self._mod_icon_worker, args=(str(pid), icon_url), daemon=True).start()
+        self._refresh_mod_versions()
+
+    def _on_mod_filter_changed(self, _e=None) -> None:
+        if self.mod_current_pid:
+            self._refresh_mod_versions()
+
+    def _refresh_mod_versions(self) -> None:
+        pid = self.mod_current_pid
+        if not pid:
+            return
+        gv = self.mod_gv_var.get().strip()
+        loader = self.mod_loader_var.get().strip()
+        self.mod_versions_token += 1
+        token = self.mod_versions_token
+        self.mod_versions_list = []
+        self.mod_selected_version = None
+        try:
+            self.mod_versions_tree.delete(*self.mod_versions_tree.get_children())
+            self.lbl_mod_version_hint.configure(text="正在获取可用版本列表…")
+            self.mod_version_filter_lbl.configure(text=f"筛选：{gv or '全部'} · {loader or '全部'}")
+        except Exception:
+            pass
+        threading.Thread(target=self._mod_versions_worker, args=(token, pid, gv, loader), daemon=True).start()
+
+    def _mod_versions_worker(self, token: int, pid: str, gv: str, loader: str) -> None:
+        try:
+            versions = modrinth_versions(pid, gv, loader)
+            self.queue.put(("mod_versions", {"token": token, "pid": pid, "data": versions, "error": None}))
+        except Exception as e:
+            self.queue.put(("mod_versions", {"token": token, "pid": pid, "data": None, "error": friendly_error(e)}))
+
+    def _handle_mod_versions(self, evt: Dict[str, Any]) -> None:
+        if evt.get("token") != self.mod_versions_token:
+            return
+        if evt.get("pid") != self.mod_current_pid:
+            return
+        try:
+            self.mod_versions_tree.delete(*self.mod_versions_tree.get_children())
+        except Exception:
+            pass
+        self.mod_versions_list = []
+        self.mod_selected_version = None
+        if evt.get("data") is None:
+            try:
+                self.lbl_mod_version_hint.configure(text=f"获取版本列表失败：{evt.get('error')}")
+            except Exception:
+                pass
+            return
+        versions = evt["data"]
+        self.mod_versions_list = versions
+        for i, v in enumerate(versions):
+            if not isinstance(v, dict):
+                continue
+            try:
+                f = primary_mod_file(v)
+                size = fmt_bytes(f.get("size")) if f else "—"
+            except Exception:
+                size = "—"
+            loaders = ", ".join(str(x) for x in (v.get("loaders") or [])) or "—"
+            vtype = MOD_TYPE_CN.get(v.get("version_type") or "", v.get("version_type") or "—")
+            date = str(v.get("date_published") or "")[:10]
+            try:
+                self.mod_versions_tree.insert("", "end", iid=f"v{i}",
+                                              text=str(v.get("version_number") or v.get("name") or f"#{i}"),
+                                              values=(loaders, size, vtype, date))
+            except Exception:
+                pass
+        try:
+            if not versions:
+                self.lbl_mod_version_hint.configure(text="没有匹配当前筛选的版本：可把「游戏版本」或「加载器」改为「全部」后重试。")
+            else:
+                self.lbl_mod_version_hint.configure(text=f"共 {len(versions)} 个兼容版本，已默认选中最新版；可在列表中切换。")
+                self.mod_versions_tree.selection_set("v0")
+                self.mod_versions_tree.focus("v0")
+                self._on_mod_version_select()
+        except Exception:
+            pass
+
+    def _on_mod_version_select(self, _e=None) -> None:
+        sel = self.mod_versions_tree.selection()
+        if not sel:
+            return
+        s = str(sel[0])
+        if not s.startswith("v"):
+            return
+        try:
+            idx = int(s[1:])
+        except ValueError:
+            return
+        if 0 <= idx < len(self.mod_versions_list):
+            v = self.mod_versions_list[idx]
+            self.mod_selected_version = v
+            try:
+                f = primary_mod_file(v)
+                fname = str(f.get("filename") or "—")
+                fsize = fmt_bytes(f.get("size"))
+            except Exception:
+                fname, fsize = "—", "—"
+            deps = [d for d in (v.get("dependencies") or []) if isinstance(d, dict) and d.get("dependency_type") == "required"]
+            try:
+                self.lbl_mod_version_hint.configure(
+                    text=f"已选：{v.get('version_number') or v.get('name')}  ·  {fname}（{fsize}）  ·  前置 {len(deps)} 个")
+            except Exception:
+                pass
+
+    def _mod_icon_worker(self, pid: str, url: str) -> None:
+        data = None
+        try:
+            data = http_get_bytes(url, timeout=15, headers={"User-Agent": MODRINTH_UA})
+        except Exception:
+            data = None
+        if data:
+            self.mod_icon_cache[str(pid)] = data
+        self.queue.put(("mod_icon", {"pid": pid, "data": data}))
+
+    def _apply_mod_detail_icon(self, data: bytes) -> None:
+        img = make_mod_icon_photo(self.root, data, 52)
+        if img is None:
+            return
+        try:
+            self.mod_icon_lbl.configure(image=img, text="")
+            self.mod_icon_lbl.image = img  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+    def _handle_mod_icon(self, evt: Dict[str, Any]) -> None:
+        if evt.get("pid") != self.mod_current_pid or not evt.get("data"):
+            return
+        self._apply_mod_detail_icon(evt["data"])
+
+    def _on_mod_batch_download(self) -> None:
+        sel = list(self.mod_results_tree.selection())
+        if not sel:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先在左侧搜索结果中选中一个或多个 MOD（按住 Ctrl 或 Shift 可多选）。",
+                                       parent=self.root)
+            self._append_log("WARN", "尚未选择要批量下载的 MOD。")
+            return
+        dest = self.mod_dir_var.get().strip()
+        if not dest:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请选择 MOD 保存目录。", parent=self.root)
+            return
+        hits: List[Dict[str, Any]] = []
+        for iid in sel:
+            h = self.mod_hits.get(iid)
+            if h:
+                hits.append(h)
+        if not hits:
+            return
+        gv = self.mod_gv_var.get().strip()
+        loader = self.mod_loader_var.get().strip()
+        auto_deps = bool(self.mod_auto_deps_var.get())
+        dest_dir = Path(dest)
+
+        def task(ctx: TaskContext) -> TaskResult:
+            picked: List[Dict[str, Any]] = []
+            skipped: List[str] = []
+            q_gv = "" if gv in ("", "全部") else gv
+            q_ld = "" if loader in ("", "全部") else loader
+            total = len(hits)
+            for idx, h in enumerate(hits, 1):
+                if ctx.cancelled():
+                    raise TaskCancelled()
+                pid = str(h.get("project_id") or h.get("slug") or "")
+                title = str(h.get("title") or pid or "MOD")
+                ctx.log(f"[{idx}/{total}] 查询「{title}」的最新兼容版本…", "INFO")
+                ctx.set_status(f"查询版本 {idx}/{total}：{title}")
+                try:
+                    versions = modrinth_versions(pid, q_gv, q_ld, ctx=ctx)
+                    if not versions and q_ld:
+                        versions = modrinth_versions(pid, q_gv, "", ctx=ctx)
+                        if versions:
+                            ctx.log(f"「{title}」没有 {q_ld} 加载器版本，改用其它加载器的最新版本。", "WARN")
+                except TaskCancelled:
+                    raise
+                except Exception as e:
+                    ctx.log(f"「{title}」版本查询失败：{friendly_error(e)}", "WARN")
+                    skipped.append(title)
+                    continue
+                versions = [v for v in (versions or []) if isinstance(v, dict)]
+                if not versions:
+                    ctx.log(f"「{title}」在当前筛选条件下没有可用版本，已跳过。", "WARN")
+                    skipped.append(title)
+                    continue
+                picked.append({"title": title, "version": versions[0]})
+            if not picked:
+                raise DownloadError("选中的 MOD 都没有找到可用版本，请把「游戏版本」或「加载器」设为全部后重试。")
+            res = run_mod_batch_task(ctx, picked, gv, loader, dest_dir, auto_deps)
+            if skipped:
+                return TaskResult(res.summary, warning=True)
+            return res
+
+        self._start_task(f"批量下载 {len(hits)} 个 MOD", task)
+
+    def _on_mod_download(self) -> None:
+        v = self.mod_selected_version
+        if not v or not self.mod_current_pid:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先搜索，并在右侧「可用版本」列表中选择一个版本。", parent=self.root)
+            self._append_log("WARN", "尚未选择要下载的 MOD 版本。")
+            return
+        dest = self.mod_dir_var.get().strip()
+        if not dest:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请选择 MOD 保存目录。", parent=self.root)
+            return
+        gv = self.mod_gv_var.get().strip()
+        loader = self.mod_loader_var.get().strip()
+        auto_deps = bool(self.mod_auto_deps_var.get())
+        title = str((self.mod_current_project or {}).get("title") or self.mod_current_pid)
+        version = v
+
+        def task(ctx: TaskContext) -> TaskResult:
+            return run_mod_task(ctx, version, gv, loader, Path(dest), auto_deps, title)
+
+        self._start_task(f"MOD 下载：{title}", task)
+
+    # ------------------------------------------------------------------ 关闭
+    # ------------------------------------------------------------------ 启动页逻辑
+    def _select_tab(self, key: str) -> None:
+        tab = {"home": getattr(self, "tab_home", None),
+               "mc": getattr(self, "tab_mc", None),
+               "loader": getattr(self, "tab_loader", None),
+               "mod": getattr(self, "tab_mod", None),
+               "java": getattr(self, "tab_java", None)}.get(key)
+        if tab is not None:
+            try:
+                self.nb.select(tab)
+            except Exception:
+                pass
+
+    def _collect_known_mc_dirs(self) -> List[str]:
+        out: List[str] = []
+        seen = set()
+
+        def add(raw: Any) -> None:
+            p = normalize_mc_dir_path(raw)
+            if p is None:
+                return
+            text = str(p)
+            key = text.lower() if os.name == "nt" else text
+            if key in seen:
+                return
+            seen.add(key)
+            out.append(text)
+
+        add(self.home_dir_var.get().strip())
+        add(self.mc_dir_var.get().strip())
+        for raw in getattr(self, "mc_dirs", []):
+            add(raw)
+        for raw in discover_mc_game_dirs([]):
+            add(raw)
+        if not out:
+            out.append(str(DEFAULT_MC_DIR))
+        return out
+
+    def _refresh_home_dir_choices(self) -> None:
+        try:
+            self.home_dir_cb["values"] = self._collect_known_mc_dirs()
+        except Exception:
+            pass
+
+    def _remember_mc_dir(self, path: str) -> None:
+        p = normalize_mc_dir_path(path)
+        if p is None:
+            return
+        text = str(p)
+        key = text.lower() if os.name == "nt" else text
+        rest = [x for x in getattr(self, "mc_dirs", [])
+                if (x.lower() if os.name == "nt" else x) != key]
+        self.mc_dirs = [text] + rest[:15]
+
+    def _update_home_summary(self) -> None:
+        try:
+            d = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip() or str(DEFAULT_MC_DIR)
+            self.lbl_home_summary.configure(
+                text=f"已安装版本 {len(self.home_versions)} 个  ·  Java {len(self.home_java_items)} 个\n{d}")
+        except Exception:
+            pass
+
+    def _apply_home_dir(self, raw: str, refresh_java: bool = True) -> None:
+        p = normalize_mc_dir_path(raw)
+        if p is None:
+            self._append_log("WARN", "游戏目录为空或路径无效。")
+            return
+        text = str(p)
+        self.mc_dir_var.set(text)
+        self.home_dir_var.set(text)
+        self._remember_mc_dir(text)
+        self._refresh_home_dir_choices()
+        self._refresh_home_versions()
+        if refresh_java:
+            self._refresh_home_java()
+        self._save_config()
+
+    def _on_home_dir_selected(self) -> None:
+        self._apply_home_dir(self.home_dir_var.get().strip())
+
+    def _on_home_add_folder(self) -> None:
+        cur = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip()
+        init = cur if cur and Path(cur).exists() else str(APP_HOME_DIR)
+        chosen = filedialog.askdirectory(title="选择 Minecraft 游戏目录（.minecraft 或其上级目录）",
+                                         initialdir=init, parent=self.root)
+        if not chosen:
+            return
+        p = normalize_mc_dir_path(chosen)
+        if p is None:
+            return
+        self._append_log("INFO", f"已添加 MC 文件夹：{p}")
+        self._apply_home_dir(str(p))
+
+    def _on_home_refresh(self) -> None:
+        d = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip()
+        if not d:
+            d = str(DEFAULT_MC_DIR)
+        self._append_log("INFO", "正在刷新游戏目录、已安装版本与 Java 列表…")
+        self._apply_home_dir(d)
+
+    def _open_home_dir(self) -> None:
+        d = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip()
+        self._open_dir_path(d)
+
+    def _open_dir_path(self, raw: str) -> None:
+        if not str(raw or "").strip():
+            self._append_log("WARN", "游戏目录为空。")
+            return
+        p = normalize_mc_dir_path(raw) or Path(str(raw).strip())
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                os.startfile(str(p))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(p)])
+            else:
+                subprocess.Popen(["xdg-open", str(p)])
+        except Exception as e:
+            self._append_log("ERROR", f"无法打开目录：{friendly_error(e)}")
+
+    def _refresh_home_versions(self) -> None:
+        d = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip()
+        versions = list_installed_mc_versions(d) if d else []
+        self.home_versions = versions
+        try:
+            self.home_versions_tree.delete(*self.home_versions_tree.get_children())
+        except Exception:
+            self._update_home_summary()
+            return
+        for vid in versions[:200]:
+            info = detect_installed_version_info(d, vid)
+            try:
+                self.home_versions_tree.insert("", "end", iid=vid, text=vid,
+                                               values=(info.get("loader") or "原版",
+                                                       f"Java {info.get('java') or '?'}"))
+            except Exception:
+                pass
+        try:
+            self.lbl_home_versions_count.configure(
+                text=f"{len(versions)} 个版本" if versions else "暂无已安装版本")
+        except Exception:
+            pass
+        if versions:
+            target = self.home_selected_vid if self.home_selected_vid in versions else versions[0]
+            self.home_selected_vid = target
+            try:
+                self.home_versions_tree.selection_set(target)
+                self.home_versions_tree.see(target)
+            except Exception:
+                pass
+            self._update_home_selected_info(target)
+        else:
+            self.home_selected_vid = None
+            self._update_home_selected_info(None)
+        self._update_home_summary()
+
+    def _update_home_selected_info(self, vid: Optional[str]) -> None:
+        try:
+            if not vid:
+                self.lbl_home_selected.configure(text="尚未选择版本")
+                self.lbl_home_meta.configure(
+                    text="还没有已安装的 Minecraft 版本。\n可在左下角快速进入「Minecraft」下载，或在「MOD 加载器」页下载带加载器的版本。")
+                return
+            d = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip()
+            info = detect_installed_version_info(d, vid)
+            self.lbl_home_selected.configure(text=f"Minecraft {vid}")
+            meta = f"加载器：{info.get('loader') or '原版'}  ·  推荐 Java {info.get('java') or '?'}"
+            if info.get("base") and info.get("base") != vid:
+                meta += f"  ·  基础版本：{info.get('base')}"
+            self.lbl_home_meta.configure(text=meta)
+        except Exception:
+            pass
+
+    def _on_home_version_select(self, _e=None) -> None:
+        try:
+            sel = self.home_versions_tree.selection()
+        except Exception:
+            sel = ()
+        if not sel:
+            return
+        self.home_selected_vid = sel[0]
+        self._update_home_selected_info(sel[0])
+
+    def _refresh_home_java(self) -> None:
+        if getattr(self, "_home_java_busy", False):
+            return
+        self._home_java_busy = True
+        try:
+            self.lbl_home_java_hint.configure(text="正在自动查找 Java（游戏目录、runtime、常见 JDK 路径）…")
+        except Exception:
+            pass
+        mc_dir = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip()
+        extra: List[str] = []
+        jd = self.java_dir_var.get().strip()
+        if jd:
+            extra.append(jd)
+
+        def worker() -> None:
+            try:
+                installs = discover_java_installations(mc_dir, extra)
+                self.queue.put(("home_java", {"installs": installs, "error": None}))
+            except Exception as e:
+                self.queue.put(("home_java", {"installs": [], "error": friendly_error(e)}))
+
+        threading.Thread(target=worker, name="pymc-java-scan", daemon=True).start()
+
+    def _handle_home_java(self, evt: Dict[str, Any]) -> None:
+        self._home_java_busy = False
+        installs = evt.get("installs") or []
+        self.home_java_items = installs
+        auto_label = "自动选择（按游戏版本自动匹配）"
+        values = [auto_label]
+        mapping: Dict[str, str] = {auto_label: ""}
+        used = set()
+        for inst in installs:
+            path = str(inst.get("path") or "")
+            if not path:
+                continue
+            major = inst.get("major")
+            label = f"Java {major if major else '?'} · {path}"
+            base_label = label
+            n = 2
+            while label in used:
+                label = f"{base_label} ({n})"
+                n += 1
+            used.add(label)
+            values.append(label)
+            mapping[label] = path
+        self.home_java_map = mapping
+        try:
+            self.home_java_cb["values"] = values
+        except Exception:
+            pass
+        cur_path = self.launch_java_var.get().strip()
+        chosen = auto_label
+        if cur_path:
+            try:
+                ck = str(Path(cur_path).resolve()).lower() if os.name == "nt" else str(Path(cur_path).resolve())
+            except Exception:
+                ck = cur_path.lower() if os.name == "nt" else cur_path
+            for lab, pth in mapping.items():
+                if not pth:
+                    continue
+                try:
+                    pk = str(Path(pth).resolve()).lower() if os.name == "nt" else str(Path(pth).resolve())
+                except Exception:
+                    pk = pth.lower() if os.name == "nt" else pth
+                if pk == ck:
+                    chosen = lab
+                    break
+        try:
+            self.home_java_var.set(chosen)
+        except Exception:
+            pass
+        try:
+            if installs:
+                majors: List[int] = []
+                for inst in installs:
+                    m = inst.get("major")
+                    if m and m not in majors:
+                        majors.append(m)
+                majors.sort()
+                maj_txt = "、".join(f"Java {m}" for m in majors) or "版本未知"
+                self.lbl_home_java_hint.configure(
+                    text=f"已自动检测到 {len(installs)} 个 Java（{maj_txt}）。可在上方下拉框便捷切换版本，或保持自动匹配。")
+            else:
+                msg = evt.get("error")
+                self.lbl_home_java_hint.configure(
+                    text=("自动查找 Java 失败：" + str(msg)) if msg else
+                    "未检测到 Java。可在「Java 下载」页下载并解压，或把 Java 放到游戏目录的 Java / runtime 子文件夹后点击「重新检测 Java」。")
+        except Exception:
+            pass
+        self._update_home_summary()
+
+    def _on_home_java_changed(self) -> None:
+        label = self.home_java_var.get()
+        path = self.home_java_map.get(label, "")
+        self.launch_java_var.set(path)
+        if path:
+            self._append_log("INFO", f"已切换 Java 版本：{label}")
+            try:
+                self.lbl_home_java_hint.configure(text=f"已固定使用：{path}")
+            except Exception:
+                pass
+        else:
+            self._append_log("INFO", "Java 版本已切换为：自动匹配（按游戏版本选择最合适的 Java）")
+            try:
+                count = len(self.home_java_items)
+                self.lbl_home_java_hint.configure(
+                    text=f"启动时自动按游戏版本匹配最佳 Java（已检测到 {count} 个 Java）。")
+            except Exception:
+                pass
+        self._save_config()
+
+    def _on_tab_changed(self, _e=None) -> None:
+        try:
+            if self.nb.select() == str(self.tab_home):
+                cur_mc = self.mc_dir_var.get().strip()
+                p = normalize_mc_dir_path(cur_mc)
+                if p is not None and str(p) != self.home_dir_var.get().strip():
+                    self.home_dir_var.set(str(p))
+                self._refresh_home_dir_choices()
+                self._refresh_home_versions()
+                self._refresh_home_java()
+        except Exception:
+            pass
+
+    def _on_home_launch(self) -> None:
+        if self._launching:
+            self._append_log("WARN", "正在准备启动游戏，请稍候…")
+            return
+        d_raw = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip()
+        if not d_raw:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先选择或填写 Minecraft 游戏目录。", parent=self.root)
+            return
+        p = normalize_mc_dir_path(d_raw) or Path(d_raw)
+        d = str(p)
+        self.home_dir_var.set(d)
+        self.mc_dir_var.set(d)
+        versions = list_installed_mc_versions(d)
+        if not versions:
+            msg = "当前游戏目录还没有已下载的 Minecraft 版本。请先在「Minecraft 下载」页下载，或在「MOD 加载器」页下载 Fabric/Quilt 版本。"
+            if not self.no_popup:
+                messagebox.showwarning("提示", msg, parent=self.root)
+            self._append_log("WARN", msg)
+            return
+        vid = self.home_selected_vid if self.home_selected_vid in versions else versions[0]
+        self.home_selected_vid = vid
+        self.mc_current_vid = vid
+        self._append_log("INFO", f"启动页选择版本：{vid}（目录 {d}）")
+        self._on_mc_launch()
+
+    # ------------------------------------------------------------------ MOD 加载器逻辑
+    def _update_loader_mc_choices(self, latest_release: Optional[str]) -> None:
+        releases: List[str] = []
+        for v in (self.mc_manifest or {}).get("versions") or []:
+            if isinstance(v, dict) and v.get("type") == "release" and v.get("id"):
+                releases.append(str(v["id"]))
+        try:
+            self.loader_mc_cb["values"] = releases
+        except Exception:
+            pass
+        if not self.loader_mc_var.get().strip():
+            self.loader_mc_var.set(latest_release or (releases[0] if releases else ""))
+
+    def _on_loader_kind_changed(self) -> None:
+        kind = self.loader_kind_var.get()
+        try:
+            if loader_uses_installer(kind):
+                self.btn_loader_install.configure(text="下载官方安装器")
+            else:
+                self.btn_loader_install.configure(text="下载并安装所选加载器")
+        except Exception:
+            pass
+        self._append_log("INFO", f"已选择加载器：{kind}")
+
+    def _on_loader_browse_dir(self) -> None:
+        cur = self.mc_dir_var.get().strip()
+        p_cur = normalize_mc_dir_path(cur) if cur else None
+        init = str(p_cur) if p_cur and p_cur.is_dir() else str(APP_HOME_DIR)
+        chosen = filedialog.askdirectory(title="选择 Minecraft 游戏目录（.minecraft 或其上级目录）",
+                                         initialdir=init, parent=self.root)
+        if not chosen:
+            return
+        p = normalize_mc_dir_path(chosen)
+        if p is None:
+            return
+        text = str(p)
+        self.mc_dir_var.set(text)
+        self.home_dir_var.set(text)
+        self._remember_mc_dir(text)
+        self._refresh_home_dir_choices()
+        self._refresh_home_versions()
+        self._refresh_home_java()
+        self._save_config()
+        self._append_log("INFO", f"游戏目录已设置为：{text}")
+
+    def _on_loader_open_dir(self) -> None:
+        d = self.mc_dir_var.get().strip() or self.home_dir_var.get().strip()
+        self._open_dir_path(d)
+
+    def _on_loader_query(self) -> None:
+        kind = self.loader_kind_var.get()
+        mc = self.loader_mc_var.get().strip()
+        if not mc:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先选择或输入 Minecraft 游戏版本（例如 1.20.1）。", parent=self.root)
+            self._append_log("WARN", "尚未填写 Minecraft 版本，无法查询加载器。")
+            return
+        self.loader_token += 1
+        token = self.loader_token
+        self.loader_items = []
+        self.loader_selected = None
+        try:
+            self.loader_versions_tree.delete(*self.loader_versions_tree.get_children())
+        except Exception:
+            pass
+        try:
+            self.lbl_loader_count.configure(text=f"正在查询 {kind} 适用版本…")
+            self.lbl_loader_title.configure(text=f"{kind} · Minecraft {mc}")
+            self.lbl_loader_desc.configure(text="正在从官方接口获取可用版本列表，请稍候…")
+            self.lbl_loader_result.configure(text="")
+            self.btn_loader_query.configure(state="disabled")
+        except Exception:
+            pass
+        self._append_log("STEP", f"查询 {kind} 加载器版本（Minecraft {mc}）…")
+        threading.Thread(target=self._loader_versions_worker, args=(token, kind, mc), daemon=True).start()
+
+    def _loader_versions_worker(self, token: int, kind: str, mc: str) -> None:
+        ctx = TaskContext(self.queue.put, threading.Event())
+        try:
+            data = list_loader_versions(kind, mc, ctx=ctx)
+            self.queue.put(("loader_versions", {"token": token, "loader": kind, "mc": mc,
+                                                "data": data, "error": None}))
+        except Exception as e:
+            self.queue.put(("loader_versions", {"token": token, "loader": kind, "mc": mc,
+                                                "data": None, "error": friendly_error(e)}))
+
+    def _handle_loader_versions(self, evt: Dict[str, Any]) -> None:
+        if evt.get("token") != self.loader_token:
+            return
+        try:
+            self.btn_loader_query.configure(state="normal")
+        except Exception:
+            pass
+        kind = evt.get("loader") or self.loader_kind_var.get()
+        mc = evt.get("mc") or self.loader_mc_var.get().strip()
+        if not evt.get("data"):
+            err = evt.get("error") or "未知错误"
+            try:
+                self.lbl_loader_count.configure(text="未找到可用版本")
+                self.lbl_loader_title.configure(text=f"{kind} · Minecraft {mc}")
+                self.lbl_loader_desc.configure(text=f"查询失败：{err}")
+            except Exception:
+                pass
+            self._append_log("ERROR", f"查询 {kind} 版本失败：{err}")
+            return
+        self.loader_items = list(evt["data"])
+        self._populate_loader_versions(kind, mc)
+
+    def _populate_loader_versions(self, kind: str, mc: str) -> None:
+        try:
+            self.loader_versions_tree.delete(*self.loader_versions_tree.get_children())
+        except Exception:
+            return
+        for idx, item in enumerate(self.loader_items):
+            ver = str(item.get("version") or "")
+            badge = str(item.get("badge") or "可用")
+            if item.get("kind") == "installer":
+                desc = "官方 .jar 安装器（需 Java 运行）"
+            else:
+                desc = "一键安装到 .minecraft"
+            if idx == 0:
+                desc = "最新版本 · " + desc
+            try:
+                self.loader_versions_tree.insert("", "end", iid=str(idx), text=ver, values=(badge, desc))
+            except Exception:
+                pass
+        try:
+            self.lbl_loader_count.configure(text=f"共 {len(self.loader_items)} 个版本（最新在最上方）")
+        except Exception:
+            pass
+        if self.loader_items:
+            try:
+                self.loader_versions_tree.selection_set("0")
+                self.loader_versions_tree.focus("0")
+            except Exception:
+                pass
+            self._on_loader_version_select()
+        self._append_log("OK", f"已获取 {kind} 适用于 Minecraft {mc} 的 {len(self.loader_items)} 个版本")
+
+    def _on_loader_version_select(self, _e=None) -> None:
+        try:
+            sel = self.loader_versions_tree.selection()
+        except Exception:
+            sel = ()
+        if not sel:
+            return
+        try:
+            idx = int(sel[0])
+        except Exception:
+            return
+        if not (0 <= idx < len(self.loader_items)):
+            return
+        item = self.loader_items[idx]
+        self.loader_selected = item
+        kind = str(item.get("loader") or self.loader_kind_var.get())
+        mc = str(item.get("mc_version") or self.loader_mc_var.get().strip())
+        ver = str(item.get("version") or "")
+        installer = item.get("kind") == "installer"
+        try:
+            self.lbl_loader_title.configure(text=f"{kind} {ver}")
+        except Exception:
+            pass
+        if installer:
+            text = (f"适用于 Minecraft {mc} 的官方安装器。\n"
+                    f"点击「下载官方安装器」后保存到：\n游戏目录\\PythonMC加载器\\{kind}\\{item.get('filename') or ''}\n\n"
+                    f"下载完成后请用 Java 运行该安装器，选择「Install client」，安装目录选当前游戏目录。")
+            try:
+                self.btn_loader_install.configure(text="下载官方安装器")
+            except Exception:
+                pass
+        else:
+            text = (f"适用于 Minecraft {mc} 的 {kind} 加载器。\n"
+                    f"点击「下载并安装所选加载器」会直接写入 .minecraft：\n"
+                    f"创建可启动版本（约 {kind.lower()}-loader-{ver}-{mc}）并下载所需依赖库；\n"
+                    f"若尚未安装 Minecraft {mc} 基础版本，会自动先下载基础版本。")
+            try:
+                self.btn_loader_install.configure(text="下载并安装所选加载器")
+            except Exception:
+                pass
+        try:
+            self.lbl_loader_desc.configure(text=text)
+        except Exception:
+            pass
+
+    def _on_loader_install(self) -> None:
+        item = self.loader_selected
+        if not item:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先查询并选择一个加载器版本。", parent=self.root)
+            self._append_log("WARN", "尚未选择加载器版本。")
+            return
+        kind = str(item.get("loader") or self.loader_kind_var.get())
+        mc = str(item.get("mc_version") or self.loader_mc_var.get().strip())
+        ver = str(item.get("version") or "")
+        dest_raw = self.mc_dir_var.get().strip() or self.home_dir_var.get().strip()
+        if not dest_raw:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先填写游戏目录。", parent=self.root)
+            return
+        dest_path = normalize_mc_dir_path(dest_raw) or Path(dest_raw)
+        dest = str(dest_path)
+        self.mc_dir_var.set(dest)
+        self.home_dir_var.set(dest)
+        self._remember_mc_dir(dest)
+        self._refresh_home_dir_choices()
+        try:
+            self.lbl_loader_result.configure(text="任务已开始，进度见窗口底部日志。", fg=C["muted"])
+            self.lbl_loader_desc.configure(text="正在下载/安装，请耐心等待；可在窗口底部查看进度与日志。")
+        except Exception:
+            pass
+        loader_source = self._mc_source_key()
+        kind_type = item.get("kind")
+
+        def task(ctx: TaskContext) -> TaskResult:
+            res = run_loader_task(ctx, kind, mc, ver, dest_path, source=loader_source,
+                                  auto_base=True, item=item)
+            self.queue.put(("loader_result", {"ok": True, "loader": kind, "mc": mc, "version": ver,
+                                               "dest": dest, "kind": kind_type, "summary": res.summary}))
+            return res
+
+        self._start_task(f"{kind} {ver} 加载器下载", task)
+
+    def _handle_loader_result(self, evt: Dict[str, Any]) -> None:
+        if not evt.get("ok"):
+            return
+        kind = str(evt.get("loader") or "")
+        mc = str(evt.get("mc") or "")
+        ver = str(evt.get("version") or "")
+        dest = str(evt.get("dest") or "")
+        self._refresh_home_versions()
+        self._refresh_home_java()
+        if evt.get("kind") == "profile":
+            msg = f"{kind} {ver} 已安装到 Minecraft {mc}，可在「启动页」选择新版本直接启动。"
+            try:
+                self.lbl_loader_result.configure(text=f"✔ 已安装：{kind} {ver}\n{msg}", fg=C["green"])
+                self.lbl_loader_desc.configure(text=msg)
+            except Exception:
+                pass
+            self._append_log("OK", msg)
+            if not self.no_popup:
+                messagebox.showinfo("加载器安装完成", msg, parent=self.root)
+        else:
+            folder = Path(dest) / "PythonMC加载器" / kind
+            msg = (f"{kind} {ver} 官方安装器已下载到：\n{folder}\n\n"
+                   f"请用 Java 运行该目录下的安装器，选择「Install client」，安装目录选择：\n{dest}")
+            try:
+                self.lbl_loader_result.configure(text=f"✔ 安装器已下载：{kind} {ver}\n{msg}", fg=C["green"])
+                self.lbl_loader_desc.configure(text=msg)
+            except Exception:
+                pass
+            self._append_log("OK", f"{kind} 官方安装器已下载到 {folder}，请运行安装器并选择 Install client。")
+            if not self.no_popup:
+                messagebox.showinfo("安装器已下载", msg, parent=self.root)
+
+    def _on_close(self) -> None:
+        if self.busy:
+            if not self.no_popup:
+                if not messagebox.askyesno("退出确认", "下载任务仍在进行中，确定要退出吗？", parent=self.root):
+                    return
+            self.cancel_event.set()
+        self._save_config()
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+
+# ===========================================================================
+# 五、命令行自测与入口
+# ===========================================================================
+def run_selftest() -> int:
+    print(f"[selftest] Python {sys.version.split()[0]} | 网络引擎: {NET_ENGINE} | requests 已安装: {HAS_REQUESTS}")
+    ok = True
+    import tempfile
+
+    tmp = Path(tempfile.mkdtemp(prefix="pymc_selftest_"))
+    emit = lambda ev: (print(f"      [{ev[1]}] {ev[2]}") if ev[0] == "log" else None)
+    ctx = TaskContext(emit, threading.Event())
+    try:
+        print("[1/4] Minecraft：获取版本列表 / 1.8.9 客户端 + 依赖库 + 25 个资源文件 ...")
+        manifest = fetch_mc_manifest("auto", ctx=ctx)
+        versions = manifest.get("versions") or []
+        latest_rel = (manifest.get("latest") or {}).get("release")
+        print(f"      共 {len(versions)} 个版本，最新正式版 {latest_rel}")
+        assert versions and latest_rel
+        # 最新版本的规则/依赖解析（不下载全部）
+        latest_entry = next(v for v in versions if v["id"] == latest_rel)
+        latest_vj = fetch_json(mc_candidates(latest_entry["url"], "auto"), ctx=ctx)
+        latest_detail = summarize_mc_version(latest_vj)
+        print(f"      最新版 {latest_rel}: 需要 Java {latest_detail['java']} | 依赖库 {latest_detail['lib_count']} 个 | 资源约 {fmt_bytes(latest_detail['asset_total'])}")
+        assert latest_detail["lib_count"] > 0
+        assert len(build_mc_jobs(latest_vj, tmp / "latest", latest_rel, "auto")) > 0
+
+        entry = next((v for v in versions if v["id"] == "1.8.9"), None)
+        assert entry is not None, "manifest 中找不到 1.8.9"
+        vj = fetch_json(mc_candidates(entry["url"], "auto"), ctx=ctx)
+        detail = summarize_mc_version(vj)
+        print(f"      1.8.9: 需要 Java {detail['java']} | 依赖库 {detail['lib_count']} 个 | 客户端 {fmt_bytes(detail['client_size'])} | 资源约 {fmt_bytes(detail['asset_total'])}")
+        mc_dir = tmp / "mc"
+        res = run_mc_task(ctx, "1.8.9", entry, "auto", mc_dir, want_client=True, want_libs=True,
+                          want_assets=True, want_server=False, asset_limit=25)
+        print("      " + res.summary)
+        assert not res.warning, "MC 下载存在失败项"
+        assert (mc_dir / "versions" / "1.8.9" / "1.8.9.jar").is_file()
+        assert (mc_dir / "versions" / "1.8.9" / "1.8.9.json").is_file()
+        assert any((mc_dir / "libraries").iterdir())
+        asset_objects = list((mc_dir / "assets" / "objects").glob("*/*"))
+        # 多个资源名可能指向同一个哈希（去重后落盘文件数 <= 25），因此只检查数量范围
+        assert 10 <= len(asset_objects) <= 25, f"assets 数量异常: {len(asset_objects)}"
+        print(f"      校验通过：client.jar + libraries + {len(asset_objects)} 个去重后的 assets 已落盘")
+
+        print("[2/4] Java：Adoptium 版本列表 / 包信息 / 镜像可达性 ...")
+        rel = fetch_adoptium_releases()
+        lts = rel.get("available_lts_releases") or []
+        most_lts = rel.get("most_recent_lts")
+        print(f"      LTS: {lts} | 最新 LTS: {most_lts}")
+        meta = fetch_java_package(int(most_lts), "x64")
+        urls = java_download_urls(meta, "auto")
+        print(f"      Java {meta['feature']}: {meta['name']}（{fmt_bytes(meta['size'])}）")
+        print(f"      首选地址: {urls[0]}")
+        assert meta["name"].endswith(".zip") and meta.get("checksum") and len(meta["checksum"]) == 64
+        assert "tuna.tsinghua" in urls[0]
+        probe = http_get_bytes(urls[0], timeout=20, headers={"User-Agent": APP_UA, "Range": "bytes=0-1023"})
+        print(f"      清华镜像 Range 探测：返回 {len(probe)} 字节（HTTP 可达）")
+        assert len(probe) > 0
+
+        print("[3/4] MOD：Modrinth 搜索 / 版本列表 ...")
+        res = modrinth_search("iris shaders", "1.21.4", "Fabric", "relevance", limit=5)
+        hits = res.get("hits") or []
+        print(f"      命中 {res.get('total_hits')} 个；首个：{hits[0]['title'] if hits else '无'}")
+        iris_hit = next(h for h in hits if "iris" in str(h.get("title", "")).lower())
+        versions = modrinth_versions(iris_hit["project_id"], "1.21.4", "Fabric")
+        print(f"      Iris 兼容版本 {len(versions)} 个；最新：{versions[0]['version_number']}；依赖：{versions[0].get('dependencies')}")
+        assert versions
+
+        print("[4/4] MOD：下载本体 + 自动解析必需前置依赖 ...")
+        mod_dir = tmp / "mods"
+        res2 = run_mod_task(ctx, versions[0], "1.21.4", "Fabric", mod_dir, True, str(iris_hit["title"]))
+        print("      " + res2.summary)
+        assert not res2.warning, "MOD 下载存在失败项"
+        files = sorted(p.name for p in mod_dir.glob("*.jar"))
+        print("      落盘文件：" + "、".join(files))
+        assert any("iris" in f.lower() for f in files), "未找到 Iris 本体"
+        assert len(files) >= 2, "未自动下载必需前置依赖"
+        print("[selftest] 全部通过 ✔")
+    except Exception as e:
+        ok = False
+        print("[selftest] 失败：", friendly_error(e))
+        traceback.print_exc()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return 0 if ok else 1
+
+
+def main() -> None:
+    if "--selftest" in sys.argv:
+        sys.exit(run_selftest())
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+    root = tk.Tk()
+    app = PythonMCApp(root)
+    start_tab = os.environ.get("PYMC_START_TAB", "").strip().lower()
+    if start_tab in ("home", "mc", "loader", "java", "mod"):
+        idx = {"home": 0, "mc": 1, "loader": 2, "mod": 3, "java": 4}[start_tab]
+        root.after(120, lambda: app.nb.select(idx))
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

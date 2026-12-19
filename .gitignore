@@ -1,0 +1,14 @@
+# 构建产物与本地发布文件
+*.exe
+*.msi
+*.zip
+下载/
+build/
+dist/
+*.spec
+*.log
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+.pytest_cache/
