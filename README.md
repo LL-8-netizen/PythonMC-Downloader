@@ -1,4 +1,5 @@
-# PythonMC 全能下载器
+#
+ PythonMC 全能下载器
 
 <img src="assets/grass_block.png" width="80" alt="草方块图标">
 
@@ -57,11 +58,11 @@ python 源码\PythonMC全能下载器_命令行版.py
 
 也可以双击 `启动_自动补齐Python插件.bat`：脚本会检测系统与已安装的 Python，自动选择合适版本并补齐 `requests` 插件。
 
-自测：
 
-```powershell
-python 源码\PythonMC全能下载器.py --selftest
-python 源码\PythonMC全能下载器_命令行版.py --selftest
+
+
+
+
 ```
 
 ## 打包为独立 EXE
@@ -86,7 +87,7 @@ pyinstaller --noconfirm --clean --onefile --console --name PythonMC前置补丁�
 
 MSI 由 WiX Toolset 5 生成，只包含主程序 EXE、命令行版 EXE 和启动脚本，不打包 `源码` 目录。
 
-## Windows 7 / 8 / 8.1 说明
+│   └── grass_block.png                 # README 图标预览 Windows 7 / 8 / 8.1 说明
 
 1. 先运行 `PythonMC前置补丁助手.exe`，按提示检测并安装缺失的系统补丁。
 2. 补丁安装完成（或需要重启后由 RunOnce 自动继续）后，助手会自动打开同目录的 `PythonMC全能下载器_安装包.msi`。
@@ -95,8 +96,11 @@ MSI 由 WiX Toolset 5 生成，只包含主程序 EXE、命令行版 EXE 和启�
 └── .gitignore```
 
 （以上内容由AI生成）
+
 ##其实补齐Python的.bat文件可以下Python，exe已经自带Python3.7.5了，也带了一些补丁，不是精简版一般来说不用补齐补丁##
+
 它带有类似 PCL 的启动页，会自动寻找游戏目录和 Java，也能安装 Fabric、Quilt、Forge、NeoForge 加载器。另外还有一个供低配电脑使用的命令行版
+
 我还有PCL的老版本链接：https://pan.baidu.com/s/1HRTir62eAIWBOORLO0WBdg?pwd=yswh 提取码: yswh（百度网盘的，不用单独输提前码）
 
 本项目使用 [MIT License](LICENSE) 开源。
