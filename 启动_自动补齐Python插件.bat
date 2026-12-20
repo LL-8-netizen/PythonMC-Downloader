@@ -48,14 +48,38 @@ if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" set "ARCH=64"
 if /i "%PROCESSOR_ARCHITEW6432%"=="AMD64" set "ARCH=64"
 if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "ARCH=64"
 
+echo.
+echo  ============================================================
+echo   PythonMC 全能下载器 - 启动准备
+echo  ============================================================
+call :boot_bar 8 "正在初始化启动环境"
+call :boot_bar 20 "正在检测 Windows 系统版本"
 call :detect_os
 if !OS_CLASS! LSS 0 goto :unsupported_os
+call :boot_bar 45 "正在检测浏览器环境"
 call :detect_browsers
 call :detect_browser
+call :boot_bar 68 "正在检测 Python 环境"
 call :detect_pythons
+call :boot_bar 84 "正在选择适合当前系统的 Python 版本"
 call :recommend_for_os
 call :apply_version
+call :boot_bar 100 "检测完成，正在进入启动菜单"
 goto :show_plan
+
+rem ============================================================
+rem  启动进度条（30 格）
+rem ============================================================
+:boot_bar
+setlocal EnableDelayedExpansion
+set "BP_PCT=%~1"
+set "BP_TEXT=%~2"
+set /a BP_FILL=BP_PCT * 30 / 100
+set /a BP_LEFT=30 - BP_FILL
+set "BP_F1=!BAR_FULL:~0,%BP_FILL%!"
+set "BP_E1=!BAR_EMPTY:~0,%BP_LEFT%!"
+echo   [!BP_F1!!BP_E1!] !BP_PCT!%%  !BP_TEXT!
+endlocal & exit /b 0
 
 rem ============================================================
 rem  系统版本检测
@@ -1013,10 +1037,14 @@ endlocal & exit /b 1
 
 :launch_cli
 if not exist "!CLI_APP_PATH!" goto :lc_missing
+call :boot_bar 15 "正在检查命令行版程序文件"
+call :boot_bar 42 "正在准备命令行版运行环境"
 echo.
 echo 正在启动 PythonMC 全能下载器（命令行版）...
+call :boot_bar 72 "正在加载命令行版主程序"
 echo 提示：进入后按数字键选择功能，按 0 退出；下载中可按 Ctrl+C 取消任务。
 cd /d "!SCRIPT_DIR!"
+call :boot_bar 92 "启动完成，正在进入命令行版"
 "%PY_EXE%" "!CLI_APP_PATH!"
 exit /b 0
 :lc_missing
@@ -1026,19 +1054,26 @@ exit /b 1
 
 :launch_app
 if not exist "!APP_PATH!" goto :la_missing
+call :boot_bar 18 "正在检查 tkinter 界面库"
 echo.
 echo 正在检查 tkinter 界面库...
 "%PY_EXE%" -c "import tkinter" >nul 2>&1
 if errorlevel 1 goto :la_notk
+call :boot_bar 48 "正在准备启动 PythonMC 全能下载器"
 echo 正在启动 PythonMC 全能下载器 ...
 if defined PYW_EXE goto :la_pyw
 cd /d "!SCRIPT_DIR!"
+call :boot_bar 78 "正在加载主界面，请稍候"
 "%PY_EXE%" "!APP_PATH!"
 exit /b 0
 :la_pyw
+call :boot_bar 65 "正在创建程序主窗口"
 start "" /D "!SCRIPT_DIR!" "!PYW_EXE!" "!APP_PATH!"
+call :boot_bar 82 "正在等待主窗口出现"
+ping -n 2 127.0.0.1 >nul
+call :boot_bar 100 "已启动，本窗口将自动关闭"
 echo 已启动，窗口稍后出现。本窗口将自动关闭。
-ping -n 3 127.0.0.1 >nul
+ping -n 2 127.0.0.1 >nul
 exit /b 0
 :la_missing
 echo [错误] 找不到主程序文件：!APP_PATH!

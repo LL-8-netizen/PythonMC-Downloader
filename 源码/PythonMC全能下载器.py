@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -1836,17 +1836,28 @@ def _expand_launch_entries(entries: Any, repl: Dict[str, str], os_name: str, os_
 def build_minecraft_launch(game_dir: Any, version_id: str, player_name: str = "Player",
                            java_exe: Optional[str] = None, max_mem_mb: int = 2048,
                            min_mem_mb: Optional[int] = None,
-                           java_dirs: Optional[List[Any]] = None) -> Dict[str, Any]:
+                           java_dirs: Optional[List[Any]] = None,
+                           progress_cb: Optional[Callable[[int, str], Any]] = None) -> Dict[str, Any]:
     """检查已下载的版本文件并生成离线启动命令（不真正启动进程）。"""
+    def report(pct: int, text: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(pct, text)
+            except Exception:
+                pass
+
     game_dir = Path(str(game_dir)).expanduser()
     version_id = str(version_id or "").strip()
     if not version_id:
         raise DownloadError("版本号不能为空")
+    report(8, "正在读取版本配置…")
     vj, client_jar, chain = load_launch_version_json(game_dir, version_id)
+    report(18, "版本配置已读取，正在检查依赖库文件…")
     files = _collect_launch_files(vj, game_dir, client_jar)
     if files["missing"]:
         miss = list(dict.fromkeys(files["missing"]))
         raise DownloadError(f"缺少 {len(miss)} 个依赖库文件（例如 {miss[0]}），请先点击「开始下载所选版本」补全依赖库。")
+    report(32, "依赖库检查完成，正在匹配 Java 运行环境…")
     ai = vj.get("assetIndex") or {}
     asset_id = str(ai.get("id") or vj.get("assets") or "legacy")
     index_path = game_dir / "assets" / "indexes" / f"{asset_id}.json"
@@ -1873,11 +1884,13 @@ def build_minecraft_launch(game_dir: Any, version_id: str, player_name: str = "P
     java_info = select_java_for_version(required_major, game_dir, java_exe, java_dirs)
     java_path = java_info["path"]
     warnings.extend(java_info.get("warnings") or [])
+    report(48, f"已匹配 Java {java_info.get('major') or '?'}，正在解压 natives 原生库…")
 
     natives_dir = game_dir / "versions" / version_id / "natives"
     extracted = extract_minecraft_natives(files["native_jars"], natives_dir)
     if not files["native_jars"]:
         warnings.append("该版本没有 natives 原生库条目，已跳过原生库解压。")
+    report(66, f"原生库已就绪（{extracted} 个文件），正在生成启动参数…")
 
     name = str(player_name or "").strip() or "Player"
     if len(name) > 16:
@@ -1956,6 +1969,7 @@ def build_minecraft_launch(game_dir: Any, version_id: str, player_name: str = "P
     if not main_class:
         raise DownloadError("版本 JSON 缺少 mainClass，无法启动。")
     argv = [java_path] + [a for a in jvm_args if a != ""] + [main_class] + game_args
+    report(86, "启动参数已生成，正在启动游戏进程…")
     return {
         "argv": argv,
         "java": java_path,
@@ -2669,6 +2683,8 @@ def setup_style(root: tk.Tk) -> ttk.Style:
     style.map("Dark.Vertical.TScrollbar", background=[("active", "#3d4560")])
     style.configure("Dark.Horizontal.TProgressbar", troughcolor=C["panel2"], background=C["accent"],
                     bordercolor=C["panel2"], lightcolor=C["accent"], darkcolor=C["accent"], thickness=10)
+    style.configure("Launch.Horizontal.TProgressbar", troughcolor=C["panel2"], background=C["accent"],
+                    bordercolor=C["panel2"], lightcolor=C["accent"], darkcolor=C["accent"], thickness=16)
     root.option_add("*TCombobox*Listbox.background", C["input_bg"])
     root.option_add("*TCombobox*Listbox.foreground", C["text"])
     root.option_add("*TCombobox*Listbox.selectBackground", C["selected"])
@@ -2694,6 +2710,163 @@ def ui_combo(parent: tk.Misc, textvariable: tk.Variable, values: List[str], widt
              state: str = "readonly") -> ttk.Combobox:
     return ttk.Combobox(parent, textvariable=textvariable, values=values, width=width, state=state,
                         style="Dark.TCombobox")
+
+
+class LaunchProgressDialog:
+    """启动 Minecraft 游戏时的进度窗口（Win7 / 老电脑同样可用）。"""
+
+    def __init__(self, root: tk.Tk, version_id: str):
+        self.root = root
+        self.closed = False
+        self._shown = 0.0
+        self._target = 0.0
+        self._tick_job = None
+        self._finish_cb: Optional[Callable[[], Any]] = None
+        self.win = tk.Toplevel(root)
+        self.win.title(f"正在启动 Minecraft {version_id}")
+        self.win.configure(bg=C["border"])
+        try:
+            self.win.transient(root)
+            self.win.attributes("-topmost", True)
+            self.win.resizable(False, False)
+        except Exception:
+            pass
+        w, h = 520, 236
+        try:
+            root.update_idletasks()
+            rx = root.winfo_rootx()
+            ry = root.winfo_rooty()
+            rw = root.winfo_width()
+            rh = root.winfo_height()
+            x = max(10, rx + max(0, (rw - w) // 2))
+            y = max(10, ry + max(0, (rh - h) // 2))
+            self.win.geometry(f"{w}x{h}+{x}+{y}")
+        except Exception:
+            self.win.geometry(f"{w}x{h}")
+        self.win.protocol("WM_DELETE_WINDOW", self._on_close_request)
+
+        outer = tk.Frame(self.win, bg=C["panel"])
+        outer.pack(fill="both", expand=True, padx=1, pady=1)
+        tk.Frame(outer, bg=C["accent"], height=4).pack(fill="x")
+        body = tk.Frame(outer, bg=C["panel"])
+        body.pack(fill="both", expand=True, padx=26, pady=18)
+        top = tk.Frame(body, bg=C["panel"])
+        top.pack(fill="x")
+        try:
+            self.logo = make_block_icon(self.win, 3)
+            tk.Label(top, image=self.logo, bg=C["panel"]).pack(side="left", padx=(0, 12))
+        except Exception:
+            self.logo = None
+        title_box = tk.Frame(top, bg=C["panel"])
+        title_box.pack(side="left", fill="x", expand=True)
+        tk.Label(title_box, text="正在启动 Minecraft 游戏", font=(FONT_FAMILY, 14, "bold"),
+                 fg=C["text"], bg=C["panel"]).pack(anchor="w")
+        tk.Label(title_box, text=f"版本：{version_id}  ·  离线模式  ·  正在准备文件与 Java",
+                 font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(2, 0))
+
+        self.status_var = tk.StringVar(value="正在准备启动…")
+        tk.Label(body, textvariable=self.status_var, font=(FONT_FAMILY, 10),
+                 fg=C["text"], bg=C["panel"]).pack(anchor="w", pady=(14, 2))
+        bar_row = tk.Frame(body, bg=C["panel"])
+        bar_row.pack(fill="x", pady=(6, 4))
+        self.bar = ttk.Progressbar(bar_row, style="Launch.Horizontal.TProgressbar",
+                                   mode="determinate", maximum=100, value=0)
+        self.bar.pack(side="left", fill="x", expand=True)
+        self.pct_var = tk.StringVar(value="0%")
+        tk.Label(bar_row, textvariable=self.pct_var, width=5, anchor="e",
+                 font=(FONT_FAMILY, 10, "bold"), fg=C["accent"], bg=C["panel"]).pack(side="left", padx=(8, 0))
+        tk.Label(body, text="正在检查依赖库 / 解压 natives / 匹配 Java，首次启动可能需要几秒钟…",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"]).pack(anchor="w", pady=(6, 0))
+        try:
+            self.win.update_idletasks()
+            self.win.deiconify()
+            self.win.lift()
+        except Exception:
+            pass
+
+    def _on_close_request(self) -> None:
+        # 启动过程中关闭窗口容易让人误以为任务被取消，这里只把进度窗口提到前面
+        try:
+            self.win.lift()
+            self.win.focus_force()
+        except Exception:
+            pass
+
+    def set_progress(self, pct: float, text: Optional[str] = None) -> None:
+        if self.closed:
+            return
+        try:
+            self._target = max(self._target, max(0.0, min(100.0, float(pct))))
+            if text:
+                self.status_var.set(text)
+        except Exception:
+            pass
+        self._schedule()
+
+    def _schedule(self) -> None:
+        if self.closed or self._tick_job is not None:
+            return
+        try:
+            self._tick_job = self.root.after(30, self._tick)
+        except Exception:
+            self._tick_job = None
+
+    def _tick(self) -> None:
+        self._tick_job = None
+        if self.closed:
+            return
+        try:
+            if self._shown < self._target:
+                step = max(1.5, (self._target - self._shown) * 0.18)
+                self._shown = min(self._target, self._shown + step)
+                if self._target - self._shown < 0.4:
+                    self._shown = self._target
+                self.bar.configure(value=self._shown)
+                self.pct_var.set(f"{int(round(self._shown))}%")
+                self._schedule()
+                return
+            if self._target >= 100.0 and self._finish_cb is not None:
+                cb = self._finish_cb
+                self._finish_cb = None
+                self.close()
+                try:
+                    cb()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def finish(self, text: Optional[str] = None, callback: Optional[Callable[[], Any]] = None) -> None:
+        if self.closed:
+            if callback:
+                try:
+                    callback()
+                except Exception:
+                    pass
+            return
+        if text:
+            try:
+                self.status_var.set(text)
+            except Exception:
+                pass
+        self._target = 100.0
+        self._finish_cb = callback
+        self._schedule()
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            if self._tick_job is not None:
+                self.root.after_cancel(self._tick_job)
+        except Exception:
+            pass
+        self._tick_job = None
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
 
 
 class PythonMCApp:
@@ -2735,6 +2908,7 @@ class PythonMCApp:
         self._task_seq = 0
         self._cancelling = False
         self._launching = False
+        self.launch_dialog: Optional[LaunchProgressDialog] = None
 
         # ---- 启动页 / MOD 加载器 状态 ----
         self.home_versions: List[str] = []
@@ -3626,6 +3800,10 @@ class PythonMCApp:
             self._handle_mod_icon(evt[1])
         elif kind == "mod_list_icon":
             self._handle_mod_list_icon(evt[1])
+        elif kind == "launch_progress":
+            data = evt[1] if len(evt) > 1 and isinstance(evt[1], dict) else {}
+            if self.launch_dialog is not None:
+                self.launch_dialog.set_progress(data.get("pct", 0), data.get("text"))
         elif kind == "launch_result":
             self._handle_launch_result(evt[1])
         elif kind == "home_java":
@@ -4175,12 +4353,26 @@ class PythonMCApp:
             java_dirs.append(jd)
         self._launching = True
         self._append_log("STEP", f"准备启动 Minecraft {vid}（玩家 {player}，最大内存 {mem} MB）…")
+        try:
+            if self.launch_dialog is not None:
+                try:
+                    self.launch_dialog.close()
+                except Exception:
+                    pass
+            self.launch_dialog = LaunchProgressDialog(self.root, vid)
+        except Exception:
+            self.launch_dialog = None
 
         def worker() -> None:
+            def report(pct: int, text: str) -> None:
+                self.queue.put(("launch_progress", {"pct": pct, "text": text}))
             try:
+                report(4, "正在准备启动环境…")
                 plan = build_minecraft_launch(dest, vid, player_name=player, java_exe=java_exe or None,
-                                              max_mem_mb=mem, java_dirs=java_dirs)
+                                              max_mem_mb=mem, java_dirs=java_dirs, progress_cb=report)
+                report(92, "正在启动游戏进程…")
                 proc = start_minecraft_game(plan, no_window=True)
+                report(100, "游戏进程已启动，正在等待窗口出现…")
                 self.queue.put(("launch_result", {"ok": True, "vid": vid, "pid": proc.pid,
                                                   "plan": plan, "error": None}))
             except Exception as e:
@@ -4190,6 +4382,7 @@ class PythonMCApp:
 
     def _handle_launch_result(self, evt: Dict[str, Any]) -> None:
         self._launching = False
+        dialog = self.launch_dialog
         if evt.get("ok"):
             plan = evt.get("plan") or {}
             for w in plan.get("warnings") or []:
@@ -4198,12 +4391,25 @@ class PythonMCApp:
             pid = evt.get("pid")
             self._append_log("OK", f"{summary} · 进程 PID {pid}")
             self.lbl_status.configure(text=f"{summary} · PID {pid}")
-            if not self.no_popup:
-                log_path = Path(plan.get("game_dir") or "") / "logs" / "pythonmc_launch.log"
-                messagebox.showinfo("游戏已启动",
-                                    f"{summary}\n\n游戏进程 PID：{pid}\n日志输出：{log_path}\n\n游戏窗口稍后出现，首次启动可能需要等待几秒。",
-                                    parent=self.root)
+
+            def _after_success() -> None:
+                self.launch_dialog = None
+                if not self.no_popup:
+                    log_path = Path(plan.get("game_dir") or "") / "logs" / "pythonmc_launch.log"
+                    messagebox.showinfo("游戏已启动",
+                                        f"{summary}\n\n游戏进程 PID：{pid}\n日志输出：{log_path}\n\n游戏窗口稍后出现，首次启动可能需要等待几秒。",
+                                        parent=self.root)
+            if dialog is not None:
+                dialog.finish("启动成功，游戏窗口稍后出现！", _after_success)
+            else:
+                _after_success()
         else:
+            if dialog is not None:
+                try:
+                    dialog.close()
+                except Exception:
+                    pass
+                self.launch_dialog = None
             msg = f"启动 Minecraft {evt.get('vid') or ''} 失败：{evt.get('error')}"
             self._append_log("ERROR", msg)
             self.lbl_status.configure(text=msg if len(msg) <= 130 else msg[:127] + "…")

@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -1833,17 +1833,28 @@ def _expand_launch_entries(entries: Any, repl: Dict[str, str], os_name: str, os_
 def build_minecraft_launch(game_dir: Any, version_id: str, player_name: str = "Player",
                            java_exe: Optional[str] = None, max_mem_mb: int = 2048,
                            min_mem_mb: Optional[int] = None,
-                           java_dirs: Optional[List[Any]] = None) -> Dict[str, Any]:
+                           java_dirs: Optional[List[Any]] = None,
+                           progress_cb: Optional[Callable[[int, str], Any]] = None) -> Dict[str, Any]:
     """检查已下载的版本文件并生成离线启动命令（不真正启动进程）。"""
+    def report(pct: int, text: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(pct, text)
+            except Exception:
+                pass
+
     game_dir = Path(str(game_dir)).expanduser()
     version_id = str(version_id or "").strip()
     if not version_id:
         raise DownloadError("版本号不能为空")
+    report(8, "正在读取版本配置…")
     vj, client_jar, chain = load_launch_version_json(game_dir, version_id)
+    report(18, "版本配置已读取，正在检查依赖库文件…")
     files = _collect_launch_files(vj, game_dir, client_jar)
     if files["missing"]:
         miss = list(dict.fromkeys(files["missing"]))
         raise DownloadError(f"缺少 {len(miss)} 个依赖库文件（例如 {miss[0]}），请先点击「开始下载所选版本」补全依赖库。")
+    report(32, "依赖库检查完成，正在匹配 Java 运行环境…")
     ai = vj.get("assetIndex") or {}
     asset_id = str(ai.get("id") or vj.get("assets") or "legacy")
     index_path = game_dir / "assets" / "indexes" / f"{asset_id}.json"
@@ -1870,11 +1881,13 @@ def build_minecraft_launch(game_dir: Any, version_id: str, player_name: str = "P
     java_info = select_java_for_version(required_major, game_dir, java_exe, java_dirs)
     java_path = java_info["path"]
     warnings.extend(java_info.get("warnings") or [])
+    report(48, f"已匹配 Java {java_info.get('major') or '?'}，正在解压 natives 原生库…")
 
     natives_dir = game_dir / "versions" / version_id / "natives"
     extracted = extract_minecraft_natives(files["native_jars"], natives_dir)
     if not files["native_jars"]:
         warnings.append("该版本没有 natives 原生库条目，已跳过原生库解压。")
+    report(66, f"原生库已就绪（{extracted} 个文件），正在生成启动参数…")
 
     name = str(player_name or "").strip() or "Player"
     if len(name) > 16:
@@ -1953,6 +1966,7 @@ def build_minecraft_launch(game_dir: Any, version_id: str, player_name: str = "P
     if not main_class:
         raise DownloadError("版本 JSON 缺少 mainClass，无法启动。")
     argv = [java_path] + [a for a in jvm_args if a != ""] + [main_class] + game_args
+    report(86, "启动参数已生成，正在启动游戏进程…")
     return {
         "argv": argv,
         "java": java_path,
@@ -2776,6 +2790,25 @@ def cli_pick_mc_version(versions: List[Dict[str, Any]]) -> Optional[Dict[str, An
         print("序号无效。")
 
 
+def cli_launch_bar(pct: int, text: str) -> None:
+    """命令行版启动 Minecraft 时的文字进度条（Win7 控制台同样可用）。"""
+    try:
+        pct = max(0, min(100, int(pct)))
+    except Exception:
+        pct = 0
+    fill = int(round(pct * 30 / 100.0))
+    bar = "[" + "#" * fill + "-" * (30 - fill) + "]"
+    line = f"  启动进度 {bar} {pct:3d}%  {text}"
+    try:
+        sys.stdout.write("\r" + line + "    ")
+        sys.stdout.flush()
+        if pct >= 100:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+    except Exception:
+        pass
+
+
 def cli_launch_version(mc_dir: Path, java_dir: Optional[Path], version_id: str) -> bool:
     """启动指定已下载版本的 Minecraft（离线模式）。"""
     print(f"\n---------- 启动 Minecraft {version_id}（离线模式）----------")
@@ -2794,18 +2827,26 @@ def cli_launch_version(mc_dir: Path, java_dir: Optional[Path], version_id: str) 
     except (TypeError, ValueError):
         mem = 2048
     try:
+        cli_launch_bar(4, "正在准备启动环境…")
         plan = build_minecraft_launch(mc_dir, version_id, player_name=player,
                                       java_exe=java_in or None, max_mem_mb=mem,
-                                      java_dirs=[java_dir] if java_dir else None)
+                                      java_dirs=[java_dir] if java_dir else None,
+                                      progress_cb=cli_launch_bar)
+        sys.stdout.write("\n")
+        sys.stdout.flush()
         for w in plan.get("warnings") or []:
             print("[警告] " + str(w))
         print(f"Java：{plan['java']}（Java {plan.get('java_major') or '?'}，版本推荐 Java {plan.get('required_java')}）")
         print(f"依赖库：{plan['classpath_count']} 个  ·  natives 原生库解压 {plan['natives_extracted']} 个文件")
+        cli_launch_bar(92, "正在启动游戏进程…")
         proc = start_minecraft_game(plan, no_window=False)
+        cli_launch_bar(100, "启动成功，游戏窗口稍后出现")
         print(f"[完成] Minecraft {version_id} 已启动（PID {proc.pid}）。游戏窗口稍后出现。")
         print(f"       启动日志：{mc_dir / 'logs' / 'pythonmc_launch.log'}")
         return True
     except Exception as e:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
         print(f"[失败] {friendly_error(e)}")
         return False
 
