@@ -1,0 +1,73 @@
+name: Update v1.3.1 release and source
+
+on:
+  push:
+    paths:
+      - '.github/workflows/update-v131-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pymc-v131-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check existing release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v1.3.1 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "exists=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.check.outputs.exists == '0'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Update source files
+        if: steps.check.outputs.exists == '0'
+        run: |
+          set -e
+          curl -fsSL "https://aka.doubaocdn.com/s/93yfCePKuz" -o /tmp/pymc_update_v131.zip
+          python3 -c "import zipfile; zipfile.ZipFile('/tmp/pymc_update_v131.zip').extractall('.')"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "源码/PythonMC全能下载器.py" "源码/PythonMC全能下载器_命令行版.py" "启动_自动补齐Python插件.bat"
+          if git diff --cached --quiet; then
+            echo "no source changes"
+          else
+            git commit -m "Update source and startup bat for v1.3.1"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+      - name: Download release assets
+        if: steps.check.outputs.exists == '0'
+        run: |
+          set -e
+          mkdir -p release_assets
+          curl -fsSL "https://aka.doubaocdn.com/s/mEdUmEcEBK" -o "release_assets/PythonMC全能下载器_安装包.msi"
+          curl -fsSL "https://aka.doubaocdn.com/s/WjTUGG50S3" -o "release_assets/启动_自动补齐Python插件.bat"
+          curl -fsSL "https://aka.doubaocdn.com/s/sYwv72PyQd" -o "release_assets/PythonMC全能下载器.zip"
+          ls -lh release_assets
+
+      - name: Create release
+        if: steps.check.outputs.exists == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          gh release create v1.3.1 release_assets/* \
+            --repo "${{ github.repository }}" \
+            --title "PythonMC 全能下载器 v1.3.1" \
+            --notes $'v1.3.1 更新：\n- 启动 Minecraft 游戏时显示进度条（检查依赖库 / 匹配 Java / 解压 natives / 启动进程）\n- 命令行版启动游戏同样显示文字进度条\n- 启动_自动补齐Python插件.bat 启动时显示进度条\n- Release 附带安装包 MSI、自动补齐脚本和完整压缩包'
