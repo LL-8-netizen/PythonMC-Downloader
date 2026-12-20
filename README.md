@@ -7,6 +7,8 @@
 
 > 本项目为第三方工具，与 Mojang、Microsoft、Modrinth、Fabric、Quilt、Forge、NeoForge 均无关联。
 
+附赠项目：[PCL2-Installer](https://github.com/LL-8-netizen/PCL2-Installer)（PCL2 独立 MSI 安装包）。
+
 ## 功能
 
 - **启动页（类 PCL 布局）**：添加 / 选择 `.minecraft` 目录，自动扫描已安装版本与 Java，便捷切换 Java 版本并离线启动游戏。
@@ -102,5 +104,9 @@ MSI 由 WiX Toolset 5 生成，只包含主程序 EXE、命令行版 EXE 和启�
 它带有类似 PCL 的启动页，会自动寻找游戏目录和 Java，也能安装 Fabric、Quilt、Forge、NeoForge 加载器。另外还有一个供低配电脑使用的命令行版
 
 我还有PCL的老版本链接：https://pan.baidu.com/s/1HRTir62eAIWBOORLO0WBdg?pwd=yswh 提取码: yswh（百度网盘的，不用单独输提前码）
+
+## 附赠
+
+- [PCL2-Installer](https://github.com/LL-8-netizen/PCL2-Installer)：Plain Craft Launcher 2（PCL2）独立 MSI 安装包。
 
 本项目使用 [MIT License](LICENSE) 开源。
