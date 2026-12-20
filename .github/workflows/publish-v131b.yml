@@ -1,0 +1,49 @@
+name: Publish v1.3.1 update
+
+on:
+  push:
+    paths:
+      - '.github/workflows/publish-v131b.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Update source files
+        run: |
+          set -e
+          curl -fsSL "https://aka.doubaocdn.com/s/GZMEaidETX" -o /tmp/pymc_update_v131b.zip
+          python3 -c "import zipfile; zipfile.ZipFile('/tmp/pymc_update_v131b.zip').extractall('.')"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "源码/PythonMC全能下载器.py" "源码/PythonMC全能下载器_命令行版.py" "启动_自动补齐Python插件.bat"
+          if ! git diff --cached --quiet; then
+            git commit -m "Fix game launch auto-fill, progress wait and x64 natives"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+      - name: Download release assets
+        run: |
+          set -e
+          mkdir -p release_assets
+          curl -fsSL "https://aka.doubaocdn.com/s/SreBBIHuG9" -o "release_assets/PythonMC全能下载器_安装包.msi"
+          curl -fsSL "https://aka.doubaocdn.com/s/oa8mAnu3kX" -o "release_assets/启动_自动补齐Python插件.bat"
+          curl -fsSL "https://aka.doubaocdn.com/s/j1ep42vFfu" -o "release_assets/PythonMC全能下载器.zip"
+          ls -lh release_assets
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          gh release upload v1.3.1 release_assets/* --repo "${{ github.repository }}" --clobber
+          gh release edit v1.3.1 --repo "${{ github.repository }}" --title "PythonMC 全能下载器 v1.3.1" --notes $'v1.3.1 更新：\n- 启动 Minecraft 游戏前自动检查并补齐缺失的客户端、依赖库和资源文件，并显示下载进度\n- 进度条会一直保留到 Minecraft 游戏窗口真正弹出后再消失\n- 修复 32 位程序在 64 位 Windows 上误选 x86 natives 导致游戏启动失败的问题\n- 命令行版启动游戏同样支持自动补齐文件、进度条和等待窗口\n- 启动_自动补齐Python插件.bat 启动时显示进度条\n- Release 附带安装包 MSI、自动补齐脚本和完整压缩包'
