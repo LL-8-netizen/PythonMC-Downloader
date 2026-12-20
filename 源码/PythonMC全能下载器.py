@@ -532,6 +532,15 @@ def local_os_name() -> str:
 
 
 def local_os_arch() -> str:
+    if sys.platform.startswith("win"):
+        # 32 位 Python 在 64 位 Windows 上 sys.maxsize 仍是 32 位，必须看系统环境变量判断真实架构
+        env_arch = (os.environ.get("PROCESSOR_ARCHITEW6432") or os.environ.get("PROCESSOR_ARCHITECTURE") or "").strip().lower()
+        if env_arch in ("amd64", "x86_64", "x64"):
+            return "x86_64"
+        if env_arch in ("arm64", "aarch64"):
+            return "arm64"
+        if env_arch in ("x86", "i386", "i686"):
+            return "x86"
     machine = platform.machine().lower()
     if machine in ("arm64", "aarch64"):
         return "arm64"
@@ -627,6 +636,31 @@ def rules_allow(rules: Any, os_name: Optional[str] = None, os_arch: Optional[str
     return allowed
 
 
+def library_matches_arch(name: Any, os_name: Optional[str] = None, os_arch: Optional[str] = None) -> bool:
+    """按系统架构过滤 LWJGL 等 natives 分类库（避免 64 位系统误选 x86 / arm64 的 DLL）。"""
+    os_name = os_name or local_os_name()
+    os_arch = os_arch or local_os_arch()
+    low = str(name or "").lower()
+    if os_name == "windows":
+        if "natives-windows-arm64" in low:
+            return os_arch == "arm64"
+        if "natives-windows-x86" in low:
+            return os_arch == "x86"
+        if "natives-windows" in low:
+            return os_arch == "x86_64"
+    elif os_name == "osx":
+        if "natives-macos-arm64" in low:
+            return os_arch == "arm64"
+        if "natives-macos" in low:
+            return os_arch != "arm64"
+    elif os_name == "linux":
+        if "natives-linux-arm64" in low or "natives-linux-aarch64" in low:
+            return os_arch == "arm64"
+        if "natives-linux" in low:
+            return os_arch != "arm64"
+    return True
+
+
 def maven_path_from_name(name: Any) -> Tuple[Optional[str], Optional[str]]:
     if not name:
         return None, None
@@ -655,6 +689,8 @@ def iter_mc_libraries(vj: Dict[str, Any], os_name: Optional[str] = None,
         if not isinstance(lib, dict):
             continue
         if not rules_allow(lib.get("rules"), os_name, os_arch):
+            continue
+        if not library_matches_arch(lib.get("name"), os_name, os_arch):
             continue
         downloads = lib.get("downloads")
         entries: List[Dict[str, Any]] = []
@@ -1429,12 +1465,14 @@ def run_mod_task(ctx: TaskContext, root_version: Dict[str, Any], game_version: s
 # ===========================================================================
 # 四、启动已下载的 Minecraft（离线模式）
 # ===========================================================================
-def load_launch_version_json(game_dir: Any, version_id: str) -> Tuple[Dict[str, Any], Path, List[str]]:
-    """读取版本 JSON（支持 inheritsFrom 继承合并），返回 (合并后的 JSON, 客户端 jar 路径, 版本链)。"""
+def _load_version_chain(game_dir: Any, version_id: str) -> Tuple[Dict[str, Any], List[Tuple[str, Dict[str, Any]]]]:
+    """读取版本 JSON（支持 inheritsFrom 继承合并），返回 (合并后的 JSON, 版本链)。"""
     game_dir = Path(str(game_dir)).expanduser()
     chain: List[Tuple[str, Dict[str, Any]]] = []
     seen = set()
-    cur = str(version_id)
+    cur = str(version_id or "").strip()
+    if not cur:
+        raise DownloadError("版本号不能为空")
     while cur and cur not in seen:
         seen.add(cur)
         p = game_dir / "versions" / cur / f"{cur}.json"
@@ -1474,6 +1512,13 @@ def load_launch_version_json(game_dir: Any, version_id: str) -> Tuple[Dict[str, 
     if jvm_args or game_args:
         merged["arguments"] = {"jvm": jvm_args, "game": game_args}
     merged["id"] = str(version_id)
+    return merged, chain
+
+
+def load_launch_version_json(game_dir: Any, version_id: str) -> Tuple[Dict[str, Any], Path, List[str]]:
+    """读取版本 JSON（支持 inheritsFrom 继承合并），返回 (合并后的 JSON, 客户端 jar 路径, 版本链)。"""
+    game_dir = Path(str(game_dir)).expanduser()
+    merged, chain = _load_version_chain(game_dir, version_id)
     client_jar: Optional[Path] = None
     for cid, _data in chain:
         p = game_dir / "versions" / cid / f"{cid}.jar"
@@ -1483,6 +1528,360 @@ def load_launch_version_json(game_dir: Any, version_id: str) -> Tuple[Dict[str, 
     if client_jar is None:
         raise DownloadError(f"缺少客户端 {version_id}.jar，请先点击「开始下载所选版本」（勾选客户端 client.jar）。")
     return merged, client_jar, [c[0] for c in chain]
+
+
+def _auto_fill_jobs(jobs: List[FileJob], progress_cb: Optional[Callable[[int, str], Any]],
+                    start_pct: int, end_pct: int, label: str) -> int:
+    """并发下载自动补齐的文件，并把进度映射到 progress_cb。"""
+    if not jobs:
+        if progress_cb is not None:
+            try:
+                progress_cb(int(end_pct), f"{label}：文件完整，无需补齐")
+            except Exception:
+                pass
+        return 0
+    total_bytes = sum(int(j.size or 0) for j in jobs)
+    cancel_event = threading.Event()
+
+    def emit(evt: tuple) -> None:
+        if evt and evt[0] == "progress" and progress_cb is not None:
+            snap = evt[1] if len(evt) > 1 and isinstance(evt[1], dict) else {}
+            total = int(snap.get("total") or 0)
+            done = int(snap.get("done") or 0)
+            ft = int(snap.get("files_total") or len(jobs))
+            fd = int(snap.get("files_done") or 0)
+            if total > 0:
+                frac = max(0.0, min(1.0, done / float(total)))
+            elif ft > 0:
+                frac = max(0.0, min(1.0, fd / float(ft)))
+            else:
+                frac = 0.0
+            pct = int(start_pct + (end_pct - start_pct) * frac)
+            if fd >= ft and ft > 0:
+                text = f"{label}完成（{fd}/{ft} 个文件）"
+            else:
+                text = f"{label}（{fd}/{ft} 个文件）"
+            try:
+                progress_cb(pct, text)
+            except Exception:
+                pass
+
+    ctx = TaskContext(emit, cancel_event)
+    ctx.set_totals(total_bytes, len(jobs), f"准备补齐 {len(jobs)} 个文件")
+    failed: List[Tuple[str, str]] = []
+    workers = 8
+    ex = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="pymc-fill")
+    futures: Dict[Any, FileJob] = {}
+    it = iter(jobs)
+
+    def submit_next() -> bool:
+        try:
+            job = next(it)
+        except StopIteration:
+            return False
+        futures[ex.submit(_mc_worker, job, ctx)] = job
+        return True
+
+    try:
+        for _ in range(workers):
+            if not submit_next():
+                break
+        while futures:
+            done, _pending = wait(list(futures.keys()), timeout=0.25, return_when=FIRST_COMPLETED)
+            for fut in done:
+                job = futures.pop(fut)
+                try:
+                    fut.result()
+                except TaskCancelled:
+                    pass
+                except Exception as e:
+                    failed.append((job.label or job.dest.name, friendly_error(e)))
+                submit_next()
+    finally:
+        ex.shutdown(wait=True)
+    if progress_cb is not None:
+        try:
+            progress_cb(int(end_pct), f"{label}完成（{len(jobs) - len(failed)}/{len(jobs)} 个文件）")
+        except Exception:
+            pass
+    if failed:
+        name, why = failed[0]
+        more = f" 等 {len(failed)} 个文件" if len(failed) > 1 else ""
+        raise DownloadError(f"自动补齐文件失败：{name}{more} — {why}")
+    return len(jobs)
+
+
+def auto_complete_mc_files(game_dir: Any, version_id: str, source: str = "auto",
+                           progress_cb: Optional[Callable[[int, str], Any]] = None) -> int:
+    """启动游戏前自动检查并补齐缺失的客户端、依赖库、资源索引和资源文件。"""
+    def report(pct: int, text: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(int(pct), str(text))
+            except Exception:
+                pass
+
+    gd = Path(str(game_dir)).expanduser()
+    report(2, "正在检查版本配置和缺失文件…")
+    merged, chain = _load_version_chain(gd, version_id)
+    core_jobs: List[FileJob] = []
+
+    # 1) 客户端 jar：链上每个声明了 client 下载的版本都检查（含 Forge / NeoForge 的父版本）
+    for cid, data in chain:
+        downloads = data.get("downloads") if isinstance(data.get("downloads"), dict) else {}
+        client = downloads.get("client") if isinstance(downloads.get("client"), dict) else {}
+        url = client.get("url")
+        if not url:
+            continue
+        dest = gd / "versions" / cid / f"{cid}.jar"
+        need = not dest.is_file()
+        if not need and client.get("size"):
+            try:
+                need = dest.stat().st_size != int(client.get("size"))
+            except Exception:
+                need = False
+        if need:
+            core_jobs.append(FileJob(
+                urls=mc_candidates(str(url), source),
+                dest=dest,
+                size=client.get("size"),
+                sha1=client.get("sha1"),
+                label=f"客户端 {cid}.jar",
+            ))
+
+    # 2) 依赖库（含 natives 原生库）
+    for lib in iter_mc_libraries(merged):
+        rel = str(lib.get("path") or "").replace("\\", "/").lstrip("/")
+        if not rel or ".." in rel.split("/"):
+            continue
+        dest = gd.joinpath("libraries", *rel.split("/"))
+        need = not dest.is_file()
+        if not need and lib.get("size"):
+            try:
+                need = dest.stat().st_size != int(lib.get("size"))
+            except Exception:
+                need = False
+        if need:
+            core_jobs.append(FileJob(
+                urls=mc_candidates(str(lib.get("url") or ""), source),
+                dest=dest,
+                size=lib.get("size"),
+                sha1=lib.get("sha1"),
+                label=f"依赖库 {rel.split('/')[-1]}",
+            ))
+
+    # 3) 资源索引
+    ai = merged.get("assetIndex") if isinstance(merged.get("assetIndex"), dict) else {}
+    asset_id = str(ai.get("id") or merged.get("assets") or "legacy")
+    index_dest = gd / "assets" / "indexes" / f"{asset_id}.json"
+    if ai.get("url"):
+        need = not index_dest.is_file()
+        if not need and ai.get("size"):
+            try:
+                need = index_dest.stat().st_size != int(ai.get("size"))
+            except Exception:
+                need = False
+        if need:
+            core_jobs.append(FileJob(
+                urls=mc_candidates(str(ai.get("url")), source),
+                dest=index_dest,
+                size=ai.get("size"),
+                sha1=ai.get("sha1"),
+                label="资源索引",
+            ))
+
+    # 4) 日志配置（很小，缺失时顺带补齐）
+    try:
+        log_client = ((merged.get("logging") or {}).get("client") or {}) if isinstance(merged.get("logging"), dict) else {}
+        log_file = log_client.get("file") if isinstance(log_client, dict) else None
+        if isinstance(log_file, dict) and log_file.get("url") and log_file.get("id"):
+            dest = gd / "assets" / "log_configs" / str(log_file.get("id"))
+            need = not dest.is_file()
+            if not need and log_file.get("size"):
+                try:
+                    need = dest.stat().st_size != int(log_file.get("size"))
+                except Exception:
+                    need = False
+            if need:
+                core_jobs.append(FileJob(
+                    urls=mc_candidates(str(log_file.get("url")), source),
+                    dest=dest,
+                    size=log_file.get("size"),
+                    sha1=log_file.get("sha1"),
+                    label="日志配置",
+                ))
+    except Exception:
+        pass
+
+    filled = 0
+    if core_jobs:
+        report(6, f"发现 {len(core_jobs)} 个缺失的核心文件，正在自动补齐…")
+        filled += _auto_fill_jobs(core_jobs, progress_cb, 6, 40, "补齐客户端与依赖库")
+    else:
+        report(40, "客户端和依赖库完整，正在检查资源文件…")
+
+    # 5) 资源文件（音频、贴图等）
+    asset_jobs: List[FileJob] = []
+    if index_dest.is_file():
+        try:
+            all_assets, _total_assets = build_asset_jobs(index_dest, gd, source)
+            for job in all_assets:
+                need = not job.dest.is_file()
+                if not need and job.size is not None:
+                    try:
+                        need = job.dest.stat().st_size != int(job.size)
+                    except Exception:
+                        need = False
+                if need:
+                    asset_jobs.append(job)
+        except Exception:
+            asset_jobs = []
+    if asset_jobs:
+        report(42, f"发现 {len(asset_jobs)} 个缺失的资源文件，正在自动补齐…")
+        filled += _auto_fill_jobs(asset_jobs, progress_cb, 42, 72, "补齐资源文件")
+    else:
+        report(72, "资源文件完整，继续启动…")
+    report(74, "文件自动补齐检查完成，正在准备启动…")
+    return filled
+
+
+def _iter_process_tree_pids(root_pid: int) -> List[int]:
+    """取进程及其子进程 PID（Windows 下用于等待 Minecraft 窗口）。"""
+    pids: List[int] = [int(root_pid)]
+    if os.name != "nt":
+        return pids
+    try:
+        import ctypes
+        from ctypes import wintypes as wt
+        TH32CS_SNAPPROCESS = 0x00000002
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wt.DWORD),
+                ("cntUsage", wt.DWORD),
+                ("th32ProcessID", wt.DWORD),
+                ("th32DefaultHeapID", ctypes.c_void_p),
+                ("th32ModuleID", wt.DWORD),
+                ("cntThreads", wt.DWORD),
+                ("th32ParentProcessID", wt.DWORD),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wt.DWORD),
+                ("szExeFile", ctypes.c_wchar * 260),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        k32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
+        k32.CreateToolhelp32Snapshot.restype = wt.HANDLE
+        k32.Process32FirstW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+        k32.Process32FirstW.restype = wt.BOOL
+        k32.Process32NextW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+        k32.Process32NextW.restype = wt.BOOL
+        k32.CloseHandle.argtypes = [wt.HANDLE]
+        k32.CloseHandle.restype = wt.BOOL
+        snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        invalid = int(ctypes.c_void_p(-1).value or 0)
+        if snap and int(snap) != invalid:
+            pairs: List[Tuple[int, int]] = []
+            try:
+                pe = PROCESSENTRY32W()
+                pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+                ok = k32.Process32FirstW(snap, ctypes.byref(pe))
+                while ok:
+                    pairs.append((int(pe.th32ProcessID), int(pe.th32ParentProcessID)))
+                    ok = k32.Process32NextW(snap, ctypes.byref(pe))
+            finally:
+                k32.CloseHandle(snap)
+            changed = True
+            while changed:
+                changed = False
+                for pid, ppid in pairs:
+                    if ppid in pids and pid not in pids:
+                        pids.append(pid)
+                        changed = True
+    except Exception:
+        pass
+    return pids
+
+
+def _find_visible_window_for_pids(pids: List[int]) -> Optional[int]:
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes as wt
+        user32 = ctypes.windll.user32
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        user32.EnumWindows.argtypes = [WNDENUMPROC, wt.LPARAM]
+        user32.EnumWindows.restype = wt.BOOL
+        user32.IsWindowVisible.argtypes = [wt.HWND]
+        user32.IsWindowVisible.restype = wt.BOOL
+        user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wt.DWORD
+        user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+        user32.GetWindowRect.restype = wt.BOOL
+        pid_set = set(int(p) for p in pids)
+        found: List[int] = []
+
+        def cb(hwnd: Any, lparam: Any) -> bool:
+            try:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                pid = wt.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if int(pid.value) not in pid_set:
+                    return True
+                rect = wt.RECT()
+                if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                    w = int(rect.right) - int(rect.left)
+                    h = int(rect.bottom) - int(rect.top)
+                    if w >= 160 and h >= 100:
+                        found.append(int(hwnd))
+                        return False
+            except Exception:
+                pass
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(cb), 0)
+        return found[0] if found else None
+    except Exception:
+        return None
+
+
+def wait_for_minecraft_window(proc: Any, timeout: float = 180.0,
+                              progress_cb: Optional[Callable[[int, str], Any]] = None) -> Tuple[bool, str]:
+    """等待 Minecraft 游戏窗口真正弹出后再结束启动进度。"""
+    t0 = time.time()
+    last_report = 0.0
+    while True:
+        elapsed = time.time() - t0
+        try:
+            pids = _iter_process_tree_pids(proc.pid)
+        except Exception:
+            pids = [int(proc.pid)]
+        if _find_visible_window_for_pids(pids):
+            try:
+                time.sleep(0.35)
+            except Exception:
+                pass
+            if progress_cb is not None:
+                try:
+                    progress_cb(100, "Minecraft 窗口已出现，启动成功！")
+                except Exception:
+                    pass
+            return True, ""
+        rc = proc.poll()
+        if rc is not None:
+            return False, f"游戏进程已退出（退出码 {rc}），没有等到 Minecraft 窗口。请查看日志 logs/pythonmc_launch.log。"
+        if elapsed >= timeout:
+            return False, f"等待 {int(timeout)} 秒仍未检测到 Minecraft 窗口，游戏进程仍在运行，请手动查看游戏窗口或 logs/pythonmc_launch.log。"
+        if progress_cb is not None and time.time() - last_report >= 1.0:
+            last_report = time.time()
+            try:
+                progress_cb(int(min(99, 96 + elapsed / max(1.0, timeout) * 2.0)),
+                            f"正在等待 Minecraft 窗口出现…（已等待 {int(elapsed)} 秒）")
+            except Exception:
+                pass
+        time.sleep(0.25)
 
 
 def list_installed_mc_versions(game_dir: Any) -> List[str]:
@@ -1542,6 +1941,8 @@ def _collect_launch_files(vj: Dict[str, Any], game_dir: Path, client_jar: Path) 
         if not isinstance(lib, dict):
             continue
         if not rules_allow(lib.get("rules"), os_name, os_arch):
+            continue
+        if not library_matches_arch(lib.get("name"), os_name, os_arch):
             continue
         downloads = lib.get("downloads")
         name = str(lib.get("name") or "")
@@ -4363,16 +4764,32 @@ class PythonMCApp:
         except Exception:
             self.launch_dialog = None
 
+        launch_source = self._mc_source_key()
+
         def worker() -> None:
-            def report(pct: int, text: str) -> None:
+            def report(pct: float, text: str) -> None:
                 self.queue.put(("launch_progress", {"pct": pct, "text": text}))
             try:
-                report(4, "正在准备启动环境…")
+                report(3, "正在准备启动环境…")
+                filled = auto_complete_mc_files(dest, vid, source=launch_source, progress_cb=report)
+                if filled > 0:
+                    self.queue.put(("log", "INFO", f"启动前已自动补齐 {filled} 个缺失文件"))
+
+                def build_report(pct: float, text: str) -> None:
+                    try:
+                        mapped = 74.0 + (max(8.0, min(86.0, float(pct))) - 8.0) * (94.0 - 74.0) / 78.0
+                    except Exception:
+                        mapped = 80.0
+                    report(mapped, text)
+
                 plan = build_minecraft_launch(dest, vid, player_name=player, java_exe=java_exe or None,
-                                              max_mem_mb=mem, java_dirs=java_dirs, progress_cb=report)
-                report(92, "正在启动游戏进程…")
+                                              max_mem_mb=mem, java_dirs=java_dirs, progress_cb=build_report)
+                report(95, "正在启动游戏进程…")
                 proc = start_minecraft_game(plan, no_window=True)
-                report(100, "游戏进程已启动，正在等待窗口出现…")
+                report(96, "游戏进程已启动，正在等待 Minecraft 窗口出现…")
+                win_ok, win_err = wait_for_minecraft_window(proc, timeout=180.0, progress_cb=report)
+                if not win_ok:
+                    raise DownloadError(win_err)
                 self.queue.put(("launch_result", {"ok": True, "vid": vid, "pid": proc.pid,
                                                   "plan": plan, "error": None}))
             except Exception as e:
