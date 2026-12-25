@@ -20,7 +20,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p _incoming/release assets/audio assets/skins
-          dl() { curl -fL --retry 5 --retry-delay 3 --connect-timeout 20 -o "$1" "$2"; }
+          dl() { echo "Downloading $1"; curl --http1.1 -fL --retry 8 --retry-delay 3 --retry-all-errors --connect-timeout 30 -o "$1" "$2"; }
           dl _incoming/README.md "https://aka.doubaocdn.com/s/UB5MCOpIAM"
           dl _incoming/build_unix.sh "https://aka.doubaocdn.com/s/ij2i6M4UHa"
           dl _incoming/gui.py "https://aka.doubaocdn.com/s/u2glEhe65h"
@@ -37,8 +37,9 @@ jobs:
           dl _incoming/release/PythonMC全能下载器.exe "https://aka.doubaocdn.com/s/H7UJVvgsJC"
           dl _incoming/release/PythonMC全能下载器_命令行版.exe "https://aka.doubaocdn.com/s/ExCLMUhNnN"
           dl _incoming/release/PythonMC全能下载器_安装包.msi "https://aka.doubaocdn.com/s/Jr74mzZYZP"
-          dl _incoming/release/PythonMC全能下载器.zip "https://aka.doubaocdn.com/s/CmWyj6U1sF"
           dl _incoming/release/启动_自动补齐Python插件.bat "https://aka.doubaocdn.com/s/B35hOttTiD"
+          dl _incoming/release/PythonMC全能下载器.zip "https://aka.doubaocdn.com/s/CmWyj6U1sF"
+          ls -lh _incoming/release
       - name: Commit source files
         run: |
           set -euo pipefail
