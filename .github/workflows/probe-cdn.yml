@@ -10,18 +10,14 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: probe files
+      - name: follow cdn redirect small
         run: |
-          echo "### CDN probe" >> "$GITHUB_STEP_SUMMARY"
-          probe() {
-            name="$1"; url="$2"
-            out=$(curl --http1.1 -sS --max-time 40 -o "/tmp/$name" -w "code=%{http_code} size=%{size_download} time=%{time_total} speed=%{speed_download}" "$url" 2>&1)
-            rc=$?
-            echo "- $name rc=$rc $out" >> "$GITHUB_STEP_SUMMARY"
-          }
-          probe gui.exe "https://aka.doubaocdn.com/s/Hu0NlNb6de"
-          probe cli.exe "https://aka.doubaocdn.com/s/9MAH2ta34M"
-          probe installer.msi "https://aka.doubaocdn.com/s/5ZMLd62daE"
-          probe zip "https://aka.doubaocdn.com/s/UF2OeAWwzq"
-          probe ussr.wav "https://aka.doubaocdn.com/s/C7KCVBJDE3"
-          probe small.md "https://aka.doubaocdn.com/s/1GnshSd2WV"
+          curl --http1.1 -sS -L --max-time 20 -o /tmp/a -w "code=%{http_code} size=%{size_download} time=%{time_total} final=%{url_effective}\n" "https://aka.doubaocdn.com/s/1GnshSd2WV"
+      - name: follow cdn redirect range
+        if: always()
+        run: |
+          curl --http1.1 -sS -L --max-time 20 -r 0-1023 -o /tmp/b -w "code=%{http_code} size=%{size_download} time=%{time_total}\n" "https://aka.doubaocdn.com/s/1GnshSd2WV"
+      - name: direct final byteimg host
+        if: always()
+        run: |
+          curl --http1.1 -sS --max-time 20 -r 0-99 -o /tmp/c -w "code=%{http_code} size=%{size_download} time=%{time_total}\n" "https://p26-flow-sign.byteimg.com/tos-cn-i-ik7evvg4ik/297d505510c8488f99c7a029e6b97482~tplv-a9rns2rl98-image.image?lk3s=8e244e95&rcl=20261225190714C1FFE5B36370773FA0FE&rrcfp=935dee89&x-expires=1798805538&x-signature=Msebozeazfq4pYM%2BYfQQqeOsUZA%3D"
