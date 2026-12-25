@@ -79,6 +79,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          mkdir -p upload
+          cp "_incoming/release/PythonMC全能下载器.exe" "upload/PythonMC-v1.5.0.0-Windows-GUI.exe"
+          cp "_incoming/release/PythonMC全能下载器_命令行版.exe" "upload/PythonMC-v1.5.0.0-Windows-CLI.exe"
+          cp "_incoming/release/PythonMC全能下载器_安装包.msi" "upload/PythonMC-v1.5.0.0-Windows-Setup.msi"
+          cp "_incoming/release/PythonMC全能下载器.zip" "upload/PythonMC-v1.5.0.0-Full.zip"
+          cp "_incoming/release/启动_自动补齐Python插件.bat" "upload/PythonMC-v1.5.0.0-Start-AutoFix-Python.bat"
           cat > release_notes.md <<'EOF'
           ## PythonMC 全能下载器 v1.5.0.0
 
@@ -91,17 +97,25 @@ jobs:
           - 同一份源码支持 Windows、macOS、Linux，Java 下载按当前系统使用对应的 Adoptium API 与 ZIP / tar.gz 格式（本页 EXE / MSI 是 Windows 版，macOS / Linux 可用源码或 build_unix.sh 打包）
           - 正版登录首次使用需在「设置 → 正版登录」填写自己免费注册的 Microsoft Azure 应用 Client ID
 
-          **下载：Windows 图形版 `PythonMC全能下载器.exe` / 安装包 `PythonMC全能下载器_安装包.msi` / 完整包 `PythonMC全能下载器.zip` / 命令行版 `PythonMC全能下载器_命令行版.exe` / 启动脚本 `启动_自动补齐Python插件.bat`**
+          **下载说明：**
+          - `PythonMC-v1.5.0.0-Windows-GUI.exe`：Windows 图形版，双击即用
+          - `PythonMC-v1.5.0.0-Windows-Setup.msi`：Windows 安装包
+          - `PythonMC-v1.5.0.0-Full.zip`：完整压缩包（含源码、素材、EXE、MSI、启动脚本）
+          - `PythonMC-v1.5.0.0-Windows-CLI.exe`：命令行 / 无窗口版
+          - `PythonMC-v1.5.0.0-Start-AutoFix-Python.bat`：自动补齐 Python 插件的启动脚本
           EOF
           if gh release view v1.5.0.0 --repo LL-8-netizen/PythonMC-Downloader >/dev/null 2>&1; then
+            gh release view v1.5.0.0 --repo LL-8-netizen/PythonMC-Downloader --json assets --jq '.assets[].name' | while IFS= read -r asset; do
+              if [ -n "$asset" ]; then gh release delete-asset v1.5.0.0 "$asset" --repo LL-8-netizen/PythonMC-Downloader --yes; fi
+            done
             gh release edit v1.5.0.0 --repo LL-8-netizen/PythonMC-Downloader --title "v1.5.0.0" --notes-file release_notes.md
           else
             gh release create v1.5.0.0 --repo LL-8-netizen/PythonMC-Downloader --title "v1.5.0.0" --notes-file release_notes.md
           fi
           gh release upload v1.5.0.0 --repo LL-8-netizen/PythonMC-Downloader --clobber \
-            "_incoming/release/PythonMC全能下载器.exe" \
-            "_incoming/release/PythonMC全能下载器_命令行版.exe" \
-            "_incoming/release/PythonMC全能下载器_安装包.msi" \
-            "_incoming/release/PythonMC全能下载器.zip" \
-            "_incoming/release/启动_自动补齐Python插件.bat"
+            "upload/PythonMC-v1.5.0.0-Windows-GUI.exe" \
+            "upload/PythonMC-v1.5.0.0-Windows-CLI.exe" \
+            "upload/PythonMC-v1.5.0.0-Windows-Setup.msi" \
+            "upload/PythonMC-v1.5.0.0-Full.zip" \
+            "upload/PythonMC-v1.5.0.0-Start-AutoFix-Python.bat"
           echo "release published"
