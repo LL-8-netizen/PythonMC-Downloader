@@ -20,25 +20,25 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p _incoming/release assets/audio assets/skins
-          dl() { echo "Downloading $1"; curl --http1.1 -fL --retry 8 --retry-delay 3 --retry-all-errors --connect-timeout 30 -o "$1" "$2"; }
-          dl _incoming/README.md "https://aka.doubaocdn.com/s/UB5MCOpIAM"
-          dl _incoming/build_unix.sh "https://aka.doubaocdn.com/s/ij2i6M4UHa"
-          dl _incoming/gui.py "https://aka.doubaocdn.com/s/u2glEhe65h"
-          dl _incoming/cli.py "https://aka.doubaocdn.com/s/a2bQNCx7DT"
-          dl _incoming/backend.py "https://aka.doubaocdn.com/s/HZ3Mewd50f"
-          dl assets/audio/ussr_distorted.wav "https://aka.doubaocdn.com/s/9D0ZpoYXLe"
-          dl assets/audio/ussr_stinger.wav "https://aka.doubaocdn.com/s/Xl5tpkubpY"
-          dl assets/audio/yuwai_intro.wav "https://aka.doubaocdn.com/s/UuUpZJPk7v"
-          dl assets/skins/zi_min.png "https://aka.doubaocdn.com/s/1ZSMluzS7F"
-          dl assets/skins/dachengzi.png "https://aka.doubaocdn.com/s/w34thz3adg"
-          dl assets/skins/dream.png "https://aka.doubaocdn.com/s/qgbHEYMmIU"
-          dl assets/skins/technoblade.png "https://aka.doubaocdn.com/s/MhQRZ5qdvR"
-          dl assets/skins/grian.png "https://aka.doubaocdn.com/s/vSZPRlz4Bx"
-          dl _incoming/release/PythonMC全能下载器.exe "https://aka.doubaocdn.com/s/H7UJVvgsJC"
-          dl _incoming/release/PythonMC全能下载器_命令行版.exe "https://aka.doubaocdn.com/s/ExCLMUhNnN"
-          dl _incoming/release/PythonMC全能下载器_安装包.msi "https://aka.doubaocdn.com/s/Jr74mzZYZP"
-          dl _incoming/release/启动_自动补齐Python插件.bat "https://aka.doubaocdn.com/s/B35hOttTiD"
-          dl _incoming/release/PythonMC全能下载器.zip "https://aka.doubaocdn.com/s/CmWyj6U1sF"
+          dl() { echo "Downloading $1"; curl --http1.1 -fL --retry 5 --retry-delay 3 --connect-timeout 20 --max-time 600 -o "$1" "$2"; ls -lh "$1"; }
+          dl _incoming/README.md "https://aka.doubaocdn.com/s/1GnshSd2WV"
+          dl _incoming/build_unix.sh "https://aka.doubaocdn.com/s/ynQotVrjY1"
+          dl _incoming/gui.py "https://aka.doubaocdn.com/s/3hdAHdUrpC"
+          dl _incoming/cli.py "https://aka.doubaocdn.com/s/ujyUeLtiG9"
+          dl _incoming/backend.py "https://aka.doubaocdn.com/s/05VxKRqSBc"
+          dl assets/audio/ussr_distorted.wav "https://aka.doubaocdn.com/s/C7KCVBJDE3"
+          dl assets/audio/ussr_stinger.wav "https://aka.doubaocdn.com/s/0Qna2Q7vRW"
+          dl assets/audio/yuwai_intro.wav "https://aka.doubaocdn.com/s/FvNeVPzAyG"
+          dl assets/skins/zi_min.png "https://aka.doubaocdn.com/s/NmUzoy0Hl7"
+          dl assets/skins/dachengzi.png "https://aka.doubaocdn.com/s/c13IuEr2oy"
+          dl assets/skins/dream.png "https://aka.doubaocdn.com/s/EU31iJqUIk"
+          dl assets/skins/technoblade.png "https://aka.doubaocdn.com/s/AXMMibUkWT"
+          dl assets/skins/grian.png "https://aka.doubaocdn.com/s/zziMrBFz2S"
+          dl _incoming/release/PythonMC全能下载器.exe "https://aka.doubaocdn.com/s/Hu0NlNb6de"
+          dl _incoming/release/PythonMC全能下载器_命令行版.exe "https://aka.doubaocdn.com/s/9MAH2ta34M"
+          dl _incoming/release/PythonMC全能下载器_安装包.msi "https://aka.doubaocdn.com/s/5ZMLd62daE"
+          dl _incoming/release/启动_自动补齐Python插件.bat "https://aka.doubaocdn.com/s/rBNUznX5HM"
+          dl _incoming/release/PythonMC全能下载器.zip "https://aka.doubaocdn.com/s/UF2OeAWwzq"
           ls -lh _incoming/release
       - name: Commit source files
         run: |
