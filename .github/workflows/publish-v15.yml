@@ -16,11 +16,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Download files
+      - name: Download source and small assets
         run: |
           set -euo pipefail
           mkdir -p _incoming/release assets/audio assets/skins
-          dl() { echo "Downloading $1"; curl --http1.1 -fL --retry 5 --retry-delay 3 --connect-timeout 20 --max-time 600 -o "$1" "$2"; ls -lh "$1"; }
+          dl() { echo "Downloading $1"; curl --http1.1 -fL --retry 2 --retry-delay 2 --connect-timeout 20 --max-time 90 -o "$1" "$2"; ls -lh "$1"; }
           dl _incoming/README.md "https://aka.doubaocdn.com/s/1GnshSd2WV"
           dl _incoming/build_unix.sh "https://aka.doubaocdn.com/s/ynQotVrjY1"
           dl _incoming/gui.py "https://aka.doubaocdn.com/s/3hdAHdUrpC"
@@ -34,12 +34,32 @@ jobs:
           dl assets/skins/dream.png "https://aka.doubaocdn.com/s/EU31iJqUIk"
           dl assets/skins/technoblade.png "https://aka.doubaocdn.com/s/AXMMibUkWT"
           dl assets/skins/grian.png "https://aka.doubaocdn.com/s/zziMrBFz2S"
-          dl _incoming/release/PythonMC全能下载器.exe "https://aka.doubaocdn.com/s/Hu0NlNb6de"
-          dl _incoming/release/PythonMC全能下载器_命令行版.exe "https://aka.doubaocdn.com/s/9MAH2ta34M"
-          dl _incoming/release/PythonMC全能下载器_安装包.msi "https://aka.doubaocdn.com/s/5ZMLd62daE"
-          dl _incoming/release/启动_自动补齐Python插件.bat "https://aka.doubaocdn.com/s/rBNUznX5HM"
-          dl _incoming/release/PythonMC全能下载器.zip "https://aka.doubaocdn.com/s/UF2OeAWwzq"
-          ls -lh _incoming/release
+          dl "_incoming/release/PythonMC全能下载器.exe" "https://aka.doubaocdn.com/s/Hu0NlNb6de"
+          dl "_incoming/release/PythonMC全能下载器_命令行版.exe" "https://aka.doubaocdn.com/s/9MAH2ta34M"
+          dl "_incoming/release/PythonMC全能下载器_安装包.msi" "https://aka.doubaocdn.com/s/5ZMLd62daE"
+          dl "_incoming/release/启动_自动补齐Python插件.bat" "https://aka.doubaocdn.com/s/rBNUznX5HM"
+      - name: Download zip in range chunks
+        run: |
+          set -euo pipefail
+          url="https://aka.doubaocdn.com/s/UF2OeAWwzq"
+          total=80129456
+          chunk=10000000
+          rm -f /tmp/zip_part_*
+          n=0
+          start=0
+          while [ "$start" -lt "$total" ]; do
+            end=$((start + chunk - 1))
+            if [ "$end" -ge "$total" ]; then end=$((total - 1)); fi
+            echo "zip part $n bytes $start-$end"
+            curl --http1.1 -fL --connect-timeout 20 --max-time 90 -r "$start-$end" -o "/tmp/zip_part_$n" "$url"
+            ls -lh "/tmp/zip_part_$n"
+            n=$((n + 1))
+            start=$((end + 1))
+          done
+          cat /tmp/zip_part_* > "_incoming/release/PythonMC全能下载器.zip"
+          actual=$(stat -c%s "_incoming/release/PythonMC全能下载器.zip")
+          echo "zip assembled size=$actual expected=$total"
+          [ "$actual" = "$total" ]
       - name: Commit source files
         run: |
           set -euo pipefail
