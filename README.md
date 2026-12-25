@@ -1,24 +1,24 @@
-#
- PythonMC 全能下载器
+# PythonMC 全能下载器
 
 <img src="assets/grass_block.png" width="80" alt="草方块图标">
 
-用 Python + tkinter 编写的 Minecraft / Java / MOD 一站式下载工具，包含图形界面版、命令行轻量版、Win7 前置补丁助手和 MSI 安装包。
+一个用 Python 写的 Minecraft 启动与下载工具，图形界面版基于 tkinter，带命令行轻量版，Windows 下提供独立 EXE 和 MSI 安装包。
 
-> 本项目为第三方工具，与 Mojang、Microsoft、Modrinth、Fabric、Quilt、Forge、NeoForge 均无关联。
+**下载地址：[GitHub Releases](https://github.com/LL-8-netizen/PythonMC-Downloader/releases)**
 
+当前版本：**v1.5.0.0**
 
-## 功能
+## 能做什么
 
-- **启动页（类 PCL 布局）**：添加 / 选择 `.minecraft` 目录，自动扫描已安装版本与 Java，便捷切换 Java 版本并离线启动游戏。
-- **Minecraft 下载**：通过 Mojang 官方接口与 BMCLAPI 镜像获取版本列表，按标准 `.minecraft` 结构下载客户端、`libraries`、`assets` 与 `server.jar`。
-- **MOD 加载器**：支持 Fabric / Quilt 直接安装；Forge / NeoForge 获取官方安装器并引导安装。
-- **Java 下载**：使用 Adoptium Temurin JDK，优先清华 TUNA 镜像，支持 SHA-256 校验并自动解压。
-- **MOD 下载**：通过 Modrinth 公开接口搜索 MOD，按游戏版本 / 加载器筛选，支持图标预览、多文件并发下载与必需前置依赖自动解析。
-- **多任务并发**：图形版可同时执行多个下载任务。
-- **命令行版**：面向低端电脑 / 无图形环境，仅依赖 Python 标准库。
-- **Windows 7 / 8 / 8.1 支持**：独立前置补丁助手负责检测并安装 UCRT、KB3063858、KB2999226、KB4490628、KB4474419 等微软官方补丁，补丁处理完成后自动打开同目录 MSI 安装包。
-- **发布用 MSI 不包含源码**：安装包只安装运行文件，源码统一托管在本仓库。
+- **启动页**：选择 `.minecraft` 目录、自动找出已安装版本和 Java、记住并切换 Java 版本，一键离线或正版启动。
+- **下载栏目**：把 Minecraft、MOD 加载器（Fabric / Quilt / Forge / NeoForge）、MOD、Java 统一收进「下载」，内部用子栏目分开。
+- **正版登录与皮肤**：启动页带微软正版登录入口、离线模式和正版说明；支持正版玩家皮肤与本地自定义皮肤，内置籽岷、大橙子、Dream、Technoblade、Grian 的皮肤。
+- **统一 MOD 库**：下载的 MOD 按加载器分类放在一起，在「MOD 管理」里启用后自动同步到当前版本的 mods 文件夹，不用每个版本重复下载；带冲突检测和 MOD 名称 / 简介内置翻译。
+- **启动检测**：会等 Minecraft 窗口真正出现才算成功；启动失败时自动分析原因并给出对应解决方法。
+- **三系统支持**：同一份源码可在 Windows、macOS、Linux 上运行，Java 下载按当前系统请求 Adoptium 对应的 Java API，Windows 用 ZIP，macOS / Linux 用 tar.gz。
+- **随机音乐**：打开启动器有 20% 概率播放《雨爱（司凤版）》人声前的前奏；启动游戏有 10% 概率播放苏联国歌的破音开场；苏联国歌全曲做了破音处理。
+- **设置**：下载线程数、自动补齐、启动检测、超时时间、MOD 冲突检测与翻译、正版 Client ID、音乐概率与音量、窗口置顶等。
+- **老系统**：Windows 7 / 8 / 8.1 提供一个前置补丁助手，补丁装好后会自动打开同目录的 MSI；MSI 安装包里不放源码。
 
 ## 目录结构
 
@@ -27,11 +27,14 @@ PythonMC全能下载器/
 ├── 源码/
 │   ├── PythonMC全能下载器.py            # 图形界面主程序
 │   ├── PythonMC全能下载器_命令行版.py    # 命令行 / 无窗口版
-│   └── prereq_helper.py                # Win7/8/8.1 前置补丁助手源码
-├── 启动_自动补齐Python插件.bat          # 自动检测 Python 环境、补齐 requests 并启动
+│   ├── pymc_v15_backend.py              # v1.5 后端：MOD 库 / 正版登录 / 皮肤 / 诊断 / 音乐
+│   └── prereq_helper.py                 # Win7/8/8.1 前置补丁助手源码
 ├── assets/
-│   ├── grass_block.ico                 # 程序图标（Minecraft 草方块）
-│   └── grass_block.png                 # README 图标预览
+│   ├── grass_block.ico / .png           # 草方块图标
+│   ├── audio/                           # 内置音乐片段
+│   └── skins/                           # 内置主播皮肤
+├── 启动_自动补齐Python插件.bat          # 自动检测 Python 并启动
+├── build_unix.sh                        # macOS / Linux 打包脚本
 ├── README.md
 ├── LICENSE
 └── .gitignore
@@ -39,67 +42,24 @@ PythonMC全能下载器/
 
 ## 从源码运行
 
-环境要求：
-
-- Windows 7 SP1 及以上
-- Python 3.7+（图形版需要 tkinter，Windows 官方 Python 安装包自带）
-- `requests` 为可选依赖；未安装时自动回退到 Python 内置 `urllib`，功能不受影响
-
-运行图形版：
-
 ```powershell
 python 源码\PythonMC全能下载器.py
-```
-
-运行命令行版（仅依赖标准库）：
-
-```powershell
 python 源码\PythonMC全能下载器_命令行版.py
 ```
 
-也可以双击 `启动_自动补齐Python插件.bat`：脚本会检测系统与已安装的 Python，自动选择合适版本并补齐 `requests` 插件。
+图形版需要 Python 3.7+ 与 tkinter；`requests` 和 `Pillow` 是可选依赖，没有时会用标准库或纯文字预览。
 
+macOS / Linux 上可直接运行源码，也可以用 `bash build_unix.sh` 调 PyInstaller 打包对应系统的可执行文件（Windows 上无法交叉编译）。
 
+## 说明
 
+- 正版登录使用微软官方 OAuth 2.0 设备代码流程，首次使用需要自己免费注册一个 Microsoft Azure 应用并把 Client ID 填进「设置 → 正版登录」，启动器不保存微软密码。
+- 正版皮肤和披风版权归 Mojang / Microsoft 所有；本地自定义皮肤通过资源包替换默认玩家纹理，适用于离线模式。
+- 本项目与 Mojang、Microsoft、Modrinth、Fabric、Quilt、Forge、NeoForge 均无关联。
 
+## 附赠
 
-
-```
-
-## 打包为独立 EXE
-
-图形版（无控制台窗口）：
-
-```powershell
-pyinstaller --noconfirm --clean --onefile --windowed --icon assets\grass_block.ico --name PythonMC全能下载器 源码\PythonMC全能下载器.py
-```
-
-命令行版（控制台窗口）：
-
-```powershell
-pyinstaller --noconfirm --clean --onefile --console --icon assets\grass_block.ico --name PythonMC全能下载器_命令行版 源码\PythonMC全能下载器_命令行版.py
-```
-
-前置补丁助手（建议使用 Python 3.8 32 位打包，以兼容 Windows 7）：
-
-```powershell
-pyinstaller --noconfirm --clean --onefile --console --name PythonMC前置补丁助手 源码\prereq_helper.py
-```
-
-MSI 由 WiX Toolset 5 生成，只包含主程序 EXE、命令行版 EXE 和启动脚本，不打包 `源码` 目录。
-
-│   └── grass_block.png                 # README 图标预览 Windows 7 / 8 / 8.1 说明
-
-1. 先运行 `PythonMC前置补丁助手.exe`，按提示检测并安装缺失的系统补丁。
-2. 补丁安装完成（或需要重启后由 RunOnce 自动继续）后，助手会自动打开同目录的 `PythonMC全能下载器_安装包.msi`。
-3. 补丁全部来自微软官方服务器；Windows 10 / 11 无需补丁，直接进入安装包。
-
-└── .gitignore```
-
-（以上内容由AI生成）
-
-##其实补齐Python的.bat文件可以下Python，exe已经自带Python3.7.5了，也带了一些补丁，不是精简版一般来说不用补齐补丁##
-
-它带有类似 PCL 的启动页，会自动寻找游戏目录和 Java，也能安装 Fabric、Quilt、Forge、NeoForge 加载器。另外还有一个供低配电脑使用的命令行版
+- [PCL2-Installer](https://github.com/LL-8-netizen/PCL2-Installer)：PCL2 独立 MSI 安装包。
+- PCL 老版本：https://pan.baidu.com/s/1HRTir62eAIWBOORLO0WBdg?pwd=yswh （提取码 yswh）
 
 本项目使用 [MIT License](LICENSE) 开源。

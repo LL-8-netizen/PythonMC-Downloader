@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.5.0.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -60,7 +60,7 @@ else:
 DEFAULT_BASE_DIR = APP_HOME_DIR / "下载"
 DEFAULT_MC_DIR = DEFAULT_BASE_DIR / "Minecraft" / ".minecraft"
 DEFAULT_JAVA_DIR = DEFAULT_BASE_DIR / "Java"
-DEFAULT_MOD_DIR = DEFAULT_BASE_DIR / "Mods"
+DEFAULT_MOD_DIR = DEFAULT_BASE_DIR / "ModLibrary"
 MAX_CONCURRENT_TASKS = 4          # GUI 可同时运行的下载任务上限
 DEFAULT_FILE_WORKERS = 8          # MOD 文件并发下载线程数
 
@@ -91,6 +91,12 @@ except Exception:  # pragma: no cover - 环境相关
 
 APP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.0"
 MODRINTH_UA = "PythonMC-Downloader/1.0 (local desktop app; contact: local user)"
+
+# v1.5.0.0 扩展后端（统一 MOD 库、正版登录、皮肤、启动诊断、三系统辅助）
+try:
+    import pymc_v15_backend as v15  # type: ignore
+except Exception as _v15_import_err:  # pragma: no cover
+    v15 = None  # type: ignore
 
 _session = None
 if USE_REQUESTS:
@@ -997,13 +1003,17 @@ def fetch_adoptium_releases(ctx: Optional[TaskContext] = None) -> Dict[str, Any]
     return data
 
 
-def fetch_java_package(feature: int, arch: str = "x64", ctx: Optional[TaskContext] = None) -> Dict[str, Any]:
+def fetch_java_package(feature: int, arch: str = "x64", ctx: Optional[TaskContext] = None,
+                       os_name: Optional[str] = None) -> Dict[str, Any]:
     api_arch = JAVA_API_ARCH.get(arch, arch)
-    url = (f"{ADOPTIUM_API}/assets/latest/{int(feature)}/hotspot?os=windows"
+    os_key = v15.platform_key(os_name) if v15 is not None else local_os_name()
+    api_os = v15.adoptium_os(os_key) if v15 is not None else ("windows" if os_key == "windows" else ("mac" if os_key == "osx" else "linux"))
+    url = (f"{ADOPTIUM_API}/assets/latest/{int(feature)}/hotspot?os={api_os}"
            f"&architecture={urllib.parse.quote(api_arch)}&image_type=jdk&vendor=eclipse")
     data = fetch_json(url, timeout=25, ctx=ctx)
     if not isinstance(data, list) or not data:
-        raise DownloadError(f"Adoptium 暂未提供 Java {feature} 的 Windows {arch} 构建，请更换架构或 Java 版本。")
+        label = v15.platform_label(os_key) if v15 is not None else os_key
+        raise DownloadError(f"Adoptium 暂未提供 Java {feature} 的 {label} {arch} 构建，请更换架构或 Java 版本。")
     item = data[0] or {}
     pkg = (item.get("binary") or {}).get("package") or {}
     if not pkg.get("link") or not pkg.get("name"):
@@ -1011,6 +1021,7 @@ def fetch_java_package(feature: int, arch: str = "x64", ctx: Optional[TaskContex
     return {
         "feature": int(feature),
         "arch": arch,
+        "os_name": os_key,
         "name": pkg.get("name"),
         "size": pkg.get("size"),
         "checksum": pkg.get("checksum"),
@@ -1024,7 +1035,9 @@ def java_download_urls(meta: Dict[str, Any], source: str = "auto") -> List[str]:
     feature = meta["feature"]
     arch = meta["arch"]
     name = meta["name"]
-    tuna = f"{TUNA_ADOPTIUM}/{feature}/jdk/{JAVA_TUNA_ARCH.get(arch, arch)}/windows/{urllib.parse.quote(name)}"
+    os_key = v15.platform_key(meta.get("os_name")) if v15 is not None else local_os_name()
+    api_os = v15.adoptium_os(os_key) if v15 is not None else "windows"
+    tuna = f"{TUNA_ADOPTIUM}/{feature}/jdk/{JAVA_TUNA_ARCH.get(arch, arch)}/{api_os}/{urllib.parse.quote(name)}"
     official = meta["link"]
     order = [official, tuna] if source == "official" else [tuna, official]
     out: List[str] = []
@@ -1034,8 +1047,33 @@ def java_download_urls(meta: Dict[str, Any], source: str = "auto") -> List[str]:
     return out
 
 
-def extract_zip_safe(zip_path: Any, dest_dir: Any, ctx: Optional[TaskContext] = None) -> Path:
-    """安全解压 ZIP（防目录穿越），返回包含 bin/java.exe 的目录。"""
+def extract_zip_safe(zip_path: Any, dest_dir: Any, ctx: Optional[TaskContext] = None,
+                     os_name: Optional[str] = None) -> Path:
+    """安全解压 JDK 压缩包（Windows ZIP / macOS·Linux tar.gz），返回 JDK 根目录。"""
+    if v15 is not None:
+        os_key = v15.platform_key(os_name)
+        # 已解压过则直接复用（离线也能工作）
+        try:
+            base = Path(str(dest_dir))
+            for child in base.iterdir():
+                if child.is_dir() and v15.jdk_java_executable(child, os_key) is not None:
+                    if ctx is not None:
+                        ctx.log(f"已存在解压结果，跳过解压：{child}", "INFO")
+                    return child
+        except Exception:
+            pass
+        if ctx is not None:
+            ctx.check_cancel()
+        def _cb(text: str) -> None:
+            if ctx is not None:
+                ctx.set_status(text)
+        try:
+            return v15.extract_jdk_archive(zip_path, dest_dir, os_key, _cb)
+        except TaskCancelled:
+            raise
+        except Exception as e:
+            raise DownloadError(f"JDK 解压失败：{friendly_error(e)}")
+    # 回退：原 ZIP 安全解压（仅 Windows）
     zip_path = Path(zip_path)
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -1054,22 +1092,12 @@ def extract_zip_safe(zip_path: Any, dest_dir: Any, ctx: Optional[TaskContext] = 
         first = infos[0].filename.replace("\\", "/").split("/")[0]
         target = dest_dir / first if first else dest_dir
         if (target / "bin" / "java.exe").is_file():
-            if ctx is not None:
-                ctx.log(f"已存在解压结果，跳过解压：{target}", "INFO")
             return target
         files = [i for i in infos if not i.is_dir()]
-        total = len(files)
-        done = 0
         for info in files:
             if ctx is not None:
                 ctx.check_cancel()
-                ctx.set_status(f"解压中 {done}/{total}")
             zf.extract(info, dest_dir)
-            done += 1
-        if ctx is not None:
-            ctx.set_status(f"解压中 {total}/{total}")
-        if (target / "bin" / "java.exe").is_file():
-            return target
         for info in files:
             if info.filename.replace("\\", "/").endswith("/bin/java.exe"):
                 return dest_dir / info.filename.replace("\\", "/").rsplit("/bin/java.exe", 1)[0]
@@ -1077,14 +1105,17 @@ def extract_zip_safe(zip_path: Any, dest_dir: Any, ctx: Optional[TaskContext] = 
 
 
 def run_java_task(ctx: TaskContext, feature: int, arch: str, source: str, dest_dir: Any,
-                  auto_extract: bool = True) -> TaskResult:
+                  auto_extract: bool = True, os_name: Optional[str] = None) -> TaskResult:
     t0 = time.time()
     dest_dir = Path(str(dest_dir)).expanduser()
     if not str(dest_dir).strip():
         raise DownloadError("保存目录不能为空")
-    ctx.log(f"开始任务：Java {feature}（{arch}）", "STEP")
+    os_key = v15.platform_key(os_name) if v15 is not None else local_os_name()
+    plat_label = v15.platform_label(os_key) if v15 is not None else os_key
+    fmt_label = v15.jdk_format_label(os_key) if v15 is not None else "ZIP"
+    ctx.log(f"开始任务：Java {feature}（{arch}）· {plat_label} · {fmt_label} · {v15.java_api_label() if v15 is not None else 'Adoptium API'}", "STEP")
     ctx.set_status("获取 Adoptium 包信息…")
-    meta = fetch_java_package(feature, arch, ctx=ctx)
+    meta = fetch_java_package(feature, arch, ctx=ctx, os_name=os_key)
     ctx.log(f"最新版本：{meta.get('release_name') or meta.get('semver') or feature}", "INFO")
     ctx.log(f"文件：{meta['name']}（{fmt_bytes(meta.get('size'))}）", "INFO")
     urls = java_download_urls(meta, source)
@@ -1111,17 +1142,17 @@ def run_java_task(ctx: TaskContext, feature: int, arch: str, source: str, dest_d
     if auto_extract:
         ctx.set_status("正在解压 JDK…")
         ctx.log(f"正在解压到：{dest_dir} …", "STEP")
-        java_home = extract_zip_safe(zip_path, dest_dir, ctx=ctx)
-        java_exe = java_home / "bin" / "java.exe"
-        if java_exe.is_file():
+        java_home = extract_zip_safe(zip_path, dest_dir, ctx=ctx, os_name=os_key)
+        java_exe = v15.jdk_java_executable(java_home, os_key) if v15 is not None else (java_home / "bin" / "java.exe")
+        if java_exe is not None and Path(str(java_exe)).is_file():
             ctx.log(f"Java 解压完成：{java_home}", "OK")
-            ctx.log(f"java.exe：{java_exe}", "OK")
+            ctx.log(f"{Path(str(java_exe)).name}：{java_exe}", "OK")
         else:
             warn = True
-            ctx.log(f"解压完成，但未找到 bin\\java.exe，请检查目录：{java_home}", "WARN")
-        summary = f"Java {feature}（{arch}）下载并解压完成：{java_home}"
+            ctx.log(f"解压完成，但未找到 Java 可执行文件（bin/java 或 Contents/Home/bin/java），请检查目录：{java_home}", "WARN")
+        summary = f"Java {feature}（{arch}）下载并解压完成（{plat_label}）：{java_home}"
     else:
-        summary = f"Java {feature}（{arch}）下载完成：{zip_path}"
+        summary = f"Java {feature}（{arch}）下载完成（{plat_label}）：{zip_path}"
     summary += f" · 用时 {fmt_duration(time.time() - t0)}"
     return TaskResult(summary, warning=warn)
 
@@ -1274,10 +1305,12 @@ def _mod_download_worker(job: FileJob, ctx: TaskContext) -> str:
 
 def run_mod_batch_task(ctx: TaskContext, items: List[Dict[str, Any]], game_version: str, loader: str,
                        dest_dir: Any, auto_deps: bool = True,
-                       workers: int = DEFAULT_FILE_WORKERS) -> TaskResult:
+                       workers: int = DEFAULT_FILE_WORKERS,
+                       library_root: Optional[Any] = None) -> TaskResult:
     """同时下载多个 MOD（每个 item 为 {'title': 项目名, 'version': version dict}）。
 
     可选自动解析每个 MOD 的必需前置依赖；所有文件通过线程池并发下载。
+    library_root 不为空时，文件按「加载器/项目」直接存入统一 MOD 库并登记元数据。
     """
     t0 = time.time()
     dest_dir = Path(str(dest_dir)).expanduser()
@@ -1355,8 +1388,12 @@ def run_mod_batch_task(ctx: TaskContext, items: List[Dict[str, Any]], game_versi
 
     jobs: List[FileJob] = []
     job_titles: List[str] = []
+    job_meta: List[Dict[str, Any]] = []
     total_bytes = 0
     bad_plan = 0
+    lib_root = Path(str(library_root)).expanduser() if library_root else None
+    if lib_root is not None:
+        lib_root.mkdir(parents=True, exist_ok=True)
     for title, ver, is_dep in plan:
         try:
             f = primary_mod_file(ver)
@@ -1365,7 +1402,25 @@ def run_mod_batch_task(ctx: TaskContext, items: List[Dict[str, Any]], game_versi
             ctx.log(f"跳过「{title}」：{friendly_error(e)}", "ERROR")
             continue
         filename = safe_filename(f.get("filename"))
-        dest = dest_dir / filename
+        eff_loader = loader
+        try:
+            v_loaders = ver.get("loaders") or []
+            if (not eff_loader or eff_loader in ("全部", "Any")) and v_loaders:
+                eff_loader = str(v_loaders[0])
+            if eff_loader in ("", "全部"):
+                eff_loader = "common"
+        except Exception:
+            eff_loader = loader or "common"
+        if lib_root is not None:
+            lkey = v15.canonical_loader_key(eff_loader) if v15 is not None else "common"
+            pid_part = safe_filename(str(ver.get("project_id") or title or "unknown"))
+            dest = lib_root / lkey / pid_part / filename
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
+        else:
+            dest = dest_dir / filename
         hashes = f.get("hashes") or {}
         job = FileJob(
             urls=[f.get("url")], dest=dest, size=f.get("size"),
@@ -1374,6 +1429,7 @@ def run_mod_batch_task(ctx: TaskContext, items: List[Dict[str, Any]], game_versi
         )
         jobs.append(job)
         job_titles.append(filename if not is_dep else f"{filename}（{title} 的前置）")
+        job_meta.append({"title": title, "version": ver, "loader": eff_loader, "is_dep": is_dep})
         try:
             total_bytes += int(f.get("size") or 0)
         except (TypeError, ValueError):
@@ -1434,6 +1490,32 @@ def run_mod_batch_task(ctx: TaskContext, items: List[Dict[str, Any]], game_versi
     if ctx.cancelled():
         raise TaskCancelled()
 
+    # 登记到统一 MOD 库（按加载器分类，可跨版本启用）
+    registered = 0
+    if lib_root is not None and v15 is not None:
+        for job, meta in zip(jobs, job_meta):
+            if not job.dest.is_file():
+                continue
+            ver = meta.get("version") or {}
+            try:
+                key = v15.register_mod_in_library(
+                    lib_root, job.dest,
+                    project_id=str(ver.get("project_id") or ""),
+                    title=str(meta.get("title") or ""),
+                    description="",
+                    loader=str(meta.get("loader") or loader or ""),
+                    game_versions=list(ver.get("game_versions") or []),
+                    version_number=str(ver.get("version_number") or ""),
+                    version_id=str(ver.get("id") or ""),
+                    filename=job.dest.name,
+                )
+                if key:
+                    registered += 1
+            except Exception as e:
+                ctx.log(f"MOD 库登记失败：{job.dest.name}（{friendly_error(e)}）", "WARN")
+        if registered:
+            ctx.log(f"已加入统一 MOD 库（按加载器分类）：{lib_root}，共 {registered} 个文件；可在「MOD 管理」中按版本启用。", "OK")
+
     ctx.done = ctx.total
     ctx.force_progress()
     elapsed = fmt_duration(time.time() - t0)
@@ -1456,10 +1538,12 @@ def run_mod_batch_task(ctx: TaskContext, items: List[Dict[str, Any]], game_versi
 
 def run_mod_task(ctx: TaskContext, root_version: Dict[str, Any], game_version: str, loader: str,
                  dest_dir: Any, auto_deps: bool = True,
-                 project_title: str = "") -> TaskResult:
+                 project_title: str = "", library_root: Optional[Any] = None,
+                 workers: int = DEFAULT_FILE_WORKERS) -> TaskResult:
     title = project_title or root_version.get("project_id") or "MOD"
     return run_mod_batch_task(ctx, [{"title": title, "version": root_version}],
-                              game_version, loader, dest_dir, auto_deps)
+                              game_version, loader, dest_dir, auto_deps,
+                              workers=workers, library_root=library_root)
 
 
 # ===========================================================================
@@ -1847,9 +1931,82 @@ def _find_visible_window_for_pids(pids: List[int]) -> Optional[int]:
         return None
 
 
+def _unix_game_window_visible(proc: Any) -> Optional[bool]:
+    """macOS / Linux 下尝试检测游戏窗口；工具不可用时返回 None，由调用方按进程存活判断。"""
+    if sys.platform == "darwin":
+        try:
+            script = 'tell application "System Events" to count (every process whose unix id is %d and visible is true)' % int(proc.pid)
+            r = subprocess.run(["osascript", "-e", script], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
+            if r.returncode == 0:
+                return int(str(r.stdout.decode("utf-8", "ignore")).strip() or "0") > 0
+        except Exception:
+            return None
+        return None
+    try:
+        if shutil.which("xdotool"):
+            r = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(int(proc.pid))],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2)
+            if r.returncode == 0:
+                return bool(str(r.stdout.decode("utf-8", "ignore")).strip())
+        if shutil.which("wmctrl"):
+            r = subprocess.run(["wmctrl", "-lp"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2)
+            if r.returncode == 0:
+                for line in str(r.stdout.decode("utf-8", "ignore")).splitlines():
+                    parts = line.split()
+                    if len(parts) >= 3 and parts[2] == str(int(proc.pid)):
+                        return True
+                return False
+    except Exception:
+        return None
+    return None
+
+
+def _wait_for_minecraft_window_unix(proc: Any, timeout: float,
+                                    progress_cb: Optional[Callable[[int, str], Any]] = None) -> Tuple[bool, str]:
+    t0 = time.time()
+    last_report = 0.0
+    while True:
+        elapsed = time.time() - t0
+        rc = proc.poll()
+        if rc is not None:
+            return False, f"游戏进程已退出（退出码 {rc}），没有等到 Minecraft 窗口。请查看日志 logs/pythonmc_launch.log。"
+        vis = _unix_game_window_visible(proc)
+        if vis:
+            try:
+                time.sleep(0.35)
+            except Exception:
+                pass
+            if progress_cb is not None:
+                try:
+                    progress_cb(100, "Minecraft 窗口已出现，启动成功！")
+                except Exception:
+                    pass
+            return True, ""
+        # 没有可用的窗口检测工具时，进程连续存活 10 秒即视为启动成功（macOS / Linux 增强兼容）
+        if vis is None and elapsed >= 10.0:
+            if progress_cb is not None:
+                try:
+                    progress_cb(100, "Minecraft 进程运行正常，启动成功！")
+                except Exception:
+                    pass
+            return True, ""
+        if elapsed >= timeout:
+            return False, f"等待 {int(timeout)} 秒仍未检测到 Minecraft 窗口，游戏进程仍在运行，请手动查看游戏窗口或 logs/pythonmc_launch.log。"
+        if progress_cb is not None and time.time() - last_report >= 1.0:
+            last_report = time.time()
+            try:
+                progress_cb(int(min(99, 96 + elapsed / max(1.0, timeout) * 2.0)),
+                            f"正在等待 Minecraft 窗口出现…（已等待 {int(elapsed)} 秒）")
+            except Exception:
+                pass
+        time.sleep(0.25)
+
+
 def wait_for_minecraft_window(proc: Any, timeout: float = 180.0,
                               progress_cb: Optional[Callable[[int, str], Any]] = None) -> Tuple[bool, str]:
     """等待 Minecraft 游戏窗口真正弹出后再结束启动进度。"""
+    if os.name != "nt":
+        return _wait_for_minecraft_window_unix(proc, timeout, progress_cb)
     t0 = time.time()
     last_report = 0.0
     while True:
@@ -2108,6 +2265,14 @@ def discover_java_installations(game_dir: Any = None,
                      / "LocalCache" / "Local" / "runtime")
         if appd:
             add_root(Path(appd) / ".minecraft" / "runtime")
+    else:
+        # macOS / Linux 常见 Java 安装位置
+        for p in (Path("/usr/bin/java"), Path("/usr/local/bin/java"), Path("/opt/homebrew/bin/java"),
+                  Path("/usr/lib/jvm"), Path("/usr/java"), Path("/opt/java"), Path("/opt/jdk"),
+                  Path("/Library/Java/JavaVirtualMachines"),
+                  Path.home() / "Library" / "Java" / "JavaVirtualMachines",
+                  Path.home() / ".minecraft" / "runtime", Path.home() / ".sdkman" / "candidates" / "java"):
+            add_root(p)
 
     cand: List[Path] = []
     seen = set()
@@ -2156,9 +2321,12 @@ def discover_java_installations(game_dir: Any = None,
                     visited += 1
                     found = False
                     for exe_name in exe_names:
-                        if (sub / "bin" / exe_name).is_file():
-                            add(sub / "bin" / exe_name)
-                            found = True
+                        for cand_exe in (sub / "bin" / exe_name, sub / "Contents" / "Home" / "bin" / exe_name):
+                            if cand_exe.is_file():
+                                add(cand_exe)
+                                found = True
+                                break
+                        if found:
                             break
                     if not found and depth + 1 < 3:
                         stack.append((sub, depth + 1))
@@ -2238,8 +2406,9 @@ def build_minecraft_launch(game_dir: Any, version_id: str, player_name: str = "P
                            java_exe: Optional[str] = None, max_mem_mb: int = 2048,
                            min_mem_mb: Optional[int] = None,
                            java_dirs: Optional[List[Any]] = None,
-                           progress_cb: Optional[Callable[[int, str], Any]] = None) -> Dict[str, Any]:
-    """检查已下载的版本文件并生成离线启动命令（不真正启动进程）。"""
+                           progress_cb: Optional[Callable[[int, str], Any]] = None,
+                           auth_profile: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """检查已下载的版本文件并生成启动命令（支持微软正版账号 / 离线模式）。"""
     def report(pct: int, text: str) -> None:
         if progress_cb is not None:
             try:
@@ -2297,6 +2466,18 @@ def build_minecraft_launch(game_dir: Any, version_id: str, player_name: str = "P
     if len(name) > 16:
         name = name[:16]
     offline_uuid = uuid.UUID(bytes=hashlib.md5(("OfflinePlayer:" + name).encode("utf-8")).digest(), version=3).hex
+    auth_uuid = offline_uuid
+    auth_access_token = "0"
+    auth_user_type = "legacy"
+    auth_mode = "离线模式"
+    auth_source = "offline"
+    if isinstance(auth_profile, dict) and str(auth_profile.get("access_token") or "").strip() and str(auth_profile.get("uuid") or "").strip():
+        name = str(auth_profile.get("name") or name or "Player").strip()[:16]
+        auth_uuid = re.sub(r"[^0-9a-fA-F]", "", str(auth_profile.get("uuid") or "")) or offline_uuid
+        auth_access_token = str(auth_profile.get("access_token") or "0")
+        auth_user_type = str(auth_profile.get("user_type") or "msa")
+        auth_mode = "正版（微软账号）"
+        auth_source = str(auth_profile.get("source") or "microsoft")
     cp_str = os.pathsep.join(files["classpath"])
     repl: Dict[str, str] = {
         "auth_player_name": name,
@@ -2305,12 +2486,12 @@ def build_minecraft_launch(game_dir: Any, version_id: str, player_name: str = "P
         "assets_root": str(game_dir / "assets"),
         "game_assets": str(game_dir / "assets" / "virtual" / asset_id),
         "assets_index_name": asset_id,
-        "auth_uuid": offline_uuid,
-        "auth_access_token": "0",
-        "auth_session": "0",
+        "auth_uuid": auth_uuid,
+        "auth_access_token": auth_access_token,
+        "auth_session": auth_access_token,
         "clientid": "0",
         "auth_xuid": "0",
-        "user_type": "legacy",
+        "user_type": auth_user_type,
         "user_properties": "{}",
         "version_type": str(vj.get("type") or "release"),
         "natives_directory": str(natives_dir),
@@ -2384,6 +2565,9 @@ def build_minecraft_launch(game_dir: Any, version_id: str, player_name: str = "P
         "warnings": warnings,
         "chain": chain,
         "player": name,
+        "uuid": auth_uuid,
+        "auth_mode": auth_mode,
+        "auth_source": auth_source,
     }
 
 
@@ -3361,8 +3545,60 @@ class PythonMCApp:
         self.mod_gv_var = tk.StringVar(value=str(cfg.get("mod_gv") or ""))
         self.mod_loader_var = tk.StringVar(value=mod_loader)
         self.mod_sort_var = tk.StringVar(value=mod_sort)
-        self.mod_dir_var = tk.StringVar(value=str(cfg.get("mod_dir") or DEFAULT_MOD_DIR))
+        _mod_dir_cfg = str(cfg.get("mod_dir") or DEFAULT_MOD_DIR)
+        try:
+            _mp = Path(_mod_dir_cfg)
+            if _mp.name.lower() == "mods" and _mp.parent.name.lower() == "下载":
+                _mod_dir_cfg = str(_mp.parent / "ModLibrary")
+        except Exception:
+            pass
+        self.mod_dir_var = tk.StringVar(value=_mod_dir_cfg)
         self.mod_auto_deps_var = tk.BooleanVar(value=bool(cfg.get("mod_auto_deps", True)))
+
+        # v1.5.0.0 新增设置 / 账号 / 皮肤 / 音乐
+        try:
+            workers_cfg = int(cfg.get("download_workers") or DEFAULT_FILE_WORKERS)
+        except Exception:
+            workers_cfg = DEFAULT_FILE_WORKERS
+        self.download_workers_var = tk.StringVar(value=str(max(1, min(16, workers_cfg))))
+        self.launch_auto_fill_var = tk.BooleanVar(value=bool(cfg.get("launch_auto_fill", True)))
+        try:
+            wait_cfg = int(cfg.get("launch_wait_timeout") or 180)
+        except Exception:
+            wait_cfg = 180
+        self.launch_wait_timeout_var = tk.StringVar(value=str(max(30, min(600, wait_cfg))))
+        self.launch_diag_var = tk.BooleanVar(value=bool(cfg.get("launch_diag", True)))
+        self.mod_auto_conflict_var = tk.BooleanVar(value=bool(cfg.get("mod_auto_conflict", True)))
+        self.mod_auto_translate_var = tk.BooleanVar(value=bool(cfg.get("mod_auto_translate", True)))
+        self.mod_auto_deps_var = tk.BooleanVar(value=bool(cfg.get("mod_auto_deps", True)))
+        self.ms_client_id_var = tk.StringVar(value=str(cfg.get("ms_client_id") or ""))
+        self.music_enabled_var = tk.BooleanVar(value=bool(cfg.get("music_enabled", True)))
+        self.music_launcher_chance_var = tk.StringVar(value=str(cfg.get("music_launcher_chance", 20)))
+        self.music_game_chance_var = tk.StringVar(value=str(cfg.get("music_game_chance", 10)))
+        self.music_volume_var = tk.StringVar(value=str(cfg.get("music_volume", 65)))
+        self.window_topmost_var = tk.BooleanVar(value=bool(cfg.get("window_topmost", False)))
+        self.skin_use_local_var = tk.BooleanVar(value=bool(cfg.get("skin_use_local", True)))
+        self.skin_selected_var = tk.StringVar(value=str(cfg.get("skin_selected") or "builtin:zi_min"))
+        self.account_profile: Optional[Dict[str, Any]] = cfg.get("ms_profile") if isinstance(cfg.get("ms_profile"), dict) else None
+        self._ms_login_cancel = threading.Event()
+        self._ms_login_busy = False
+        self._modlib_entries: List[Dict[str, Any]] = []
+        self._modlib_ready = False
+        self._translation_cache_local: Dict[str, Tuple[str, str]] = {}
+        self._skin_custom_paths: Dict[str, str] = {}
+        self.skin_store_dir = config_path().parent / "custom_skins"
+        try:
+            self._skin_default_id = "builtin:zi_min"
+            if self.skin_selected_var.get().startswith("custom:"):
+                cand = self.skin_store_dir / (self.skin_selected_var.get().split(":", 1)[1] + ".png")
+                if cand.is_file():
+                    self._skin_custom_paths[self.skin_selected_var.get()] = str(cand)
+            elif self.skin_selected_var.get().startswith("official:"):
+                cand = self.skin_store_dir / ("official_" + self.skin_selected_var.get().split(":", 1)[1] + ".png")
+                if cand.is_file():
+                    self._skin_custom_paths[self.skin_selected_var.get()] = str(cand)
+        except Exception:
+            pass
 
         self.home_dir_var = tk.StringVar(value=str(cfg.get("mc_dir") or DEFAULT_MC_DIR))
         self.home_java_var = tk.StringVar(value="自动选择（按游戏版本自动匹配）")
@@ -3434,6 +3670,21 @@ class PythonMCApp:
                 "mc_dirs": self._collect_known_mc_dirs(),
                 "loader_mc_version": self.loader_mc_var.get().strip(),
                 "loader_kind": self.loader_kind_var.get(),
+                "download_workers": self._download_workers(),
+                "launch_auto_fill": bool(self.launch_auto_fill_var.get()),
+                "launch_wait_timeout": self._settings_int("launch_wait_timeout_var", 180, 30, 600),
+                "launch_diag": bool(self.launch_diag_var.get()),
+                "mod_auto_conflict": bool(self.mod_auto_conflict_var.get()),
+                "mod_auto_translate": bool(self.mod_auto_translate_var.get()),
+                "ms_client_id": self.ms_client_id_var.get().strip(),
+                "ms_profile": self.account_profile,
+                "music_enabled": bool(self.music_enabled_var.get()),
+                "music_launcher_chance": self._settings_int("music_launcher_chance_var", 20, 0, 100),
+                "music_game_chance": self._settings_int("music_game_chance_var", 10, 0, 100),
+                "music_volume": self._settings_int("music_volume_var", 65, 0, 100),
+                "window_topmost": bool(self.window_topmost_var.get()),
+                "skin_use_local": bool(self.skin_use_local_var.get()),
+                "skin_selected": self.skin_selected_var.get(),
             }
             p = config_path()
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -3501,10 +3752,10 @@ class PythonMCApp:
         txt = tk.Frame(header, bg=C["bg"])
         txt.pack(side="left")
         tk.Label(txt, text=APP_NAME, font=(FONT_FAMILY, 19, "bold"), fg=C["text"], bg=C["bg"]).pack(anchor="w")
-        tk.Label(txt, text="Minecraft 启动中心  ·  游戏与 Java 下载  ·  MOD 加载器  ·  默认简体中文",
-                 font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["bg"]).pack(anchor="w", pady=(1, 0))
-        engine = "网络引擎：requests" if USE_REQUESTS else "网络引擎：内置 urllib（requests 未安装，仍可正常使用）"
-        tk.Label(header, text=f"{engine}  ·  v{APP_VERSION}", font=(FONT_FAMILY, 9), fg=C["dim"],
+        plat_txt = ""
+        if v15 is not None:
+            plat_txt = f"{v15.platform_label()} {local_os_arch()}  ·  {v15.java_api_label()}  ·  "
+        tk.Label(header, text=f"{plat_txt}v{APP_VERSION}", font=(FONT_FAMILY, 9), fg=C["dim"],
                  bg=C["bg"]).pack(side="right", anchor="s")
 
     def _build_bottom(self) -> None:
@@ -3549,20 +3800,36 @@ class PythonMCApp:
         self.nb = ttk.Notebook(self.root)
         self.nb.pack(fill="both", expand=True, padx=14, pady=(0, 0))
         self.tab_home = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
-        self.tab_mc = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
-        self.tab_loader = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
-        self.tab_mod = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
-        self.tab_java = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_download = tk.Frame(self.nb, bg=C["bg"])
+        self.tab_modlib = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_skin = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_settings = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
         self.nb.add(self.tab_home, text="  启动页  ")
-        self.nb.add(self.tab_mc, text="  Minecraft 下载  ")
-        self.nb.add(self.tab_loader, text="  MOD 加载器  ")
-        self.nb.add(self.tab_mod, text="  MOD 下载  ")
-        self.nb.add(self.tab_java, text="  Java 下载  ")
+        self.nb.add(self.tab_download, text="  下载  ")
+        self.nb.add(self.tab_modlib, text="  MOD 管理  ")
+        self.nb.add(self.tab_skin, text="  皮肤  ")
+        self.nb.add(self.tab_settings, text="  设置  ")
+
+        # 下载大栏目下的四个子栏目
+        self.download_nb = ttk.Notebook(self.tab_download)
+        self.download_nb.pack(fill="both", expand=True, padx=6, pady=(6, 0))
+        self.tab_mc = tk.Frame(self.download_nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_loader = tk.Frame(self.download_nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_mod = tk.Frame(self.download_nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_java = tk.Frame(self.download_nb, bg=C["bg"], padx=14, pady=12)
+        self.download_nb.add(self.tab_mc, text="  Minecraft 下载  ")
+        self.download_nb.add(self.tab_loader, text="  MOD 加载器  ")
+        self.download_nb.add(self.tab_mod, text="  MOD 下载  ")
+        self.download_nb.add(self.tab_java, text="  Java 下载  ")
+
         self._build_home_tab()
         self._build_mc_tab()
         self._build_loader_tab()
         self._build_mod_tab()
         self._build_java_tab()
+        self._build_modlib_tab()
+        self._build_skin_tab()
+        self._build_settings_tab()
         try:
             self.nb.select(self.tab_home)
         except Exception:
@@ -3584,7 +3851,7 @@ class PythonMCApp:
         htxt.pack(side="left", fill="x", expand=True)
         tk.Label(htxt, text="Minecraft 启动中心", font=(FONT_FAMILY, 15, "bold"),
                  fg=C["text"], bg=C["panel"]).pack(anchor="w")
-        tk.Label(htxt, text="默认简体中文  ·  选择游戏目录与版本一键离线启动  ·  支持 Fabric / Quilt / Forge / NeoForge 加载器",
+        tk.Label(htxt, text="选择游戏目录与版本一键启动  ·  支持正版登录 / 离线模式  ·  Fabric / Quilt / Forge / NeoForge",
                  font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(1, 0))
         self.lbl_home_summary = tk.Label(hin, text="正在检测…", font=(FONT_FAMILY, 8),
                                         fg=C["muted"], bg=C["panel"], justify="right", wraplength=430)
@@ -3657,7 +3924,33 @@ class PythonMCApp:
         self.lbl_home_meta = tk.Label(rin, text="在左侧列表选择已安装版本，或先下载新版本。",
                                      font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"],
                                      anchor="w", justify="left", wraplength=370)
-        self.lbl_home_meta.pack(fill="x", pady=(0, 8))
+        self.lbl_home_meta.pack(fill="x", pady=(0, 6))
+
+        # 账号 / 皮肤预览 / 正版说明
+        acc_wrap = tk.Frame(rin, bg=C["panel2"], highlightthickness=1, highlightbackground=C["border"])
+        acc_wrap.pack(fill="x", pady=(0, 8))
+        self.home_skin_canvas = tk.Canvas(acc_wrap, width=66, height=96, bg=C["panel"], highlightthickness=0)
+        self.home_skin_canvas.pack(side="left", padx=(8, 6), pady=6)
+        acc_col = tk.Frame(acc_wrap, bg=C["panel2"])
+        acc_col.pack(side="left", fill="x", expand=True, padx=(0, 8), pady=6)
+        self.lbl_home_account = tk.Label(acc_col, text="当前模式：离线模式", font=(FONT_FAMILY, 9, "bold"),
+                                         fg=C["text"], bg=C["panel2"], anchor="w")
+        self.lbl_home_account.pack(fill="x")
+        self.lbl_home_official_notice = tk.Label(
+            acc_col, text="支持正版：请使用已购买 Minecraft Java 版的微软账号登录；正版登录可读取正版 UUID 与正版皮肤，皮肤版权归 Mojang 所有。",
+            font=(FONT_FAMILY, 7), fg=C["muted"], bg=C["panel2"], anchor="w", justify="left", wraplength=250)
+        self.lbl_home_official_notice.pack(fill="x", pady=(2, 4))
+        acc_btns = tk.Frame(acc_col, bg=C["panel2"])
+        acc_btns.pack(fill="x")
+        self.btn_ms_login = self.make_button(acc_btns, "正版登录", self._on_ms_login, kind="accent",
+                                             font_size=8, padx=8, pady=3)
+        self.btn_ms_login.pack(side="left", padx=(0, 4))
+        self.btn_offline_mode = self.make_button(acc_btns, "离线模式", self._on_offline_mode,
+                                                 font_size=8, padx=8, pady=3)
+        self.btn_offline_mode.pack(side="left", padx=(0, 4))
+        self.btn_official_help = self.make_button(acc_btns, "正版说明", self._show_official_help,
+                                                  font_size=8, padx=8, pady=3)
+        self.btn_official_help.pack(side="left")
 
         # 底部按钮固定在最下方，避免窗口高度较小时被截断
         self.btn_home_launch = self.make_button(rin, "启动游戏", self._on_home_launch,
@@ -3668,7 +3961,7 @@ class PythonMCApp:
         hbtm.pack(side="bottom", fill="x", pady=(0, 8))
         btn_open = self.make_button(hbtm, "打开游戏目录", self._open_home_dir, font_size=9, padx=8, pady=4)
         btn_open.pack(side="left", fill="x", expand=True, padx=(0, 4))
-        btn_mc_cfg = self.make_button(hbtm, "更多启动设置", lambda: self._select_tab("mc"),
+        btn_mc_cfg = self.make_button(hbtm, "更多启动设置", lambda: self._select_tab("settings"),
                                       font_size=9, padx=8, pady=4)
         btn_mc_cfg.pack(side="left", fill="x", expand=True, padx=(4, 0))
 
@@ -3929,8 +4222,12 @@ class PythonMCApp:
 
         tk.Label(inner, text="Java 运行时下载（Eclipse Temurin JDK）", font=(FONT_FAMILY, 14, "bold"),
                  fg=C["text"], bg=C["panel"]).pack(anchor="w")
-        tk.Label(inner, text="用于启动 Minecraft / 整合包 / 服务端  ·  包信息来自 Adoptium 官方接口  ·  下载优先走清华 TUNA 镜像并自动校验 SHA-256",
-                 font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(3, 14))
+        if v15 is not None:
+            java_sub = (f"当前平台：{v15.platform_label()} {local_os_arch()}  ·  Java API：{v15.java_api_label()}  ·  "
+                        f"JDK 包格式：{v15.jdk_format_label()}  ·  自动校验 SHA-256")
+        else:
+            java_sub = "用于启动 Minecraft / 整合包 / 服务端  ·  包信息来自 Adoptium 官方接口  ·  自动校验 SHA-256"
+        tk.Label(inner, text=java_sub, font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(3, 14))
 
         form = tk.Frame(inner, bg=C["panel"])
         form.pack(fill="x")
@@ -3950,7 +4247,8 @@ class PythonMCApp:
             row=1, column=0, sticky="w", padx=(0, 8), pady=6)
         self.java_source_cb = ui_combo(form, self.java_source_var, JAVA_SOURCE_LABELS, width=28)
         self.java_source_cb.grid(row=1, column=1, sticky="w", padx=(0, 24))
-        self.java_extract_chk = ttk.Checkbutton(form, text="下载后自动解压 ZIP 并定位 java.exe",
+        java_exe_label = "java.exe" if local_os_name() == "windows" else ("Contents/Home/bin/java（macOS）" if local_os_name() == "osx" else "bin/java（Linux）")
+        self.java_extract_chk = ttk.Checkbutton(form, text=f"下载后自动解压并定位 {java_exe_label}",
                                                 variable=self.java_extract_var, style="Card.TCheckbutton")
         self.java_extract_chk.grid(row=1, column=2, columnspan=2, sticky="w", pady=6)
 
@@ -3981,7 +4279,7 @@ class PythonMCApp:
                                                   kind="accent", font_size=11, padx=18, pady=9)
         self.btn_java_download.pack(side="left")
         self._register_action_btn(self.btn_java_download)
-        tk.Label(arow, text="解压完成后会直接显示 java.exe 的完整路径，可直接填进启动器的 Java 设置。",
+        tk.Label(arow, text="解压完成后会直接显示 Java 可执行文件（Windows：java.exe ｜ macOS：Contents/Home/bin/java ｜ Linux：bin/java）的完整路径。",
                  font=(FONT_FAMILY, 9), fg=C["dim"], bg=C["panel"]).pack(side="left", padx=(12, 0))
 
     # ------------------------------------------------------------------ Tab 3: MOD
@@ -4117,10 +4415,10 @@ class PythonMCApp:
 
         dest_row = tk.Frame(inner, bg=C["panel"])
         dest_row.pack(fill="x", pady=(8, 0))
-        tk.Label(dest_row, text="保存到", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        tk.Label(dest_row, text="MOD 总库", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
         self.mod_dir_entry = ui_entry(dest_row, self.mod_dir_var, width=1)
         self.mod_dir_entry.pack(side="left", fill="x", expand=True, padx=(6, 6), ipady=4)
-        btn_browse = self.make_button(dest_row, "浏览…", lambda: self._ask_dir(self.mod_dir_var, "选择 MOD 保存目录"),
+        btn_browse = self.make_button(dest_row, "浏览…", lambda: self._ask_dir(self.mod_dir_var, "选择 MOD 总库目录"),
                                       font_size=9, padx=8, pady=3)
         btn_browse.pack(side="left")
 
@@ -4213,6 +4511,20 @@ class PythonMCApp:
             self._handle_loader_versions(evt[1])
         elif kind == "loader_result":
             self._handle_loader_result(evt[1])
+        elif kind == "ms_event":
+            self._handle_ms_event(evt[1])
+        elif kind == "mod_translation":
+            self._handle_mod_translation(evt[1])
+        elif kind == "modlib_changed":
+            self._refresh_modlib()
+        elif kind == "modlib_clear":
+            self._modlib_clear_done(evt[1])
+        elif kind == "skin_official_result":
+            self._handle_official_skin_result(evt[1])
+        elif kind == "skin_error":
+            self._append_log("ERROR", evt[1])
+        elif kind == "launch_diag_done":
+            self._handle_launch_diag_event(evt[1])
 
     def _append_log(self, level: str, msg: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -4467,12 +4779,23 @@ class PythonMCApp:
         engine = "requests（已安装，bat 自动补齐生效）" if USE_REQUESTS else "内置 urllib（未安装 requests，仍可正常下载）"
         self._append_log("INFO", f"网络引擎：{engine}")
         self._append_log("DIM", f"默认下载根目录：{DEFAULT_BASE_DIR}")
-        self._append_log("DIM", "默认语言：简体中文  ·  已打开启动页")
+        self._append_log("DIM", "已打开启动页")
+        if v15 is not None:
+            self._append_log("DIM", f"运行平台：{v15.platform_label()} {local_os_arch()} · Java API：{v15.java_api_label()} · 包格式：{v15.jdk_format_label()}")
+        self._apply_topmost()
         self._refresh_home_dir_choices()
         self._refresh_home_versions()
         self._refresh_home_java()
+        self._refresh_modlib()
+        self._refresh_skin_lists()
+        self._update_home_account_ui()
         self._reload_mc_manifest()
         threading.Thread(target=self._java_releases_worker, daemon=True).start()
+        # 打开启动器时 20% 概率播放《雨爱（司凤版）》人声前的前奏
+        try:
+            self.root.after(650, lambda: self._maybe_play_random_music("yuwai_intro", "music_launcher_chance_var"))
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ Minecraft
     def _mc_source_key(self) -> str:
@@ -4736,6 +5059,9 @@ class PythonMCApp:
                 self._append_log("WARN", msg)
                 return
         player = self.launch_player_var.get().strip() or "Player"
+        auth_profile = self.account_profile if isinstance(self.account_profile, dict) and self.account_profile.get("access_token") else None
+        if auth_profile and auth_profile.get("name"):
+            player = str(auth_profile.get("name"))
         mem_text = self.launch_mem_var.get().strip() or "2048"
         try:
             mem = int(mem_text)
@@ -4753,7 +5079,8 @@ class PythonMCApp:
         if jd:
             java_dirs.append(jd)
         self._launching = True
-        self._append_log("STEP", f"准备启动 Minecraft {vid}（玩家 {player}，最大内存 {mem} MB）…")
+        mode_txt = "正版（微软）" if auth_profile else "离线模式"
+        self._append_log("STEP", f"准备启动 Minecraft {vid}（{mode_txt}，玩家 {player}，最大内存 {mem} MB）…")
         try:
             if self.launch_dialog is not None:
                 try:
@@ -4765,15 +5092,64 @@ class PythonMCApp:
             self.launch_dialog = None
 
         launch_source = self._mc_source_key()
+        do_auto_fill = bool(self.launch_auto_fill_var.get())
+        wait_timeout = float(self._settings_int("launch_wait_timeout_var", 180, 30, 600))
+        do_diag = bool(self.launch_diag_var.get())
+        do_conflict = bool(self.mod_auto_conflict_var.get())
+        do_skin_auto = bool(self.skin_use_local_var.get()) and not auth_profile
+        skin_path_obj = self._get_selected_skin_path() if do_skin_auto else None
+        lib_root = self.mod_dir_var.get().strip() or str(DEFAULT_MOD_DIR)
+        play_game_sound = False
+        if v15 is not None and bool(self.music_enabled_var.get()):
+            play_game_sound = v15.roll_chance(self._settings_int("music_game_chance_var", 10, 0, 100))
+            sound_vol = self._settings_int("music_volume_var", 65, 0, 100) / 100.0
 
         def worker() -> None:
+            plan: Optional[Dict[str, Any]] = None
+
             def report(pct: float, text: str) -> None:
                 self.queue.put(("launch_progress", {"pct": pct, "text": text}))
             try:
                 report(3, "正在准备启动环境…")
-                filled = auto_complete_mc_files(dest, vid, source=launch_source, progress_cb=report)
-                if filled > 0:
-                    self.queue.put(("log", "INFO", f"启动前已自动补齐 {filled} 个缺失文件"))
+                # 1) 同步统一 MOD 库中当前版本启用的 MOD
+                if v15 is not None and Path(lib_root).is_dir():
+                    try:
+                        loc_loader = str(detect_installed_version_info(dest, vid).get("loader") or "原版")
+                        stats = v15.sync_mod_library_to_game(lib_root, dest, vid, loc_loader if loc_loader != "原版" else "common")
+                        if stats.get("enabled") or stats.get("removed"):
+                            self.queue.put(("log", "INFO", f"MOD 库同步：Minecraft {vid} 启用 {stats.get('enabled')} 个 MOD"
+                                                           + (f"，清理 {len(stats.get('removed') or [])} 个已停用 MOD" if stats.get("removed") else "")))
+                        if stats.get("skipped_loader"):
+                            self.queue.put(("log", "WARN", "以下 MOD 与当前加载器不匹配已跳过：" + "、".join(str(x) for x in stats["skipped_loader"])))
+                    except Exception as e:
+                        self.queue.put(("log", "WARN", f"MOD 库同步失败（继续启动）：{friendly_error(e)}"))
+                # 2) 自动补齐缺失文件
+                if do_auto_fill:
+                    filled = auto_complete_mc_files(dest, vid, source=launch_source, progress_cb=report)
+                    if filled > 0:
+                        self.queue.put(("log", "INFO", f"启动前已自动补齐 {filled} 个缺失文件"))
+                else:
+                    self.queue.put(("log", "INFO", "已在设置中关闭启动前自动补齐，跳过文件检查。"))
+                # 3) 可选：自动检测 MOD 冲突
+                if do_conflict and v15 is not None:
+                    try:
+                        loc_loader = str(detect_installed_version_info(dest, vid).get("loader") or "原版")
+                        issues = v15.scan_mods_folder_for_conflicts(Path(dest) / "mods", vid, loc_loader)
+                        if issues:
+                            self.queue.put(("log", "WARN", f"启动前 MOD 冲突检测发现 {len(issues)} 个问题："))
+                            for it in issues[:8]:
+                                self.queue.put(("log", "WARN", f"  [{it.get('title')}] {it.get('detail')} → {it.get('solution')}"))
+                        else:
+                            self.queue.put(("log", "INFO", "启动前 MOD 冲突检测：未发现明显冲突。"))
+                    except Exception:
+                        pass
+                # 4) 离线模式自动应用本地皮肤资源包
+                if do_skin_auto and skin_path_obj is not None and skin_path_obj.is_file() and v15 is not None:
+                    try:
+                        rp = v15.apply_local_skin_resource_pack(dest, skin_path_obj)
+                        self.queue.put(("log", "INFO", f"已自动应用本地皮肤资源包：{rp.name}"))
+                    except Exception as e:
+                        self.queue.put(("log", "WARN", f"自动应用本地皮肤失败（继续启动）：{friendly_error(e)}"))
 
                 def build_report(pct: float, text: str) -> None:
                     try:
@@ -4783,17 +5159,45 @@ class PythonMCApp:
                     report(mapped, text)
 
                 plan = build_minecraft_launch(dest, vid, player_name=player, java_exe=java_exe or None,
-                                              max_mem_mb=mem, java_dirs=java_dirs, progress_cb=build_report)
+                                              max_mem_mb=mem, java_dirs=java_dirs, progress_cb=build_report,
+                                              auth_profile=auth_profile)
                 report(95, "正在启动游戏进程…")
                 proc = start_minecraft_game(plan, no_window=True)
+                if play_game_sound and v15 is not None:
+                    try:
+                        v15.play_random_music("ussr_stinger", APP_HOME_DIR, SCRIPT_DIR, volume=sound_vol)
+                        self.queue.put(("log", "INFO", "随机音乐触发（10%）：苏联国歌·破音开场「喷」"))
+                    except Exception:
+                        pass
                 report(96, "游戏进程已启动，正在等待 Minecraft 窗口出现…")
-                win_ok, win_err = wait_for_minecraft_window(proc, timeout=180.0, progress_cb=report)
+                win_ok, win_err = wait_for_minecraft_window(proc, timeout=wait_timeout, progress_cb=report)
                 if not win_ok:
-                    raise DownloadError(win_err)
+                    rc = None
+                    mm = re.search(r"退出码\s*(-?\d+)", str(win_err or ""))
+                    if mm:
+                        try:
+                            rc = int(mm.group(1))
+                        except Exception:
+                            rc = None
+                    diag = None
+                    if v15 is not None and do_diag:
+                        try:
+                            diag = v15.diagnose_launch_failure(dest, vid, error_text=str(win_err), exit_code=rc, plan=plan)
+                        except Exception:
+                            diag = None
+                    self.queue.put(("launch_result", {"ok": False, "vid": vid, "error": friendly_error(DownloadError(win_err)),
+                                                      "diag": diag, "plan": plan}))
+                    return
                 self.queue.put(("launch_result", {"ok": True, "vid": vid, "pid": proc.pid,
                                                   "plan": plan, "error": None}))
             except Exception as e:
-                self.queue.put(("launch_result", {"ok": False, "vid": vid, "error": friendly_error(e)}))
+                diag = None
+                if v15 is not None and do_diag:
+                    try:
+                        diag = v15.diagnose_launch_failure(dest, vid, error_text=str(e), plan=plan)
+                    except Exception:
+                        diag = None
+                self.queue.put(("launch_result", {"ok": False, "vid": vid, "error": friendly_error(e), "diag": diag, "plan": plan}))
 
         threading.Thread(target=worker, name="pymc-launch", daemon=True).start()
 
@@ -4814,10 +5218,10 @@ class PythonMCApp:
                 if not self.no_popup:
                     log_path = Path(plan.get("game_dir") or "") / "logs" / "pythonmc_launch.log"
                     messagebox.showinfo("游戏已启动",
-                                        f"{summary}\n\n游戏进程 PID：{pid}\n日志输出：{log_path}\n\n游戏窗口稍后出现，首次启动可能需要等待几秒。",
+                                        f"{summary}\n\n登录方式：{plan.get('auth_mode') or '离线模式'}\n游戏进程 PID：{pid}\n日志输出：{log_path}\n\nMinecraft 窗口已经成功出现。",
                                         parent=self.root)
             if dialog is not None:
-                dialog.finish("启动成功，游戏窗口稍后出现！", _after_success)
+                dialog.finish("启动成功，Minecraft 窗口已出现！", _after_success)
             else:
                 _after_success()
         else:
@@ -4827,11 +5231,26 @@ class PythonMCApp:
                 except Exception:
                     pass
                 self.launch_dialog = None
+            diag = evt.get("diag") if isinstance(evt.get("diag"), dict) else None
             msg = f"启动 Minecraft {evt.get('vid') or ''} 失败：{evt.get('error')}"
+            if diag:
+                msg += f"\n原因：{diag.get('reason')}"
             self._append_log("ERROR", msg)
+            if diag:
+                self._append_log("WARN", "失败分析：" + str(diag.get("summary") or ""))
+                for i, sol in enumerate(diag.get("solutions") or [], 1):
+                    self._append_log("INFO", f"解决方法 {i}：{sol}")
+                if diag.get("report_path"):
+                    self._append_log("DIM", f"完整诊断报告已保存：{diag.get('report_path')}")
             self.lbl_status.configure(text=msg if len(msg) <= 130 else msg[:127] + "…")
             if not self.no_popup:
-                messagebox.showerror("启动失败", msg, parent=self.root)
+                if diag and v15 is not None:
+                    detail = v15.format_diagnosis(diag)
+                    if len(detail) > 3200:
+                        detail = detail[:3200] + "\n…（完整内容见日志 / 诊断报告）"
+                    messagebox.showerror("启动失败 · 原因分析与解决方法", detail, parent=self.root)
+                else:
+                    messagebox.showerror("启动失败", msg, parent=self.root)
 
     # ------------------------------------------------------------------ Java
     def _java_arch_value(self) -> str:
@@ -4954,7 +5373,7 @@ class PythonMCApp:
 
     def _java_meta_worker(self, feature: int, arch: str) -> None:
         try:
-            meta = fetch_java_package(feature, arch)
+            meta = fetch_java_package(feature, arch, os_name=local_os_name())
             self.queue.put(("java_meta", {"key": (feature, arch), "data": meta, "error": None}))
         except Exception as e:
             self.queue.put(("java_meta", {"key": (feature, arch), "data": None, "error": friendly_error(e)}))
@@ -4982,11 +5401,16 @@ class PythonMCApp:
         urls = java_download_urls(meta, src)
         order = "  →  ".join("清华 TUNA 镜像" if "tuna.tsinghua" in u else "Adoptium 官方（GitHub）" for u in urls)
         checksum = meta.get("checksum") or ""
+        plat_line = ""
+        if v15 is not None:
+            plat_line = f"平台：{v15.platform_label(meta.get('os_name'))}  ·  Java API：{v15.java_api_label()}  ·  包格式：{v15.jdk_format_label(meta.get('os_name'))}"
         lines = [
             f"文件名：{meta.get('name')}",
             f"版本：{meta.get('release_name') or meta.get('semver') or meta.get('feature')}    大小：{fmt_bytes(meta.get('size'))}",
+            plat_line,
             f"下载顺序：{order}",
         ]
+        lines = [x for x in lines if x]
         if checksum:
             lines.append(f"SHA-256：{checksum[:24]}…{checksum[-8:]}（下载完成后自动校验）")
         try:
@@ -5023,7 +5447,7 @@ class PythonMCApp:
         auto_extract = bool(self.java_extract_var.get())
 
         def task(ctx: TaskContext) -> TaskResult:
-            return run_java_task(ctx, feature, arch, source, Path(dest), auto_extract)
+            return run_java_task(ctx, feature, arch, source, Path(dest), auto_extract, os_name=local_os_name())
 
         self._start_task(f"Java {feature} 下载", task)
 
@@ -5092,6 +5516,12 @@ class PythonMCApp:
         token = self.mod_search_token
         if icon_jobs:
             self._start_mod_list_icons(token, icon_jobs)
+        if v15 is not None and bool(self.mod_auto_translate_var.get()) and self.mod_hits:
+            trans_rows = []
+            for iid, h in list(self.mod_hits.items())[:20]:
+                trans_rows.append((iid, str(h.get("title") or h.get("slug") or ""), str(h.get("description") or "")))
+            if trans_rows:
+                self._start_mod_translations(token, trans_rows)
         self._reset_mod_detail()
         if self.mod_hits:
             first = "hit_0"
@@ -5184,10 +5614,15 @@ class PythonMCApp:
             self.mod_versions_tree.delete(*self.mod_versions_tree.get_children())
             self.mod_icon_lbl.configure(image="", text="MOD")
             self.mod_icon_lbl.image = None
-            self.mod_title_lbl.configure(text=str(hit.get("title") or pid))
+            zh_title = str(hit.get("_zh_title") or "").strip()
+            orig_title = str(hit.get("title") or pid)
+            self.mod_title_lbl.configure(text=(f"{orig_title}（{zh_title}）" if zh_title and zh_title != orig_title else orig_title))
             self.mod_meta_lbl.configure(
                 text=f"作者：{hit.get('author') or '未知'}  ·  下载：{fmt_count(hit.get('downloads'))}  ·  关注：{fmt_count(hit.get('follows'))}")
-            desc = str(hit.get("description") or "").strip()
+            desc = str(hit.get("_zh_desc") or hit.get("description") or "").strip()
+            orig_desc = str(hit.get("description") or "").strip()
+            if hit.get("_zh_desc") and orig_desc and hit.get("_zh_desc") != orig_desc:
+                desc = f"{hit.get('_zh_desc')}\n原文：{orig_desc}"
             self.mod_desc_lbl.configure(text=desc or "（暂无简介）")
             self.lbl_mod_version_hint.configure(text="正在获取可用版本列表…")
         except Exception:
@@ -5386,7 +5821,8 @@ class PythonMCApp:
                 picked.append({"title": title, "version": versions[0]})
             if not picked:
                 raise DownloadError("选中的 MOD 都没有找到可用版本，请把「游戏版本」或「加载器」设为全部后重试。")
-            res = run_mod_batch_task(ctx, picked, gv, loader, dest_dir, auto_deps)
+            res = run_mod_batch_task(ctx, picked, gv, loader, dest_dir, auto_deps, workers=self._download_workers(), library_root=dest_dir)
+            self.queue.put(("modlib_changed", None))
             if skipped:
                 return TaskResult(res.summary, warning=True)
             return res
@@ -5412,18 +5848,32 @@ class PythonMCApp:
         version = v
 
         def task(ctx: TaskContext) -> TaskResult:
-            return run_mod_task(ctx, version, gv, loader, Path(dest), auto_deps, title)
+            res = run_mod_task(ctx, version, gv, loader, Path(dest), auto_deps, title, library_root=dest, workers=self._download_workers())
+            self.queue.put(("modlib_changed", None))
+            return res
 
         self._start_task(f"MOD 下载：{title}", task)
 
     # ------------------------------------------------------------------ 关闭
     # ------------------------------------------------------------------ 启动页逻辑
     def _select_tab(self, key: str) -> None:
+        sub_map = {"mc": getattr(self, "tab_mc", None),
+                   "loader": getattr(self, "tab_loader", None),
+                   "mod": getattr(self, "tab_mod", None),
+                   "java": getattr(self, "tab_java", None)}
+        if key in sub_map:
+            try:
+                self.nb.select(self.tab_download)
+                if sub_map[key] is not None:
+                    self.download_nb.select(sub_map[key])
+            except Exception:
+                pass
+            return
         tab = {"home": getattr(self, "tab_home", None),
-               "mc": getattr(self, "tab_mc", None),
-               "loader": getattr(self, "tab_loader", None),
-               "mod": getattr(self, "tab_mod", None),
-               "java": getattr(self, "tab_java", None)}.get(key)
+               "download": getattr(self, "tab_download", None),
+               "modlib": getattr(self, "tab_modlib", None),
+               "skin": getattr(self, "tab_skin", None),
+               "settings": getattr(self, "tab_settings", None)}.get(key)
         if tab is not None:
             try:
                 self.nb.select(tab)
@@ -5721,6 +6171,11 @@ class PythonMCApp:
                 self._refresh_home_dir_choices()
                 self._refresh_home_versions()
                 self._refresh_home_java()
+                self._update_home_account_ui()
+            elif self.nb.select() == str(self.tab_modlib):
+                self._refresh_modlib()
+            elif self.nb.select() == str(self.tab_skin):
+                self._refresh_skin_lists()
         except Exception:
             pass
 
@@ -6004,12 +6459,1029 @@ class PythonMCApp:
             if not self.no_popup:
                 messagebox.showinfo("安装器已下载", msg, parent=self.root)
 
+
+    # ================================================================== v1.5.0.0 扩展
+    def _settings_int(self, attr: str, default: int, lo: int, hi: int) -> int:
+        try:
+            v = int(str(getattr(self, attr).get()).strip())
+        except Exception:
+            v = int(default)
+        return max(lo, min(hi, v))
+
+    def _download_workers(self) -> int:
+        return self._settings_int("download_workers_var", DEFAULT_FILE_WORKERS, 1, 16)
+
+    def _apply_topmost(self) -> None:
+        try:
+            self.root.attributes("-topmost", bool(self.window_topmost_var.get()))
+        except Exception:
+            pass
+
+    def _maybe_play_random_music(self, kind: str, chance_attr: str) -> None:
+        if v15 is None or not bool(self.music_enabled_var.get()):
+            return
+        chance = self._settings_int(chance_attr, 0, 0, 100)
+        if chance <= 0 or not v15.roll_chance(chance):
+            return
+        vol = self._settings_int("music_volume_var", 65, 0, 100) / 100.0
+        ok = v15.play_random_music(kind, APP_HOME_DIR, SCRIPT_DIR, volume=vol)
+        labels = {"yuwai_intro": "雨爱（司凤版）前奏（人声前）", "ussr_stinger": "苏联国歌·破音开场「喷」"}
+        if ok:
+            self._append_log("INFO", f"随机音乐触发（{chance}%）：{labels.get(kind, kind)}")
+        else:
+            self._append_log("DIM", f"随机音乐触发但未能播放：{labels.get(kind, kind)}")
+
+    def _test_music(self, kind: str) -> None:
+        if v15 is None:
+            return
+        vol = self._settings_int("music_volume_var", 65, 0, 100) / 100.0
+        ok = v15.play_random_music(kind, APP_HOME_DIR, SCRIPT_DIR, volume=vol)
+        if ok:
+            self._append_log("OK", f"试听：{kind}（音量 {int(vol * 100)}%）")
+        else:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "没有找到内置音乐素材或当前系统没有可用的音频播放器。", parent=self.root)
+            self._append_log("WARN", f"试听失败：{kind}")
+
+    def _on_launch_diag_event(self, evt: Dict[str, Any]) -> None:
+        pass
+
+    def _modlib_clear_done(self, evt: Any = None) -> None:
+        self._refresh_modlib()
+
+    # ------------------------------------------------------------------ MOD 管理
+    def _build_modlib_tab(self) -> None:
+        tab = self.tab_modlib
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(1, weight=1)
+
+        card = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        card.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        inn = tk.Frame(card, bg=C["panel"])
+        inn.pack(fill="x", padx=14, pady=10)
+        self.lbl_modlib_target = tk.Label(inn, text="MOD 管理：选择启动页的游戏版本后，可在这里启用/停用统一 MOD 库中的 MOD",
+                                          font=(FONT_FAMILY, 10, "bold"), fg=C["text"], bg=C["panel"], anchor="w")
+        self.lbl_modlib_target.pack(fill="x")
+        tk.Label(inn, text="所有下载的 MOD 统一保存在总库中并按加载器分类（fabric / quilt / forge / neoforge），无需每个版本重复下载；启用后启动该版本时自动复制到 mods 文件夹，停用自动移除。",
+                 font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"], anchor="w", justify="left", wraplength=1020).pack(fill="x", pady=(3, 8))
+        row = tk.Frame(inn, bg=C["panel"])
+        row.pack(fill="x")
+        for text, cmd, kind in (
+            ("刷新 MOD 库", self._refresh_modlib, "normal"),
+            ("启用所选", self._on_modlib_enable, "accent"),
+            ("停用所选", self._on_modlib_disable, "normal"),
+            ("同步到当前版本", self._on_modlib_sync, "normal"),
+            ("自动检测 MOD 冲突", self._on_modlib_detect, "normal"),
+            ("打开 MOD 库目录", self._on_modlib_open, "normal"),
+        ):
+            b = self.make_button(row, text, cmd, kind=kind, font_size=9, padx=10, pady=4)
+            b.pack(side="left", padx=(0, 6))
+        self.lbl_modlib_stats = tk.Label(row, text="", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"])
+        self.lbl_modlib_stats.pack(side="right")
+
+        body = tk.Frame(tab, bg=C["bg"])
+        body.grid(row=1, column=0, sticky="nsew")
+        body.grid_columnconfigure(0, weight=3, uniform="mlcol")
+        body.grid_columnconfigure(1, weight=2, uniform="mlcol")
+        body.grid_rowconfigure(0, weight=1)
+
+        lcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        lcard.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        lwrap = tk.Frame(lcard, bg=C["panel"])
+        lwrap.pack(fill="both", expand=True, padx=(10, 0), pady=10)
+        self.modlib_tree = ttk.Treeview(lwrap, columns=("loader", "version", "state", "file"),
+                                         show="tree headings", style="Dark.Treeview", selectmode="extended")
+        self.modlib_tree.heading("#0", text="MOD 名称（双击切换启用/停用）", anchor="w")
+        self.modlib_tree.column("#0", width=200, minwidth=120, stretch=True, anchor="w")
+        self.modlib_tree.heading("loader", text="加载器", anchor="w")
+        self.modlib_tree.column("loader", width=72, minwidth=56, stretch=False, anchor="w")
+        self.modlib_tree.heading("version", text="版本", anchor="w")
+        self.modlib_tree.column("version", width=90, minwidth=60, stretch=False, anchor="w")
+        self.modlib_tree.heading("state", text="当前版本", anchor="w")
+        self.modlib_tree.column("state", width=74, minwidth=60, stretch=False, anchor="w")
+        self.modlib_tree.heading("file", text="文件", anchor="w")
+        self.modlib_tree.column("file", width=150, minwidth=80, stretch=True, anchor="w")
+        msb = ttk.Scrollbar(lwrap, orient="vertical", command=self.modlib_tree.yview, style="Dark.Vertical.TScrollbar")
+        self.modlib_tree.configure(yscrollcommand=msb.set)
+        self.modlib_tree.pack(side="left", fill="both", expand=True)
+        msb.pack(side="right", fill="y")
+        self.modlib_tree.bind("<Double-1>", self._on_modlib_double)
+
+        rcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        rcard.grid(row=0, column=1, sticky="nsew")
+        rn = tk.Frame(rcard, bg=C["panel"])
+        rn.pack(fill="both", expand=True, padx=12, pady=10)
+        tk.Label(rn, text="MOD 冲突检测 / 加载器说明", font=(FONT_FAMILY, 10, "bold"),
+                 fg=C["text"], bg=C["panel"]).pack(anchor="w")
+        self.modlib_issue_text = tk.Text(rn, height=12, bg=C["log_bg"], fg=C["text"], relief="flat", bd=0,
+                                         wrap="word", state="disabled", font=(FONT_FAMILY, 9), padx=8, pady=6)
+        self.modlib_issue_text.pack(fill="both", expand=True, pady=(6, 0))
+        self._modlib_set_issues_text("点击「自动检测 MOD 冲突」后，这里会列出重复 MOD、加载器不匹配、缺少前置依赖等问题及解决方法。\n\n提示：启动游戏前如果开启了「自动检测 MOD 冲突」，启动日志也会显示检测结果。")
+
+    def _modlib_set_issues_text(self, text: str) -> None:
+        try:
+            self.modlib_issue_text.configure(state="normal")
+            self.modlib_issue_text.delete("1.0", "end")
+            self.modlib_issue_text.insert("1.0", text)
+            self.modlib_issue_text.configure(state="disabled")
+        except Exception:
+            pass
+
+    def _modlib_target(self) -> Tuple[str, str, str]:
+        game_dir = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip() or str(DEFAULT_MC_DIR)
+        versions = list_installed_mc_versions(game_dir)
+        vid = self.home_selected_vid if self.home_selected_vid in versions else (versions[0] if versions else "")
+        loader = "原版"
+        if vid:
+            try:
+                loader = str(detect_installed_version_info(game_dir, vid).get("loader") or "原版")
+            except Exception:
+                loader = "原版"
+        return game_dir, vid, loader
+
+    def _refresh_modlib(self) -> None:
+        if v15 is None:
+            return
+        lib_root = self.mod_dir_var.get().strip() or str(DEFAULT_MOD_DIR)
+        game_dir, vid, loader = self._modlib_target()
+        vkey = v15.mod_version_key(game_dir, vid) if vid else ""
+        try:
+            self.lbl_modlib_target.configure(
+                text=f"当前目标：{game_dir}  ·  版本：{vid or '未选择'}  ·  加载器：{loader}  ·  MOD 库：{lib_root}")
+        except Exception:
+            pass
+        try:
+            self.modlib_tree.delete(*self.modlib_tree.get_children())
+        except Exception:
+            return
+        entries = v15.mod_library_entries(lib_root)
+        self._modlib_entries = entries
+        enabled_n = 0
+        for e in entries:
+            en = e.get("enabled") if isinstance(e.get("enabled"), dict) else {}
+            active = bool(vkey and en.get(vkey))
+            if active:
+                enabled_n += 1
+            title = str(e.get("title") or e.get("mod_name") or e.get("filename") or "MOD")
+            state = "已启用" if active else "未启用"
+            try:
+                self.modlib_tree.insert("", "end", iid=str(e.get("key")),
+                                        text=title,
+                                        values=(e.get("loader") or "—", e.get("version_number") or "—",
+                                                state, e.get("filename") or ""))
+            except Exception:
+                pass
+        try:
+            self.lbl_modlib_stats.configure(
+                text=f"总库 {len(entries)} 个 MOD，当前版本已启用 {enabled_n} 个" if entries else "MOD 库为空，请到「下载 → MOD 下载」下载")
+        except Exception:
+            pass
+
+    def _selected_modlib_keys(self) -> List[str]:
+        try:
+            return [str(x) for x in self.modlib_tree.selection()]
+        except Exception:
+            return []
+
+    def _set_selected_modlib_enabled(self, enabled: bool) -> None:
+        if v15 is None:
+            return
+        keys = self._selected_modlib_keys()
+        if not keys:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先在列表中选择要启用或停用的 MOD。", parent=self.root)
+            return
+        lib_root = self.mod_dir_var.get().strip() or str(DEFAULT_MOD_DIR)
+        game_dir, vid, loader = self._modlib_target()
+        if not vid:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先在启动页选择已安装的 Minecraft 版本。", parent=self.root)
+            return
+        vkey = v15.mod_version_key(game_dir, vid)
+        for key in keys:
+            entry = next((e for e in self._modlib_entries if str(e.get("key")) == key), None)
+            if not entry:
+                continue
+            if enabled and loader not in ("原版", "") and v15.canonical_loader_key(loader) not in ("common",) \
+                    and entry.get("loader_key") not in (v15.canonical_loader_key(loader), "common"):
+                self._append_log("WARN", f"「{entry.get('title')}」是 {entry.get('loader')} MOD，当前版本是 {loader}，启用后启动时会跳过。")
+            v15.set_mod_enabled(lib_root, key, vkey, enabled)
+        stats = v15.sync_mod_library_to_game(lib_root, game_dir, vid, loader if loader != "原版" else "common")
+        self._append_log("OK" if enabled else "INFO",
+                         f"MOD 已{'启用' if enabled else '停用'}并同步到 Minecraft {vid}：当前启用 {stats.get('enabled')} 个"
+                         + (f"，清理 {len(stats.get('removed') or [])} 个" if stats.get("removed") else ""))
+        if stats.get("skipped_loader"):
+            self._append_log("WARN", "加载器不匹配被跳过：" + "、".join(str(x) for x in stats["skipped_loader"]))
+        self._refresh_modlib()
+
+    def _on_modlib_enable(self) -> None:
+        self._set_selected_modlib_enabled(True)
+
+    def _on_modlib_disable(self) -> None:
+        self._set_selected_modlib_enabled(False)
+
+    def _on_modlib_double(self, _e=None) -> None:
+        keys = self._selected_modlib_keys()
+        if not keys:
+            return
+        game_dir, vid, _loader = self._modlib_target()
+        lib_root = self.mod_dir_var.get().strip() or str(DEFAULT_MOD_DIR)
+        if not vid or v15 is None:
+            return
+        vkey = v15.mod_version_key(game_dir, vid)
+        entry = next((e for e in self._modlib_entries if str(e.get("key")) == keys[0]), None)
+        if not entry:
+            return
+        active = bool((entry.get("enabled") or {}).get(vkey))
+        self._set_selected_modlib_enabled(not active)
+
+    def _on_modlib_sync(self) -> None:
+        if v15 is None:
+            return
+        lib_root = self.mod_dir_var.get().strip() or str(DEFAULT_MOD_DIR)
+        game_dir, vid, loader = self._modlib_target()
+        if not vid:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先在启动页选择已安装的 Minecraft 版本。", parent=self.root)
+            return
+        stats = v15.sync_mod_library_to_game(lib_root, game_dir, vid, loader if loader != "原版" else "common")
+        msg = f"已同步 Minecraft {vid}：启用 {stats.get('enabled')} 个 MOD → {stats.get('mods_dir')}"
+        self._append_log("OK", msg)
+        if not self.no_popup:
+            messagebox.showinfo("同步完成", msg, parent=self.root)
+        self._refresh_modlib()
+
+    def _show_mod_conflicts(self, issues: List[Dict[str, Any]]) -> str:
+        if v15 is None:
+            return ""
+        if not issues:
+            text = "✔ 未检测到明显 MOD 冲突（无重复 MOD、无加载器不匹配、无缺失前置）。"
+            self._modlib_set_issues_text(text)
+            return text
+        lines = [f"检测到 {len(issues)} 个 MOD 问题：", ""]
+        for i, it in enumerate(issues, 1):
+            lines.append("%d. [%s] %s" % (i, "严重" if it.get("severity") == "error" else "警告", it.get("title") or ""))
+            lines.append("   原因：" + str(it.get("detail") or ""))
+            lines.append("   解决：" + str(it.get("solution") or ""))
+            lines.append("")
+        text = "\n".join(lines).strip()
+        self._modlib_set_issues_text(text)
+        return text
+
+    def _on_modlib_detect(self) -> None:
+        if v15 is None:
+            return
+        lib_root = self.mod_dir_var.get().strip() or str(DEFAULT_MOD_DIR)
+        game_dir, vid, loader = self._modlib_target()
+        if not vid:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先在启动页选择已安装的 Minecraft 版本。", parent=self.root)
+            return
+        # 先同步当前启用项，再扫描 mods 文件夹
+        v15.sync_mod_library_to_game(lib_root, game_dir, vid, loader if loader != "原版" else "common")
+        issues = v15.scan_mods_folder_for_conflicts(Path(game_dir) / "mods", vid, loader)
+        text = self._show_mod_conflicts(issues)
+        if issues:
+            self._append_log("WARN", f"MOD 冲突检测：发现 {len(issues)} 个问题，详情见「MOD 管理」右侧。")
+        else:
+            self._append_log("OK", "MOD 冲突检测：未发现明显冲突。")
+        if not self.no_popup:
+            if issues:
+                messagebox.showwarning("MOD 冲突检测", text[:1500], parent=self.root)
+            else:
+                messagebox.showinfo("MOD 冲突检测", text, parent=self.root)
+
+    def _on_modlib_open(self) -> None:
+        self._open_dir_path(self.mod_dir_var.get().strip() or str(DEFAULT_MOD_DIR))
+
+    # ------------------------------------------------------------------ 皮肤
+    def _build_skin_tab(self) -> None:
+        tab = self.tab_skin
+        tab.grid_columnconfigure(0, weight=2, uniform="skcol")
+        tab.grid_columnconfigure(1, weight=3, uniform="skcol")
+        tab.grid_rowconfigure(0, weight=1)
+
+        left = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        ln = tk.Frame(left, bg=C["panel"])
+        ln.pack(fill="both", expand=True, padx=12, pady=10)
+        tk.Label(ln, text="内置热门 MC 主播皮肤", font=(FONT_FAMILY, 11, "bold"), fg=C["text"], bg=C["panel"]).pack(anchor="w")
+        tk.Label(ln, text="点击即可在右侧预览并设为启动器皮肤", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(1, 4))
+        bwrap = tk.Frame(ln, bg=C["panel"])
+        bwrap.pack(fill="both", expand=True, pady=(0, 8))
+        self.skin_builtin_tree = ttk.Treeview(bwrap, columns=("desc",), show="tree headings", style="Dark.Treeview", selectmode="browse", height=4)
+        self.skin_builtin_tree.heading("#0", text="主播", anchor="w")
+        self.skin_builtin_tree.column("#0", width=100, minwidth=70, stretch=False, anchor="w")
+        self.skin_builtin_tree.heading("desc", text="皮肤说明", anchor="w")
+        self.skin_builtin_tree.column("desc", width=220, minwidth=100, stretch=True, anchor="w")
+        bsb = ttk.Scrollbar(bwrap, orient="vertical", command=self.skin_builtin_tree.yview, style="Dark.Vertical.TScrollbar")
+        self.skin_builtin_tree.configure(yscrollcommand=bsb.set)
+        self.skin_builtin_tree.pack(side="left", fill="both", expand=True)
+        bsb.pack(side="right", fill="y")
+        self.skin_builtin_tree.bind("<<TreeviewSelect>>", self._on_skin_select_builtin)
+
+        btns1 = tk.Frame(ln, bg=C["panel"])
+        btns1.pack(fill="x", pady=(0, 4))
+        self.make_button(btns1, "选择本地 PNG 皮肤", self._on_skin_upload, kind="accent", font_size=9, padx=8, pady=4).pack(side="left", padx=(0, 6))
+        self.make_button(btns1, "按正版玩家名获取皮肤", self._on_skin_fetch_official, font_size=9, padx=8, pady=4).pack(side="left")
+
+        tk.Label(ln, text="我的皮肤 / 正版玩家皮肤", font=(FONT_FAMILY, 11, "bold"), fg=C["text"], bg=C["panel"]).pack(anchor="w", pady=(4, 2))
+        cwrap = tk.Frame(ln, bg=C["panel"])
+        cwrap.pack(fill="both", expand=True, pady=(0, 8))
+        self.skin_custom_tree = ttk.Treeview(cwrap, columns=("kind",), show="tree headings", style="Dark.Treeview", selectmode="browse", height=3)
+        self.skin_custom_tree.heading("#0", text="名称", anchor="w")
+        self.skin_custom_tree.column("#0", width=180, minwidth=100, stretch=True, anchor="w")
+        self.skin_custom_tree.heading("kind", text="来源", anchor="w")
+        self.skin_custom_tree.column("kind", width=70, minwidth=50, stretch=False, anchor="w")
+        csb = ttk.Scrollbar(cwrap, orient="vertical", command=self.skin_custom_tree.yview, style="Dark.Vertical.TScrollbar")
+        self.skin_custom_tree.configure(yscrollcommand=csb.set)
+        self.skin_custom_tree.pack(side="left", fill="both", expand=True)
+        csb.pack(side="right", fill="y")
+        self.skin_custom_tree.bind("<<TreeviewSelect>>", self._on_skin_select_custom)
+
+        tk.Label(ln, text="支持 64×64（或旧版 64×32）PNG 皮肤；正版玩家皮肤通过 Mojang 官方接口查询，需联网。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left", wraplength=360).pack(fill="x")
+
+        right = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        right.grid(row=0, column=1, sticky="nsew")
+        rn = tk.Frame(right, bg=C["panel"])
+        rn.pack(fill="both", expand=True, padx=14, pady=12)
+        tk.Label(rn, text="皮肤预览", font=(FONT_FAMILY, 11, "bold"), fg=C["text"], bg=C["panel"]).pack(anchor="w")
+        self.skin_preview_canvas = tk.Canvas(rn, width=220, height=250, bg=C["panel2"], highlightthickness=1,
+                                             highlightbackground=C["border"])
+        self.skin_preview_canvas.pack(pady=(6, 8))
+        self.lbl_skin_name = tk.Label(rn, text="未选择皮肤", font=(FONT_FAMILY, 12, "bold"), fg=C["text"], bg=C["panel"])
+        self.lbl_skin_name.pack(anchor="w")
+        self.lbl_skin_desc = tk.Label(rn, text="", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"],
+                                      anchor="w", justify="left", wraplength=500)
+        self.lbl_skin_desc.pack(fill="x", pady=(2, 8))
+        ttk.Checkbutton(rn, text="离线启动时自动把所选皮肤应用为本地资源包（替换默认史蒂夫/艾莉克斯模型）",
+                        variable=self.skin_use_local_var, style="Card.TCheckbutton").pack(anchor="w", pady=(0, 6))
+        sbtn = tk.Frame(rn, bg=C["panel"])
+        sbtn.pack(fill="x")
+        self.make_button(sbtn, "应用所选皮肤到游戏目录", self._on_skin_apply_to_game, kind="accent", font_size=9, padx=10, pady=5).pack(side="left", padx=(0, 6))
+        self.make_button(sbtn, "应用并启动设置", lambda: (self._on_skin_apply_to_game(), self._select_tab("home")), font_size=9, padx=10, pady=5).pack(side="left", padx=(0, 6))
+        self.make_button(sbtn, "查看正版皮肤说明", self._show_official_help, font_size=9, padx=10, pady=5).pack(side="left")
+        tk.Label(rn, text="说明：正版账号登录后，游戏中会显示 Mojang 正版皮肤；本地自定义皮肤通过生成资源包替换默认玩家纹理，适用于离线 / 默认皮肤模型。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left", wraplength=520).pack(fill="x", pady=(10, 0))
+
+    def _refresh_skin_lists(self) -> None:
+        try:
+            self.skin_builtin_tree.delete(*self.skin_builtin_tree.get_children())
+        except Exception:
+            pass
+        if v15 is not None:
+            for s in v15.BUILTIN_SKINS:
+                try:
+                    self.skin_builtin_tree.insert("", "end", iid="builtin:" + s["id"], text=s["name"], values=(s.get("desc") or "",))
+                except Exception:
+                    pass
+        # 扫描自定义 / 正版皮肤文件
+        try:
+            self.skin_store_dir.mkdir(parents=True, exist_ok=True)
+            for pth in sorted(self.skin_store_dir.glob("*.png")):
+                ok, _ = v15.validate_skin_file(pth) if v15 is not None else (True, "")
+                if not ok:
+                    continue
+                if pth.stem.startswith("official_"):
+                    sid = "official:" + pth.stem[len("official_"):]
+                    kind = "正版"
+                else:
+                    sid = "custom:" + pth.stem
+                    kind = "本地"
+                self._skin_custom_paths[sid] = str(pth)
+        except Exception:
+            pass
+        try:
+            self.skin_custom_tree.delete(*self.skin_custom_tree.get_children())
+            for sid in sorted(self._skin_custom_paths.keys()):
+                if sid.startswith("official:"):
+                    name = "正版玩家：" + sid.split(":", 1)[1]
+                    kind = "正版"
+                else:
+                    name = sid.split(":", 1)[1]
+                    kind = "本地"
+                try:
+                    self.skin_custom_tree.insert("", "end", iid=sid, text=name, values=(kind,))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        self._select_skin_id(self.skin_selected_var.get(), redraw_only=True)
+
+    def _get_selected_skin_path(self) -> Optional[Path]:
+        sid = self.skin_selected_var.get().strip()
+        if v15 is None:
+            return None
+        if sid.startswith("builtin:"):
+            b = sid.split(":", 1)[1]
+            fname = v15.SKIN_FILE_MAP.get(b)
+            if fname:
+                return v15.asset_path("skins/" + fname, APP_HOME_DIR, SCRIPT_DIR)
+            return None
+        if sid.startswith("custom:") or sid.startswith("official:"):
+            p = self._skin_custom_paths.get(sid)
+            if p and Path(p).is_file():
+                return Path(p)
+            name = sid.split(":", 1)[1]
+            cand = self.skin_store_dir / (("official_" if sid.startswith("official:") else "") + name + ".png")
+            if cand.is_file():
+                self._skin_custom_paths[sid] = str(cand)
+                return cand
+        return None
+
+    def _draw_skin_preview(self, canvas: tk.Canvas, path: Optional[Path]) -> None:
+        try:
+            canvas.delete("all")
+        except Exception:
+            return
+        if path is None or not Path(path).is_file() or _PILImage is None:
+            try:
+                canvas.create_text(int(canvas.cget("width")) // 2, int(canvas.cget("height")) // 2,
+                                   text="无皮肤\n预览", fill=C["dim"], font=(FONT_FAMILY, 8), justify="center")
+            except Exception:
+                pass
+            return
+        try:
+            from PIL import ImageTk  # type: ignore
+            img = _PILImage.open(str(path)).convert("RGBA")
+            sheet = _PILImage.new("RGBA", (16, 32), (0, 0, 0, 0))
+
+            def paste(sx: int, sy: int, sw: int, sh: int, dx: int, dy: int) -> None:
+                if sx + sw > img.width or sy + sh > img.height:
+                    return
+                region = img.crop((sx, sy, sx + sw, sy + sh))
+                sheet.paste(region, (dx, dy), region)
+
+            # 头部 + 帽子外层 / 身体 / 左右手臂 / 左右腿（正面合成）
+            paste(8, 8, 8, 8, 4, 0)
+            paste(20, 20, 8, 12, 4, 8)
+            paste(44, 20, 4, 12, 0, 8)
+            if img.height >= 64:
+                paste(36, 52, 4, 12, 12, 8)
+                paste(4, 20, 4, 12, 4, 20)
+                paste(20, 52, 4, 12, 8, 20)
+            else:
+                paste(44, 20, 4, 12, 12, 8)
+                paste(4, 20, 4, 12, 4, 20)
+                paste(4, 20, 4, 12, 8, 20)
+            paste(40, 8, 8, 8, 4, 0)
+            cw = int(canvas.cget("width"))
+            ch = int(canvas.cget("height"))
+            sc = max(1, min((cw - 16) // 16, (ch - 16) // 32))
+            out = sheet.resize((16 * sc, 32 * sc), _PILImage.NEAREST)
+            photo = ImageTk.PhotoImage(out)
+            canvas.create_image(cw // 2, ch // 2, image=photo, anchor="center")
+            canvas.photo_ref = photo
+        except Exception:
+            try:
+                canvas.create_text(int(canvas.cget("width")) // 2, int(canvas.cget("height")) // 2,
+                                   text="预览失败", fill=C["dim"], font=(FONT_FAMILY, 8))
+            except Exception:
+                pass
+
+    def _redraw_all_skin_previews(self) -> None:
+        p = self._get_selected_skin_path()
+        if hasattr(self, "home_skin_canvas"):
+            self._draw_skin_preview(self.home_skin_canvas, p)
+        if hasattr(self, "skin_preview_canvas"):
+            self._draw_skin_preview(self.skin_preview_canvas, p)
+
+    def _select_skin_id(self, sid: str, redraw_only: bool = False) -> None:
+        self.skin_selected_var.set(sid)
+        p = self._get_selected_skin_path()
+        title = "未选择皮肤"
+        desc = ""
+        if v15 is not None and sid.startswith("builtin:"):
+            b = sid.split(":", 1)[1]
+            info = next((x for x in v15.BUILTIN_SKINS if x["id"] == b), None)
+            if info:
+                title = info["name"] + "（内置主播皮肤）"
+                desc = info.get("desc") or ""
+        elif sid.startswith("official:"):
+            title = "正版玩家：" + sid.split(":", 1)[1]
+            desc = "通过 Mojang 官方接口获取的正版玩家皮肤；在游戏中使用正版登录时会自动显示官方皮肤。"
+        elif sid.startswith("custom:"):
+            title = sid.split(":", 1)[1]
+            desc = "本地自定义 PNG 皮肤；可点击「应用所选皮肤到游戏目录」生成并启用本地皮肤资源包。"
+        try:
+            self.lbl_skin_name.configure(text=title)
+            self.lbl_skin_desc.configure(text=desc)
+            for tree, iid in ((self.skin_builtin_tree, sid), (self.skin_custom_tree, sid)):
+                if tree.exists(iid):
+                    tree.selection_set(iid)
+                    tree.see(iid)
+        except Exception:
+            pass
+        self._redraw_all_skin_previews()
+        if not redraw_only:
+            self._save_config()
+            self._update_home_account_ui()
+
+    def _on_skin_select_builtin(self, _e=None) -> None:
+        try:
+            sel = self.skin_builtin_tree.selection()
+        except Exception:
+            sel = ()
+        if sel and str(sel[0]) != self.skin_selected_var.get().strip():
+            self._select_skin_id(str(sel[0]))
+
+    def _on_skin_select_custom(self, _e=None) -> None:
+        try:
+            sel = self.skin_custom_tree.selection()
+        except Exception:
+            sel = ()
+        if sel and str(sel[0]) != self.skin_selected_var.get().strip():
+            self._select_skin_id(str(sel[0]))
+
+    def _on_skin_upload(self) -> None:
+        if v15 is None:
+            return
+        path = filedialog.askopenfilename(title="选择 Minecraft 皮肤 PNG（64×64 或 64×32）",
+                                          filetypes=[("PNG 皮肤", "*.png"), ("所有文件", "*.*")], parent=self.root)
+        if not path:
+            return
+        ok, msg = v15.validate_skin_file(path)
+        if not ok:
+            if not self.no_popup:
+                messagebox.showwarning("皮肤无效", f"无法使用该图片：{msg}", parent=self.root)
+            self._append_log("WARN", f"皮肤无效：{msg}")
+            return
+        try:
+            dest = v15.save_custom_skin(path, self.skin_store_dir)
+        except Exception as e:
+            if not self.no_popup:
+                messagebox.showerror("保存失败", friendly_error(e), parent=self.root)
+            return
+        sid = "custom:" + dest.stem
+        self._skin_custom_paths[sid] = str(dest)
+        self._refresh_skin_lists()
+        self._select_skin_id(sid)
+        self._append_log("OK", f"已添加本地皮肤：{dest.name}（{msg}）")
+
+    def _on_skin_fetch_official(self) -> None:
+        if v15 is None:
+            return
+        default_name = ""
+        if self.account_profile and self.account_profile.get("name"):
+            default_name = str(self.account_profile.get("name"))
+        else:
+            default_name = self.launch_player_var.get().strip()
+        name = simpledialog.askstring("获取正版玩家皮肤", "输入正版 Minecraft 玩家名（Java 版）：",
+                                      initialvalue=default_name if default_name != "Player" else "", parent=self.root)
+        if not name or not name.strip():
+            return
+        nm = name.strip()
+        self._append_log("STEP", f"正在从 Mojang 官方接口获取正版玩家「{nm}」的皮肤…")
+
+        def worker() -> None:
+            try:
+                prof, data = v15.mojang_skin_by_name(nm)
+                if not prof or not data:
+                    self.queue.put(("skin_official_result", {"ok": False, "name": nm}))
+                    return
+                safe = re.sub(r"[^A-Za-z0-9_\-]+", "_", str(prof.get("name") or nm)).strip("_") or "player"
+                self.skin_store_dir.mkdir(parents=True, exist_ok=True)
+                dest = self.skin_store_dir / ("official_" + safe + ".png")
+                dest.write_bytes(data)
+                self.queue.put(("skin_official_result", {"ok": True, "name": str(prof.get("name") or nm),
+                                                         "path": str(dest), "uuid": str(prof.get("uuid") or ""),
+                                                         "from_login": False}))
+            except Exception as e:
+                self.queue.put(("skin_error", f"获取正版皮肤失败：{friendly_error(e)}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _handle_official_skin_result(self, evt: Dict[str, Any]) -> None:
+        if not evt.get("ok"):
+            msg = f"未找到正版玩家「{evt.get('name')}」或该玩家没有公开皮肤。"
+            self._append_log("WARN", msg)
+            if not self.no_popup:
+                messagebox.showwarning("获取失败", msg, parent=self.root)
+            return
+        name = str(evt.get("name") or "player")
+        path = str(evt.get("path") or "")
+        sid = "official:" + name
+        self._skin_custom_paths[sid] = path
+        self._refresh_skin_lists()
+        self._select_skin_id(sid)
+        self._append_log("OK", f"已获取正版玩家「{name}」的皮肤并设为当前启动器皮肤。")
+
+    def _on_skin_apply_to_game(self) -> None:
+        if v15 is None:
+            return
+        p = self._get_selected_skin_path()
+        if p is None or not p.is_file():
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先选择一个皮肤。", parent=self.root)
+            return
+        game_dir = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip()
+        if not game_dir:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先在启动页选择游戏目录。", parent=self.root)
+            return
+        try:
+            rp = v15.apply_local_skin_resource_pack(game_dir, p)
+            msg = (f"已生成并启用本地皮肤资源包：\n{rp}\n\n"
+                   "已在 options.txt 中启用该资源包。离线模式或使用默认史蒂夫/艾莉克斯模型时会显示该皮肤；正版在线皮肤由 Mojang 服务器下发。")
+            self._append_log("OK", f"本地皮肤资源包已应用：{rp}")
+            if not self.no_popup:
+                messagebox.showinfo("皮肤已应用", msg, parent=self.root)
+        except Exception as e:
+            self._append_log("ERROR", f"应用皮肤失败：{friendly_error(e)}")
+            if not self.no_popup:
+                messagebox.showerror("应用失败", friendly_error(e), parent=self.root)
+
+    # ------------------------------------------------------------------ 设置
+    def _settings_section(self, parent: tk.Misc, title: str) -> tk.Frame:
+        card = tk.Frame(parent, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        card.pack(fill="x", pady=(0, 8))
+        tk.Label(card, text=title, font=(FONT_FAMILY, 10, "bold"), fg=C["text"],
+                 bg=C["panel"]).pack(anchor="w", padx=12, pady=(8, 4))
+        row = tk.Frame(card, bg=C["panel"])
+        row.pack(fill="x", padx=12, pady=(0, 10))
+        return row
+
+    def _build_settings_tab(self) -> None:
+        tab = self.tab_settings
+        canvas = tk.Canvas(tab, bg=C["bg"], highlightthickness=0)
+        sb = ttk.Scrollbar(tab, orient="vertical", command=canvas.yview, style="Dark.Vertical.TScrollbar")
+        canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        inner = tk.Frame(canvas, bg=C["bg"])
+        win = canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
+
+        # 网络 / 下载
+        r = self._settings_section(inner, "下载与文件")
+        tk.Label(r, text="MOD / 文件并发下载线程（1~16）", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=0, column=0, sticky="w", pady=3)
+        ui_entry(r, self.download_workers_var, width=6).grid(row=0, column=1, sticky="w", padx=(8, 18), pady=3, ipady=3)
+        tk.Label(r, text="MOD 统一库目录", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=0, column=2, sticky="w", pady=3)
+        ui_entry(r, self.mod_dir_var, width=36).grid(row=0, column=3, sticky="ew", padx=(8, 6), pady=3, ipady=3)
+        self.make_button(r, "浏览…", lambda: self._ask_dir(self.mod_dir_var, "选择 MOD 统一库目录"), font_size=8, padx=7, pady=3).grid(row=0, column=4)
+        r.grid_columnconfigure(3, weight=1)
+        if v15 is not None:
+            tk.Label(inner, text=f"当前平台：{v15.platform_label()} {local_os_arch()}  ·  Java API：{v15.java_api_label()}  ·  对应 Java 包格式：{v15.jdk_format_label()}",
+                     font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["bg"], anchor="w").pack(fill="x", padx=4, pady=(0, 4))
+
+        # 启动
+        r = self._settings_section(inner, "启动与游戏检测")
+        ttk.Checkbutton(r, text="启动前自动补齐缺失文件（客户端 / 依赖库 / 资源）", variable=self.launch_auto_fill_var, style="Card.TCheckbutton").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Checkbutton(r, text="启动失败时自动分析原因并给出解决方法", variable=self.launch_diag_var, style="Card.TCheckbutton").grid(row=0, column=1, sticky="w", padx=(18, 0), pady=2)
+        ttk.Checkbutton(r, text="主窗口置顶显示", variable=self.window_topmost_var, style="Card.TCheckbutton").grid(row=0, column=2, sticky="w", padx=(18, 0), pady=2)
+        tk.Label(r, text="等待 MC 窗口超时（秒，30~600）", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=1, column=0, sticky="w", pady=(8, 2))
+        ui_entry(r, self.launch_wait_timeout_var, width=8).grid(row=1, column=1, sticky="w", padx=(18, 0), pady=(8, 2), ipady=3)
+        tk.Label(r, text="启动游戏时 10% 概率播放「苏联国歌·破音开场」；打开启动器时 20% 概率播放「雨爱（司凤版）前奏（未到人声部分）」，概率可在下方修改。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"]).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        # MOD
+        r = self._settings_section(inner, "MOD 管理")
+        ttk.Checkbutton(r, text="下载 MOD 时自动下载必需前置依赖", variable=self.mod_auto_deps_var, style="Card.TCheckbutton").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Checkbutton(r, text="启动前 / MOD 管理自动检测冲突", variable=self.mod_auto_conflict_var, style="Card.TCheckbutton").grid(row=0, column=1, sticky="w", padx=(18, 0), pady=2)
+        ttk.Checkbutton(r, text="内置翻译 MOD 名称与简介（英文 → 简体中文）", variable=self.mod_auto_translate_var, style="Card.TCheckbutton").grid(row=0, column=2, sticky="w", padx=(18, 0), pady=2)
+        tk.Label(r, text="MOD 总库按加载器分文件夹保存，在「MOD 管理」里启用后自动同步到当前版本的 mods 文件夹，不需要每个版本重复下载。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"]).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        # 音乐
+        r = self._settings_section(inner, "随机音乐与音效")
+        ttk.Checkbutton(r, text="启用启动器随机音乐", variable=self.music_enabled_var, style="Card.TCheckbutton").grid(row=0, column=0, sticky="w", pady=2)
+        tk.Label(r, text="打开启动器播放前奏概率 %", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=1, column=0, sticky="w", pady=3)
+        ui_entry(r, self.music_launcher_chance_var, width=6).grid(row=1, column=1, sticky="w", padx=(8, 16), pady=3, ipady=3)
+        tk.Label(r, text="启动游戏播放破音开场概率 %", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=1, column=2, sticky="w", pady=3)
+        ui_entry(r, self.music_game_chance_var, width=6).grid(row=1, column=3, sticky="w", padx=(8, 16), pady=3, ipady=3)
+        tk.Label(r, text="音量 %", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=1, column=4, sticky="w", pady=3)
+        ui_entry(r, self.music_volume_var, width=6).grid(row=1, column=5, sticky="w", padx=(8, 16), pady=3, ipady=3)
+        self.make_button(r, "试听雨爱前奏", lambda: self._test_music("yuwai_intro"), font_size=8, padx=7, pady=3).grid(row=1, column=6, padx=(0, 4))
+        self.make_button(r, "试听破音开场", lambda: self._test_music("ussr_stinger"), font_size=8, padx=7, pady=3).grid(row=1, column=7, padx=(0, 4))
+        self.make_button(r, "试听完整破音版", lambda: self._test_music("ussr_distorted"), font_size=8, padx=7, pady=3).grid(row=1, column=8)
+        tk.Label(r, text="苏联国歌已做破音 / 失真处理；雨爱只截取到 4.05 秒人声出现之前的前奏。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"]).grid(row=2, column=0, columnspan=9, sticky="w", pady=(4, 0))
+
+        # 正版
+        r = self._settings_section(inner, "正版登录（微软账号）")
+        tk.Label(r, text="微软应用 Client ID", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=0, column=0, sticky="w")
+        ui_entry(r, self.ms_client_id_var, width=44).grid(row=0, column=1, sticky="w", padx=(8, 8), pady=3, ipady=3)
+        self.make_button(r, "打开微软应用注册页", self._open_ms_registration, font_size=8, padx=8, pady=3).grid(row=0, column=2, padx=(0, 6))
+        self.make_button(r, "复制配置步骤", self._on_copy_ms_guide, font_size=8, padx=8, pady=3).grid(row=0, column=3)
+        tk.Label(r, text="正版登录使用微软官方设备代码流程（OAuth 2.0），不需要也不保存微软密码。首次使用请免费注册一个 Azure 应用，将应用 ID 填到上面；详细步骤点击「复制配置步骤」。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"]).grid(row=1, column=0, columnspan=4, sticky="w", pady=(5, 0))
+
+        # 皮肤与外观
+        r = self._settings_section(inner, "皮肤与外观")
+        ttk.Checkbutton(r, text="离线启动时自动应用所选本地皮肤为资源包", variable=self.skin_use_local_var, style="Card.TCheckbutton").grid(row=0, column=0, sticky="w", pady=2)
+        self.make_button(r, "打开皮肤页", lambda: self._select_tab("skin"), font_size=8, padx=8, pady=3).grid(row=0, column=1, sticky="w", padx=(16, 0))
+
+        # 关于 / 操作
+        r = self._settings_section(inner, "关于与维护")
+        ver_txt = f"版本：v{APP_VERSION}"
+        if v15 is not None:
+            ver_txt += f"  ·  平台：{v15.platform_label()} {local_os_arch()}  ·  Java API：{v15.java_api_label()}  ·  格式：{v15.jdk_format_label()}"
+        tk.Label(r, text=ver_txt, font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        self.make_button(r, "保存设置", self._on_settings_save, kind="accent", font_size=9, padx=12, pady=4).grid(row=1, column=0, sticky="w", padx=(0, 6))
+        self.make_button(r, "恢复默认设置", self._on_settings_reset, font_size=9, padx=10, pady=4).grid(row=1, column=1, sticky="w", padx=(0, 6))
+        self.make_button(r, "打开配置目录", self._on_open_config_dir, font_size=9, padx=10, pady=4).grid(row=1, column=2, sticky="w", padx=(0, 6))
+        self.make_button(r, "检查 GitHub 更新", self._on_check_update, font_size=9, padx=10, pady=4).grid(row=1, column=3, sticky="w")
+
+    def _on_settings_save(self) -> None:
+        self.download_workers_var.set(str(self._download_workers()))
+        self.launch_wait_timeout_var.set(str(self._settings_int("launch_wait_timeout_var", 180, 30, 600)))
+        self.music_launcher_chance_var.set(str(self._settings_int("music_launcher_chance_var", 20, 0, 100)))
+        self.music_game_chance_var.set(str(self._settings_int("music_game_chance_var", 10, 0, 100)))
+        self.music_volume_var.set(str(self._settings_int("music_volume_var", 65, 0, 100)))
+        self._apply_topmost()
+        self._save_config()
+        self._refresh_modlib()
+        self._update_home_account_ui()
+        self._append_log("OK", "设置已保存。")
+        if not self.no_popup:
+            messagebox.showinfo("设置", "设置已保存并立即生效。", parent=self.root)
+
+    def _on_settings_reset(self) -> None:
+        if not self.no_popup:
+            if not messagebox.askyesno("恢复默认设置", "确定把设置恢复为默认值吗？（游戏目录、MOD 库目录、正版账号与自定义皮肤不会被删除）", parent=self.root):
+                return
+        self.download_workers_var.set(str(DEFAULT_FILE_WORKERS))
+        self.launch_auto_fill_var.set(True)
+        self.launch_wait_timeout_var.set("180")
+        self.launch_diag_var.set(True)
+        self.mod_auto_deps_var.set(True)
+        self.mod_auto_conflict_var.set(True)
+        self.mod_auto_translate_var.set(True)
+        self.music_enabled_var.set(True)
+        self.music_launcher_chance_var.set("20")
+        self.music_game_chance_var.set("10")
+        self.music_volume_var.set("65")
+        self.window_topmost_var.set(False)
+        self.skin_use_local_var.set(True)
+        self._apply_topmost()
+        self._save_config()
+        self._refresh_modlib()
+        self._append_log("INFO", "设置已恢复默认值。")
+
+    def _on_open_config_dir(self) -> None:
+        self._open_dir_path(str(config_path().parent))
+
+    def _on_check_update(self) -> None:
+        self._append_log("INFO", f"当前版本 v{APP_VERSION}，正在打开 GitHub Releases 页面…")
+        try:
+            webbrowser.open("https://github.com/LL-8-netizen/PythonMC-Downloader/releases")
+        except Exception as e:
+            self._append_log("ERROR", f"打开浏览器失败：{friendly_error(e)}")
+
+    def _open_ms_registration(self) -> None:
+        try:
+            webbrowser.open("https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps/ApplicationsListBlade")
+            self._append_log("INFO", "已打开微软 Azure 应用注册页面。")
+        except Exception as e:
+            self._append_log("ERROR", f"打开浏览器失败：{friendly_error(e)}")
+
+    def _ms_guide_text(self) -> str:
+        return ("微软正版登录配置步骤（只需做一次）：\n"
+                "1. 打开 https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps/ApplicationsListBlade 并登录微软账号。\n"
+                "2. 点击「新注册」，名称随便填（例如 PythonMC Launcher），账户类型选择「任何组织目录中的账户和个人 Microsoft 账户」，点击注册。\n"
+                "3. 在应用「身份验证 / Authentication」里找到「允许公共客户端流 / Allow public client flows」，设为「是」并保存。\n"
+                "4. 复制应用概览里的「应用程序(客户端) ID」，粘贴到启动器「设置 → 正版登录 → 微软应用 Client ID」，保存设置。\n"
+                "5. 回到启动页点击「正版登录」，在浏览器打开提示的网址并输入设备代码，登录已购买 Minecraft Java 版的微软账号即可。\n\n"
+                "正版说明：本启动器不保存微软密码，只保存登录令牌用于启动正版游戏与读取正版皮肤；离线模式仅用于本地单机测试。")
+
+    def _on_copy_ms_guide(self) -> None:
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self._ms_guide_text())
+            self._append_log("OK", "微软正版登录配置步骤已复制到剪贴板。")
+            if not self.no_popup:
+                messagebox.showinfo("已复制", "配置步骤已复制到剪贴板，可粘贴到记事本查看。", parent=self.root)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ 正版登录
+    def _show_official_help(self) -> None:
+        text = ("支持正版说明：\n\n"
+                "• 本启动器提供微软账号正版登录（OAuth 2.0 设备代码流程 + Xbox Live + XSTS + Minecraft Services），可读取正版 UUID 与正版玩家皮肤用于启动。\n"
+                "• 进行正版登录需要先在「设置 → 正版登录」填写你自己免费注册的微软 Azure 应用 Client ID（步骤可在设置里点击「复制配置步骤」查看）。\n"
+                "• 正版账号必须已购买 Minecraft Java 版；离线模式仅供本地单人测试，请勿用于盗版服务器。\n"
+                "• 正版皮肤和披风版权归 Mojang / Microsoft 所有；正版登录时游戏内会显示 Mojang 官方下发的皮肤，自定义本地皮肤仅通过资源包替换默认模型，适用于离线模式。\n"
+                "• 启动器不会保存微软密码，只保存登录令牌用于刷新正版会话。")
+        self._append_log("INFO", "已打开支持正版说明。")
+        if not self.no_popup:
+            messagebox.showinfo("支持正版说明", text, parent=self.root)
+
+    def _update_home_account_ui(self) -> None:
+        try:
+            prof = self.account_profile
+            if isinstance(prof, dict) and prof.get("access_token"):
+                name = str(prof.get("name") or "Player")
+                self.lbl_home_account.configure(text=f"当前模式：正版（微软）· {name}", fg=C["green"])
+                self.btn_ms_login.configure(text="切换账号")
+            else:
+                self.lbl_home_account.configure(text=f"当前模式：离线模式 · {self.launch_player_var.get().strip() or 'Player'}", fg=C["text"])
+                self.btn_ms_login.configure(text="正版登录")
+        except Exception:
+            pass
+        self._redraw_all_skin_previews()
+
+    def _on_ms_login(self) -> None:
+        if v15 is None:
+            return
+        if self._ms_login_busy:
+            self._append_log("WARN", "正版登录正在进行中，请先完成浏览器里的微软登录。")
+            return
+        cid = self.ms_client_id_var.get().strip()
+        if not cid:
+            msg = ("还没有填写微软应用 Client ID。\n\n请到「设置 → 正版登录（微软账号）」填写，"
+                   "或点击设置里的「打开微软应用注册页」免费创建应用，再点击「复制配置步骤」查看详细步骤。")
+            self._append_log("WARN", msg.replace("\n", " "))
+            if not self.no_popup:
+                messagebox.showinfo("正版登录", msg, parent=self.root)
+            self._select_tab("settings")
+            return
+        self._ms_login_busy = True
+        self._ms_login_cancel.clear()
+        self._append_log("STEP", "正在向微软申请正版登录设备代码…")
+
+        def worker() -> None:
+            def on_code(info: Dict[str, Any]) -> None:
+                self.queue.put(("ms_event", {"type": "code", "info": info}))
+            def on_status(txt: str) -> None:
+                self.queue.put(("ms_event", {"type": "status", "text": txt}))
+            try:
+                prof = v15.ms_login_device_code(cid, self._ms_login_cancel, on_code=on_code, on_status=on_status)
+                self.queue.put(("ms_event", {"type": "ok", "profile": prof}))
+            except Exception as e:
+                self.queue.put(("ms_event", {"type": "error", "error": friendly_error(e)}))
+
+        threading.Thread(target=worker, name="pymc-ms-login", daemon=True).start()
+
+    def _apply_profile_skin(self, profile: Dict[str, Any]) -> None:
+        if v15 is None:
+            return
+        name = str(profile.get("name") or "Player")
+        skins = profile.get("skins") or []
+        url = ""
+        for sk in skins:
+            if isinstance(sk, dict) and sk.get("url"):
+                url = str(sk["url"])
+                if str(sk.get("state") or "").upper() == "ACTIVE":
+                    break
+        if not url:
+            return
+
+        def worker() -> None:
+            try:
+                data = v15.download_url_bytes(url)
+                if not data:
+                    return
+                safe = re.sub(r"[^A-Za-z0-9_\-]+", "_", name).strip("_") or "player"
+                self.skin_store_dir.mkdir(parents=True, exist_ok=True)
+                dest = self.skin_store_dir / ("official_" + safe + ".png")
+                dest.write_bytes(data)
+                self.queue.put(("skin_official_result", {"ok": True, "name": name, "path": str(dest),
+                                                         "uuid": str(profile.get("uuid") or ""),
+                                                         "from_login": True}))
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _handle_ms_event(self, evt: Dict[str, Any]) -> None:
+        etype = evt.get("type")
+        if etype == "code":
+            info = evt.get("info") or {}
+            code = str(info.get("user_code") or "")
+            uri = str(info.get("verification_uri") or "https://microsoft.com/devicelogin")
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(code)
+            except Exception:
+                pass
+            try:
+                webbrowser.open(uri)
+            except Exception:
+                pass
+            self._append_log("INFO", f"请在浏览器打开 {uri} 并输入设备代码：{code}（已复制到剪贴板）")
+            if not self.no_popup:
+                messagebox.showinfo("正版登录",
+                                    f"请在弹出的浏览器页面中输入以下设备代码：\n\n{code}\n\n"
+                                    f"如果浏览器没有自动打开，请手动访问：\n{uri}\n\n"
+                                    "登录完成后回到本窗口，启动器会自动继续并提示成功。设备代码已复制到剪贴板。",
+                                    parent=self.root)
+        elif etype == "status":
+            self._append_log("DIM", str(evt.get("text") or "正在等待微软登录…"))
+        elif etype == "ok":
+            self._ms_login_busy = False
+            prof = evt.get("profile") or {}
+            self.account_profile = prof
+            if prof.get("name"):
+                self.launch_player_var.set(str(prof.get("name")))
+            self._save_config()
+            self._update_home_account_ui()
+            self._append_log("OK", f"正版登录成功：{prof.get('name')}（UUID {prof.get('uuid')}）")
+            if not self.no_popup:
+                messagebox.showinfo("正版登录成功",
+                                    f"欢迎回来，{prof.get('name')}！\n\nUUID：{prof.get('uuid')}\n"
+                                    "启动游戏时将使用正版账号与正版皮肤。正版皮肤正在后台获取…", parent=self.root)
+            self._apply_profile_skin(prof)
+        elif etype == "error":
+            self._ms_login_busy = False
+            msg = str(evt.get("error") or "正版登录失败")
+            self._append_log("ERROR", f"正版登录失败：{msg}")
+            if not self.no_popup:
+                messagebox.showerror("正版登录失败", msg, parent=self.root)
+
+    def _on_offline_mode(self) -> None:
+        try:
+            self._ms_login_cancel.set()
+        except Exception:
+            pass
+        self._ms_login_busy = False
+        self.account_profile = None
+        self._save_config()
+        self._update_home_account_ui()
+        self._append_log("INFO", "已切换为离线模式。可在上方修改玩家名，离线模式仅用于本地单机测试。")
+        if not self.no_popup:
+            messagebox.showinfo("离线模式", "已切换为离线模式。\n离线模式仅用于本地单人测试，请支持正版 Minecraft。", parent=self.root)
+
+    # ------------------------------------------------------------------ MOD 翻译
+    def _start_mod_translations(self, token: int, rows: List[Tuple[str, str, str]]) -> None:
+        if v15 is None or not rows:
+            return
+        rows_copy = list(rows)
+
+        def worker() -> None:
+            items = []
+            try:
+                for iid, title, desc in rows_copy:
+                    try:
+                        zt, zd = v15.translate_mod_info(title, desc, use_online=True)
+                    except Exception:
+                        zt, zd = title, desc
+                    if zt or zd:
+                        items.append({"iid": iid, "title": zt or title, "desc": zd or desc})
+                self.queue.put(("mod_translation", {"token": token, "items": items}))
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, name="mod-translate", daemon=True).start()
+
+    def _handle_mod_translation(self, evt: Dict[str, Any]) -> None:
+        if evt.get("token") != self.mod_search_token:
+            return
+        items = evt.get("items") or []
+        changed = 0
+        for it in items:
+            iid = it.get("iid")
+            hit = self.mod_hits.get(iid)
+            if not hit:
+                continue
+            title = str(it.get("title") or "").strip()
+            desc = str(it.get("desc") or "").strip()
+            orig_title = str(hit.get("title") or hit.get("slug") or "?")
+            hit["_zh_title"] = title if title and title != orig_title else ""
+            hit["_zh_desc"] = desc if desc and desc.lower() != str(hit.get("description") or "").strip().lower() else ""
+            try:
+                display_title = orig_title
+                if hit["_zh_title"] and hit["_zh_title"] not in orig_title:
+                    display_title = f"{orig_title}（{hit['_zh_title']}）"
+                dshort = (hit["_zh_desc"] or str(hit.get("description") or "")).replace("\n", " ").strip()
+                if len(dshort) > 46:
+                    dshort = dshort[:45] + "…"
+                self.mod_results_tree.item(iid, text=display_title, values=(dshort,
+                                          self.mod_results_tree.set(iid, "downloads") if self.mod_results_tree.exists(iid) else "",
+                                          self.mod_results_tree.set(iid, "loaders") if self.mod_results_tree.exists(iid) else ""))
+                changed += 1
+            except Exception:
+                pass
+        if changed:
+            self._append_log("DIM", f"内置翻译完成：已翻译 {changed} 个 MOD 的名称/简介。")
+            try:
+                sel = self.mod_results_tree.selection()
+                if sel and sel[0] in self.mod_hits:
+                    hit = self.mod_hits[sel[0]]
+                    if hit.get("_zh_desc"):
+                        self.mod_desc_lbl.configure(text=hit["_zh_desc"])
+                    if hit.get("_zh_title"):
+                        self.mod_title_lbl.configure(text=f"{hit.get('title') or ''}（{hit.get('_zh_title')}）")
+            except Exception:
+                pass
+
+
     def _on_close(self) -> None:
         if self.busy:
             if not self.no_popup:
                 if not messagebox.askyesno("退出确认", "下载任务仍在进行中，确定要退出吗？", parent=self.root):
                     return
             self.cancel_event.set()
+        try:
+            self._ms_login_cancel.set()
+        except Exception:
+            pass
+        if v15 is not None:
+            try:
+                v15.stop_random_music()
+            except Exception:
+                pass
         self._save_config()
         try:
             self.root.destroy()
@@ -6066,7 +7538,7 @@ def run_selftest() -> int:
         lts = rel.get("available_lts_releases") or []
         most_lts = rel.get("most_recent_lts")
         print(f"      LTS: {lts} | 最新 LTS: {most_lts}")
-        meta = fetch_java_package(int(most_lts), "x64")
+        meta = fetch_java_package(int(most_lts), "x64", os_name=local_os_name())
         urls = java_download_urls(meta, "auto")
         print(f"      Java {meta['feature']}: {meta['name']}（{fmt_bytes(meta['size'])}）")
         print(f"      首选地址: {urls[0]}")
@@ -6116,9 +7588,8 @@ def main() -> None:
     root = tk.Tk()
     app = PythonMCApp(root)
     start_tab = os.environ.get("PYMC_START_TAB", "").strip().lower()
-    if start_tab in ("home", "mc", "loader", "java", "mod"):
-        idx = {"home": 0, "mc": 1, "loader": 2, "mod": 3, "java": 4}[start_tab]
-        root.after(120, lambda: app.nb.select(idx))
+    if start_tab in ("home", "download", "mc", "loader", "mod", "java", "modlib", "skin", "settings"):
+        root.after(120, lambda: app._select_tab(start_tab))
     root.mainloop()
 
 

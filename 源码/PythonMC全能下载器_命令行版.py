@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.5.0.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -57,7 +57,7 @@ else:
 DEFAULT_BASE_DIR = APP_HOME_DIR / "下载"
 DEFAULT_MC_DIR = DEFAULT_BASE_DIR / "Minecraft" / ".minecraft"
 DEFAULT_JAVA_DIR = DEFAULT_BASE_DIR / "Java"
-DEFAULT_MOD_DIR = DEFAULT_BASE_DIR / "Mods"
+DEFAULT_MOD_DIR = DEFAULT_BASE_DIR / "ModLibrary"
 MAX_CONCURRENT_TASKS = 4          # GUI 可同时运行的下载任务上限
 DEFAULT_FILE_WORKERS = 8          # MOD 文件并发下载线程数
 
@@ -85,6 +85,12 @@ try:
 except Exception:  # pragma: no cover - 环境相关
     _PILImage = None  # type: ignore
     HAS_PIL = False
+
+# v1.5.0.0 扩展后端（跨平台 Java 包解压、启动诊断、统一 MOD 库、翻译等）
+try:
+    import pymc_v15_backend as v15  # type: ignore
+except Exception:
+    v15 = None  # type: ignore
 
 APP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.0"
 MODRINTH_UA = "PythonMC-Downloader/1.0 (local desktop app; contact: local user)"
@@ -996,11 +1002,13 @@ def fetch_adoptium_releases(ctx: Optional[TaskContext] = None) -> Dict[str, Any]
 
 def fetch_java_package(feature: int, arch: str = "x64", ctx: Optional[TaskContext] = None) -> Dict[str, Any]:
     api_arch = JAVA_API_ARCH.get(arch, arch)
-    url = (f"{ADOPTIUM_API}/assets/latest/{int(feature)}/hotspot?os=windows"
+    os_key = v15.adoptium_os(local_os_name()) if v15 is not None else local_os_name()
+    sys_label = v15.platform_label() if v15 is not None else local_os_name()
+    url = (f"{ADOPTIUM_API}/assets/latest/{int(feature)}/hotspot?os={os_key}"
            f"&architecture={urllib.parse.quote(api_arch)}&image_type=jdk&vendor=eclipse")
     data = fetch_json(url, timeout=25, ctx=ctx)
     if not isinstance(data, list) or not data:
-        raise DownloadError(f"Adoptium 暂未提供 Java {feature} 的 Windows {arch} 构建，请更换架构或 Java 版本。")
+        raise DownloadError(f"Adoptium 暂未提供 Java {feature} 的 {sys_label} {arch} 构建，请更换架构或 Java 版本。")
     item = data[0] or {}
     pkg = (item.get("binary") or {}).get("package") or {}
     if not pkg.get("link") or not pkg.get("name"):
@@ -1008,6 +1016,7 @@ def fetch_java_package(feature: int, arch: str = "x64", ctx: Optional[TaskContex
     return {
         "feature": int(feature),
         "arch": arch,
+        "os_name": os_key,
         "name": pkg.get("name"),
         "size": pkg.get("size"),
         "checksum": pkg.get("checksum"),
@@ -1021,7 +1030,8 @@ def java_download_urls(meta: Dict[str, Any], source: str = "auto") -> List[str]:
     feature = meta["feature"]
     arch = meta["arch"]
     name = meta["name"]
-    tuna = f"{TUNA_ADOPTIUM}/{feature}/jdk/{JAVA_TUNA_ARCH.get(arch, arch)}/windows/{urllib.parse.quote(name)}"
+    os_key = v15.adoptium_os(local_os_name()) if v15 is not None else local_os_name()
+    tuna = f"{TUNA_ADOPTIUM}/{feature}/jdk/{JAVA_TUNA_ARCH.get(arch, arch)}/{os_key}/{urllib.parse.quote(name)}"
     official = meta["link"]
     order = [official, tuna] if source == "official" else [tuna, official]
     out: List[str] = []
@@ -1108,14 +1118,18 @@ def run_java_task(ctx: TaskContext, feature: int, arch: str, source: str, dest_d
     if auto_extract:
         ctx.set_status("正在解压 JDK…")
         ctx.log(f"正在解压到：{dest_dir} …", "STEP")
-        java_home = extract_zip_safe(zip_path, dest_dir, ctx=ctx)
-        java_exe = java_home / "bin" / "java.exe"
+        if v15 is not None:
+            java_home = v15.extract_jdk_archive(zip_path, dest_dir, os_name=local_os_name())
+            java_exe = v15.jdk_java_executable(java_home, local_os_name())
+        else:
+            java_home = extract_zip_safe(zip_path, dest_dir, ctx=ctx)
+            java_exe = java_home / "bin" / ("java.exe" if os.name == "nt" else "java")
         if java_exe.is_file():
             ctx.log(f"Java 解压完成：{java_home}", "OK")
-            ctx.log(f"java.exe：{java_exe}", "OK")
+            ctx.log(f"Java 可执行文件：{java_exe}", "OK")
         else:
             warn = True
-            ctx.log(f"解压完成，但未找到 bin\\java.exe，请检查目录：{java_home}", "WARN")
+            ctx.log(f"解压完成，但未找到 {java_exe}，请检查目录：{java_home}", "WARN")
         summary = f"Java {feature}（{arch}）下载并解压完成：{java_home}"
     else:
         summary = f"Java {feature}（{arch}）下载完成：{zip_path}"
@@ -3124,6 +3138,8 @@ def cli_save_base(base: Path) -> None:
 def cli_banner() -> None:
     print("=" * 62)
     print(f"  {APP_NAME} · 命令行轻量版 v{APP_VERSION}")
+    if v15 is not None:
+        print(f"  平台：{v15.platform_label()} {local_os_arch()}  ·  Java API：{v15.java_api_label()}  ·  JDK 格式：{v15.jdk_format_label()}")
     print("  无窗口 · 纯文字界面 · 只需要 Python 标准库 · 低端电脑友好")
     print(f"  网络引擎：{NET_ENGINE}（无需安装 requests / Pillow / tkinter）")
     print("  支持：多个文件并发下载 / 一次下载多个 MOD / 启动已下载的 Minecraft")
@@ -3227,8 +3243,31 @@ def cli_launch_version(mc_dir: Path, java_dir: Optional[Path], version_id: str) 
         mem = int(mem_in)
     except (TypeError, ValueError):
         mem = 2048
+    plan: Optional[Dict[str, Any]] = None
     try:
         cli_launch_bar(3, "正在准备启动环境…")
+        # 同步 GUI 统一 MOD 库（如存在）
+        lib_root = mc_dir.parent.parent / "ModLibrary"
+        if v15 is not None and lib_root.is_dir():
+            try:
+                loc_info = detect_installed_version_info(mc_dir, version_id)
+                loc_loader = str(loc_info.get("loader") or "原版") if isinstance(loc_info, dict) else "原版"
+                stats = v15.sync_mod_library_to_game(lib_root, mc_dir, version_id, loc_loader if loc_loader != "原版" else "common")
+                if stats.get("enabled"):
+                    print(f"已从统一 MOD 库同步 {stats.get('enabled')} 个 MOD。")
+            except Exception as e:
+                print(f"[警告] MOD 库同步失败（继续启动）：{friendly_error(e)}")
+        if v15 is not None:
+            try:
+                loc_info = detect_installed_version_info(mc_dir, version_id)
+                loc_loader = str(loc_info.get("loader") or "原版") if isinstance(loc_info, dict) else "原版"
+                issues = v15.scan_mods_folder_for_conflicts(mc_dir / "mods", version_id, loc_loader)
+                if issues:
+                    print(f"[警告] MOD 冲突检测发现 {len(issues)} 个问题：")
+                    for it in issues[:6]:
+                        print(f"  - [{it.get('title')}] {it.get('detail')} → {it.get('solution')}")
+            except Exception:
+                pass
         filled = auto_complete_mc_files(mc_dir, version_id, source="auto", progress_cb=cli_launch_bar)
 
         def cli_build_progress(pct: int, text: str) -> None:
@@ -3263,6 +3302,13 @@ def cli_launch_version(mc_dir: Path, java_dir: Optional[Path], version_id: str) 
         sys.stdout.write("\n")
         sys.stdout.flush()
         print(f"[失败] {friendly_error(e)}")
+        if v15 is not None:
+            try:
+                diag = v15.diagnose_launch_failure(mc_dir, version_id, error_text=str(e), plan=plan)
+                print("")
+                print(v15.format_diagnosis(diag))
+            except Exception:
+                pass
         return False
 
 
