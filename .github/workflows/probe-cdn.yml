@@ -10,14 +10,14 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: follow cdn redirect small
+      - name: zip range 1MB follow
         run: |
-          curl --http1.1 -sS -L --max-time 20 -o /tmp/a -w "code=%{http_code} size=%{size_download} time=%{time_total} final=%{url_effective}\n" "https://aka.doubaocdn.com/s/1GnshSd2WV"
-      - name: follow cdn redirect range
+          curl --http1.1 -sS -L --max-time 30 -r 0-1048575 -o /tmp/z1 -w "code=%{http_code} size=%{size_download} time=%{time_total} speed=%{speed_download}\n" "https://aka.doubaocdn.com/s/UF2OeAWwzq"
+      - name: gui exe full follow
         if: always()
         run: |
-          curl --http1.1 -sS -L --max-time 20 -r 0-1023 -o /tmp/b -w "code=%{http_code} size=%{size_download} time=%{time_total}\n" "https://aka.doubaocdn.com/s/1GnshSd2WV"
-      - name: direct final byteimg host
+          curl --http1.1 -sS -L --max-time 40 -o /tmp/g -w "code=%{http_code} size=%{size_download} time=%{time_total} speed=%{speed_download}\n" "https://aka.doubaocdn.com/s/Hu0NlNb6de"
+      - name: zip full follow
         if: always()
         run: |
-          curl --http1.1 -sS --max-time 20 -r 0-99 -o /tmp/c -w "code=%{http_code} size=%{size_download} time=%{time_total}\n" "https://p26-flow-sign.byteimg.com/tos-cn-i-ik7evvg4ik/297d505510c8488f99c7a029e6b97482~tplv-a9rns2rl98-image.image?lk3s=8e244e95&rcl=20261225190714C1FFE5B36370773FA0FE&rrcfp=935dee89&x-expires=1798805538&x-signature=Msebozeazfq4pYM%2BYfQQqeOsUZA%3D"
+          curl --http1.1 -sS -L --max-time 60 -o /tmp/z -w "code=%{http_code} size=%{size_download} time=%{time_total} speed=%{speed_download}\n" "https://aka.doubaocdn.com/s/UF2OeAWwzq"
