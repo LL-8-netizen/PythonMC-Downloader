@@ -1,0 +1,20 @@
+name: Probe CDN
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/probe-cdn.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: cdn range 100 bytes
+        run: curl --http1.1 -sS --max-time 20 -r 0-99 -o /tmp/a -w "code=%{http_code} size=%{size_download} time=%{time_total}\n" "https://aka.doubaocdn.com/s/1GnshSd2WV"
+      - name: cdn full small file
+        run: curl --http1.1 -sS --max-time 25 -o /tmp/b -w "code=%{http_code} size=%{size_download} time=%{time_total}\n" "https://aka.doubaocdn.com/s/1GnshSd2WV"
+      - name: cdn range header bytes 0-
+        run: curl --http1.1 -sS --max-time 25 -H "Range: bytes=0-" -o /tmp/c -w "code=%{http_code} size=%{size_download} time=%{time_total}\n" "https://aka.doubaocdn.com/s/1GnshSd2WV"
+      - name: github raw reachable
+        run: curl -sS --max-time 20 -o /tmp/d -w "code=%{http_code} size=%{size_download} time=%{time_total}\n" "https://raw.githubusercontent.com/LL-8-netizen/PythonMC-Downloader/main/README.md"
