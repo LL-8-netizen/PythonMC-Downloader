@@ -59,7 +59,6 @@ macOS / Linux 上可直接运行源码，也可以用 `bash build_unix.sh` 调 P
 
 ## 附赠
 
-- [PCL2-Installer](https://github.com/LL-8-netizen/PCL2-Installer)：PCL2 独立 MSI 安装包。
 - PCL 老版本：https://pan.baidu.com/s/1HRTir62eAIWBOORLO0WBdg?pwd=yswh （提取码 yswh）
 
 本项目使用 [MIT License](LICENSE) 开源。
