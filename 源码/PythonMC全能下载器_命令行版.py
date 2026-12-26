@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.5.0.0"
+APP_VERSION = "1.5.0.1"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；

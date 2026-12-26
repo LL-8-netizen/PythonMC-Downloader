@@ -6,7 +6,7 @@
 
 **下载地址：[GitHub Releases](https://github.com/LL-8-netizen/PythonMC-Downloader/releases)**
 
-当前版本：**v1.5.0.0**
+当前版本：**v1.5.0.1**
 
 ## 能做什么
 

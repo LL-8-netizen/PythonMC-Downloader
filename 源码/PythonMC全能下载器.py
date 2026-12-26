@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.5.0.0"
+APP_VERSION = "1.5.0.1"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -3610,7 +3610,12 @@ class PythonMCApp:
         root.title(f"{APP_NAME} v{APP_VERSION}")
         root.configure(bg=C["bg"])
         self._center_window(1200, 900)
-        root.minsize(1040, 740)
+        try:
+            _sw = root.winfo_screenwidth()
+            _sh = root.winfo_screenheight()
+            root.minsize(min(1040, max(900, _sw - 60)), min(740, max(620, _sh - 100)))
+        except Exception:
+            root.minsize(1040, 740)
         try:
             self.icon_img = make_block_icon(root, 1)
             self.logo_img = self.icon_img.zoom(3)
@@ -3631,6 +3636,8 @@ class PythonMCApp:
         try:
             sw = self.root.winfo_screenwidth()
             sh = self.root.winfo_screenheight()
+            w = min(w, max(960, sw - 60))
+            h = min(h, max(660, sh - 100))
             x = max(0, (sw - w) // 2)
             y = max(0, (sh - h) // 2 - 20)
             self.root.geometry(f"{w}x{h}+{x}+{y}")
@@ -3721,6 +3728,66 @@ class PythonMCApp:
         btn.bind("<Enter>", on_enter)
         btn.bind("<Leave>", on_leave)
         return btn
+
+    def _make_scroll_panel(self, parent: tk.Misc, bg: str, width: int = 0, height: int = 10):
+        """创建带右侧滚动条的竖向滚动容器，返回 (wrapper, inner, canvas)。"""
+        wrapper = tk.Frame(parent, bg=bg)
+        wrapper.grid_rowconfigure(0, weight=1)
+        wrapper.grid_columnconfigure(0, weight=1)
+        kw = {"bg": bg, "highlightthickness": 0, "bd": 0, "height": height}
+        if width:
+            kw["width"] = width
+        canvas = tk.Canvas(wrapper, **kw)
+        sb = ttk.Scrollbar(wrapper, orient="vertical", command=canvas.yview,
+                           style="Dark.Vertical.TScrollbar")
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        sb.grid(row=0, column=1, sticky="ns")
+        inner = tk.Frame(canvas, bg=bg)
+        win_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+        def _sync(_e=None):
+            try:
+                canvas.configure(scrollregion=canvas.bbox("all"))
+            except Exception:
+                pass
+
+        def _resize(e):
+            try:
+                canvas.itemconfigure(win_id, width=e.width)
+            except Exception:
+                pass
+
+        inner.bind("<Configure>", _sync)
+        canvas.bind("<Configure>", _resize)
+
+        def _wheel(e):
+            try:
+                first, last = canvas.yview()
+                if first <= 0.0 and last >= 1.0:
+                    return
+                delta = getattr(e, "delta", 0)
+                if delta:
+                    step = max(1, abs(int(delta / 120)))
+                    canvas.yview_scroll((-step if delta > 0 else step), "units")
+                elif getattr(e, "num", None) == 4:
+                    canvas.yview_scroll(-3, "units")
+                elif getattr(e, "num", None) == 5:
+                    canvas.yview_scroll(3, "units")
+            except Exception:
+                pass
+
+        def _bind_wheel(w):
+            if not isinstance(w, ttk.Treeview):
+                w.bind("<MouseWheel>", _wheel, add="+")
+                w.bind("<Button-4>", _wheel, add="+")
+                w.bind("<Button-5>", _wheel, add="+")
+            for ch in w.winfo_children():
+                _bind_wheel(ch)
+
+        inner._bind_scroll_wheel = _bind_wheel  # type: ignore[attr-defined]
+        inner._scroll_canvas = canvas  # type: ignore[attr-defined]
+        return wrapper, inner, canvas
 
     def _register_action_btn(self, btn: tk.Button) -> None:
         self._action_btns.append(btn)
@@ -4047,11 +4114,14 @@ class PythonMCApp:
         self.mc_tree.pack(side="left", fill="both", expand=True)
         mc_sb.pack(side="right", fill="y")
 
-        # ---- 右：版本详情 ----
+        # ---- 右：版本详情（内容可滚动，底部按钮固定显示） ----
         right = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
         right.grid(row=1, column=1, sticky="nsew")
-        inner = tk.Frame(right, bg=C["panel"])
-        inner.pack(fill="both", expand=True, padx=16, pady=8)
+        right.grid_rowconfigure(0, weight=1)
+        right.grid_columnconfigure(0, weight=1)
+
+        detail_wrap, inner, _detail_canvas = self._make_scroll_panel(right, C["panel"], width=330)
+        detail_wrap.grid(row=0, column=0, sticky="nsew", padx=(14, 4), pady=(8, 0))
 
         tk.Label(inner, text="版本详情", font=(FONT_FAMILY, 9, "bold"), fg=C["muted"],
                  bg=C["panel"]).pack(anchor="w")
@@ -4059,10 +4129,10 @@ class PythonMCApp:
                                        fg=C["text"], bg=C["panel"], anchor="w")
         self.mc_detail_name.pack(fill="x", pady=(1, 2))
         self.mc_detail_sub = tk.Label(inner, text="在左侧列表中选择一个 Minecraft 版本", font=(FONT_FAMILY, 9),
-                                      fg=C["muted"], bg=C["panel"], anchor="w", justify="left", wraplength=330)
+                                      fg=C["muted"], bg=C["panel"], anchor="w", justify="left", wraplength=300)
         self.mc_detail_sub.pack(fill="x")
         self.mc_detail_info = tk.Label(inner, text="", font=(FONT_FAMILY, 9), fg=C["text"], bg=C["panel"],
-                                       anchor="w", justify="left", wraplength=330)
+                                       anchor="w", justify="left", wraplength=300)
         self.mc_detail_info.pack(fill="x", pady=(4, 0))
 
         tk.Frame(inner, bg=C["border"], height=1).pack(fill="x", pady=5)
@@ -4088,7 +4158,7 @@ class PythonMCApp:
         btn_browse = self.make_button(drow, "浏览…", self._browse_mc_dir, font_size=9, padx=8, pady=4)
         btn_browse.pack(side="left", padx=(6, 0))
         tk.Label(inner, text="标准 .minecraft 结构，可被 HMCL / PCL2 等启动器直接识别。",
-                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], wraplength=330,
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], wraplength=300,
                  justify="left").pack(anchor="w", pady=(3, 0))
 
         tk.Frame(inner, bg=C["border"], height=1).pack(fill="x", pady=(5, 4))
@@ -4107,10 +4177,12 @@ class PythonMCApp:
         btn_jb = self.make_button(lrow2, "浏览…", self._browse_java_exe, font_size=9, padx=6, pady=3)
         btn_jb.pack(side="left")
         tk.Label(inner, text="Java 留空=自动匹配该版本所需 Java（含「Java 下载」目录）",
-                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], wraplength=330,
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], wraplength=300,
                  justify="left").pack(anchor="w", pady=(2, 0))
-        btn_row = tk.Frame(inner, bg=C["panel"])
-        btn_row.pack(fill="x", pady=(6, 0))
+        inner._bind_scroll_wheel(inner)  # type: ignore[attr-defined]
+
+        btn_row = tk.Frame(right, bg=C["panel"])
+        btn_row.grid(row=1, column=0, sticky="ew", padx=16, pady=(8, 10))
         self.btn_mc_download = self.make_button(btn_row, "开始下载所选版本", self._on_mc_download,
                                                 kind="accent", font_size=10, padx=8, pady=6)
         self.btn_mc_download.pack(side="left", fill="x", expand=True, padx=(0, 5))
@@ -4188,26 +4260,33 @@ class PythonMCApp:
 
         rcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
         rcard.grid(row=0, column=1, sticky="nsew")
-        rinner = tk.Frame(rcard, bg=C["panel"])
-        rinner.pack(fill="both", expand=True, padx=14, pady=12)
+        rcard.grid_rowconfigure(0, weight=1)
+        rcard.grid_columnconfigure(0, weight=1)
+
+        loader_wrap, rinner, _loader_canvas = self._make_scroll_panel(rcard, C["panel"], width=360)
+        loader_wrap.grid(row=0, column=0, sticky="nsew", padx=(14, 4), pady=(10, 0))
         tk.Label(rinner, text="下载与安装", font=(FONT_FAMILY, 11, "bold"), fg=C["text"],
                  bg=C["panel"]).pack(anchor="w")
         self.lbl_loader_title = tk.Label(rinner, text="尚未选择加载器版本", font=(FONT_FAMILY, 13, "bold"),
-                                        fg=C["text"], bg=C["panel"], anchor="w", justify="left", wraplength=340)
+                                        fg=C["text"], bg=C["panel"], anchor="w", justify="left", wraplength=330)
         self.lbl_loader_title.pack(fill="x", pady=(10, 4))
         self.lbl_loader_desc = tk.Label(rinner, text="选择左侧版本后，这里会显示下载与安装说明。",
                                        font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"],
-                                       anchor="nw", justify="left", wraplength=340)
+                                       anchor="nw", justify="left", wraplength=330)
         self.lbl_loader_desc.pack(fill="x")
         self.lbl_loader_result = tk.Label(rinner, text="", font=(FONT_FAMILY, 8), fg=C["muted"],
-                                         bg=C["panel"], anchor="w", justify="left", wraplength=340)
+                                         bg=C["panel"], anchor="w", justify="left", wraplength=330)
         self.lbl_loader_result.pack(fill="x", pady=(0, 8))
-        self.btn_loader_open = self.make_button(rinner, "打开游戏目录", self._on_loader_open_dir,
-                                                font_size=9, padx=10, pady=5)
-        self.btn_loader_open.pack(side="bottom", fill="x", pady=(8, 0))
-        self.btn_loader_install = self.make_button(rinner, "下载并安装所选加载器", self._on_loader_install,
+        rinner._bind_scroll_wheel(rinner)  # type: ignore[attr-defined]
+
+        lfooter = tk.Frame(rcard, bg=C["panel"])
+        lfooter.grid(row=1, column=0, sticky="ew", padx=14, pady=(8, 12))
+        self.btn_loader_install = self.make_button(lfooter, "下载并安装所选加载器", self._on_loader_install,
                                                    kind="accent", font_size=11, padx=14, pady=8)
-        self.btn_loader_install.pack(side="bottom", fill="x")
+        self.btn_loader_install.pack(fill="x")
+        self.btn_loader_open = self.make_button(lfooter, "打开游戏目录", self._on_loader_open_dir,
+                                                font_size=9, padx=10, pady=5)
+        self.btn_loader_open.pack(fill="x", pady=(6, 0))
         self._register_action_btn(self.btn_loader_install)
 
     def _build_java_tab(self) -> None:
@@ -4216,9 +4295,12 @@ class PythonMCApp:
         tab.grid_rowconfigure(0, weight=1)
 
         card = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
-        card.grid(row=0, column=0, sticky="new")
-        inner = tk.Frame(card, bg=C["panel"])
-        inner.pack(fill="x", padx=20, pady=16)
+        card.grid(row=0, column=0, sticky="nsew")
+        card.grid_rowconfigure(0, weight=1)
+        card.grid_columnconfigure(0, weight=1)
+
+        java_wrap, inner, _java_canvas = self._make_scroll_panel(card, C["panel"], width=860)
+        java_wrap.grid(row=0, column=0, sticky="nsew", padx=(18, 4), pady=(14, 4))
 
         tk.Label(inner, text="Java 运行时下载（Eclipse Temurin JDK）", font=(FONT_FAMILY, 14, "bold"),
                  fg=C["text"], bg=C["panel"]).pack(anchor="w")
@@ -4227,7 +4309,7 @@ class PythonMCApp:
                         f"JDK 包格式：{v15.jdk_format_label()}  ·  自动校验 SHA-256")
         else:
             java_sub = "用于启动 Minecraft / 整合包 / 服务端  ·  包信息来自 Adoptium 官方接口  ·  自动校验 SHA-256"
-        tk.Label(inner, text=java_sub, font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(3, 14))
+        tk.Label(inner, text=java_sub, font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(3, 12))
 
         form = tk.Frame(inner, bg=C["panel"])
         form.pack(fill="x")
@@ -4235,27 +4317,27 @@ class PythonMCApp:
         form.grid_columnconfigure(3, weight=1)
 
         tk.Label(form, text="Java 版本", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(
-            row=0, column=0, sticky="w", padx=(0, 8), pady=6)
+            row=0, column=0, sticky="w", padx=(0, 8), pady=5)
         self.java_feature_cb = ui_combo(form, self.java_feature_var, ["正在获取可用版本…"], width=28)
         self.java_feature_cb.grid(row=0, column=1, sticky="w", padx=(0, 24))
         tk.Label(form, text="系统架构", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(
-            row=0, column=2, sticky="w", padx=(0, 8), pady=6)
+            row=0, column=2, sticky="w", padx=(0, 8), pady=5)
         self.java_arch_cb = ui_combo(form, self.java_arch_var, JAVA_ARCH_LABELS, width=22)
         self.java_arch_cb.grid(row=0, column=3, sticky="w")
 
         tk.Label(form, text="下载源", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(
-            row=1, column=0, sticky="w", padx=(0, 8), pady=6)
+            row=1, column=0, sticky="w", padx=(0, 8), pady=5)
         self.java_source_cb = ui_combo(form, self.java_source_var, JAVA_SOURCE_LABELS, width=28)
         self.java_source_cb.grid(row=1, column=1, sticky="w", padx=(0, 24))
         java_exe_label = "java.exe" if local_os_name() == "windows" else ("Contents/Home/bin/java（macOS）" if local_os_name() == "osx" else "bin/java（Linux）")
         self.java_extract_chk = ttk.Checkbutton(form, text=f"下载后自动解压并定位 {java_exe_label}",
                                                 variable=self.java_extract_var, style="Card.TCheckbutton")
-        self.java_extract_chk.grid(row=1, column=2, columnspan=2, sticky="w", pady=6)
+        self.java_extract_chk.grid(row=1, column=2, columnspan=2, sticky="w", pady=5)
 
         tk.Label(form, text="保存目录", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(
-            row=2, column=0, sticky="w", padx=(0, 8), pady=6)
+            row=2, column=0, sticky="w", padx=(0, 8), pady=5)
         dbox = tk.Frame(form, bg=C["panel"])
-        dbox.grid(row=2, column=1, columnspan=3, sticky="ew", pady=6)
+        dbox.grid(row=2, column=1, columnspan=3, sticky="ew", pady=5)
         self.java_dir_entry = ui_entry(dbox, self.java_dir_var, width=1)
         self.java_dir_entry.pack(side="left", fill="x", expand=True, ipady=5)
         btn_browse = self.make_button(dbox, "浏览…", lambda: self._ask_dir(self.java_dir_var, "选择 Java 保存目录"),
@@ -4263,24 +4345,26 @@ class PythonMCApp:
         btn_browse.pack(side="left", padx=(8, 0))
 
         info_box = tk.Frame(inner, bg=C["panel2"], highlightthickness=1, highlightbackground=C["border"])
-        info_box.pack(fill="x", pady=(12, 0))
+        info_box.pack(fill="x", pady=(10, 0))
         self.java_info = tk.Label(info_box, text="正在读取 Java 包信息…", font=(FONT_FAMILY, 9),
                                   fg=C["text"], bg=C["panel2"], justify="left", anchor="w",
-                                  wraplength=1040)
-        self.java_info.pack(fill="x", padx=14, pady=10)
+                                  wraplength=840)
+        self.java_info.pack(fill="x", padx=14, pady=9)
 
         tk.Label(inner, text="常用对照：旧版整合包 → Java 8   ｜   MC 1.17 ~ 1.20.4 → Java 17   ｜   MC 1.20.5 之后 → Java 21 或 25（具体以「Minecraft 下载」页显示的所需 Java 为准）",
                  font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"], justify="left",
-                 wraplength=1060).pack(anchor="w", pady=(12, 0))
+                 wraplength=850).pack(anchor="w", pady=(10, 0))
+        inner._bind_scroll_wheel(inner)  # type: ignore[attr-defined]
 
-        arow = tk.Frame(inner, bg=C["panel"])
-        arow.pack(fill="x", pady=(14, 0))
+        arow = tk.Frame(card, bg=C["panel"])
+        arow.grid(row=1, column=0, sticky="ew", padx=20, pady=(8, 14))
         self.btn_java_download = self.make_button(arow, "下载 Java", self._on_java_download,
                                                   kind="accent", font_size=11, padx=18, pady=9)
         self.btn_java_download.pack(side="left")
         self._register_action_btn(self.btn_java_download)
-        tk.Label(arow, text="解压完成后会直接显示 Java 可执行文件（Windows：java.exe ｜ macOS：Contents/Home/bin/java ｜ Linux：bin/java）的完整路径。",
-                 font=(FONT_FAMILY, 9), fg=C["dim"], bg=C["panel"]).pack(side="left", padx=(12, 0))
+        tk.Label(arow, text="解压完成后会直接显示 Java 可执行文件完整路径（Windows：java.exe ｜ macOS / Linux：bin/java）。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], justify="left",
+                 wraplength=620).pack(side="left", padx=(12, 0))
 
     # ------------------------------------------------------------------ Tab 3: MOD
     def _build_mod_tab(self) -> None:
@@ -4321,14 +4405,16 @@ class PythonMCApp:
         # ---- 左：搜索结果 ----
         lcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
         lcard.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        lcard.grid_rowconfigure(1, weight=1)
+        lcard.grid_columnconfigure(0, weight=1)
         lhead = tk.Frame(lcard, bg=C["panel"])
-        lhead.pack(fill="x", padx=12, pady=(10, 6))
+        lhead.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
         tk.Label(lhead, text="搜索结果", font=(FONT_FAMILY, 11, "bold"), fg=C["text"], bg=C["panel"]).pack(side="left")
         self.lbl_mod_count = tk.Label(lhead, text="输入关键词后点击搜索", font=(FONT_FAMILY, 9),
                                       fg=C["muted"], bg=C["panel"])
         self.lbl_mod_count.pack(side="right")
         lwrap = tk.Frame(lcard, bg=C["panel"])
-        lwrap.pack(fill="both", expand=True, padx=(12, 0), pady=(0, 6))
+        lwrap.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 6))
         self.mod_results_tree = ttk.Treeview(lwrap, columns=("desc", "downloads", "loaders"),
                                              show="tree headings", style="Dark.Treeview",
                                              selectmode="extended", height=10)
@@ -4346,18 +4432,21 @@ class PythonMCApp:
         self.mod_results_tree.pack(side="left", fill="both", expand=True)
         msb.pack(side="right", fill="y")
         bbar = tk.Frame(lcard, bg=C["panel"])
-        bbar.pack(fill="x", padx=12, pady=(0, 10))
+        bbar.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
         self.btn_mod_batch = self.make_button(bbar, "同时下载选中的多个 MOD（各自取最新兼容版）",
                                               self._on_mod_batch_download, kind="accent",
                                               font_size=9, padx=8, pady=5)
         self.btn_mod_batch.pack(fill="x")
         self._register_action_btn(self.btn_mod_batch)
 
-        # ---- 右：项目详情与版本 ----
+        # ---- 右：项目详情与版本（内容可滚动，底部保存/下载按钮固定显示） ----
         rcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
         rcard.grid(row=0, column=1, sticky="nsew")
-        inner = tk.Frame(rcard, bg=C["panel"])
-        inner.pack(fill="both", expand=True, padx=14, pady=12)
+        rcard.grid_rowconfigure(0, weight=1)
+        rcard.grid_columnconfigure(0, weight=1)
+
+        mod_wrap, inner, _mod_canvas = self._make_scroll_panel(rcard, C["panel"], width=460)
+        mod_wrap.grid(row=0, column=0, sticky="nsew", padx=(12, 4), pady=(10, 0))
 
         head = tk.Frame(inner, bg=C["panel"])
         head.pack(fill="x")
@@ -4371,14 +4460,14 @@ class PythonMCApp:
         hinfo = tk.Frame(head, bg=C["panel"])
         hinfo.pack(side="left", fill="x", expand=True, padx=(10, 0))
         self.mod_title_lbl = tk.Label(hinfo, text="请选择左侧搜索结果", font=(FONT_FAMILY, 13, "bold"),
-                                      fg=C["text"], bg=C["panel"], anchor="w", justify="left", wraplength=380)
+                                      fg=C["text"], bg=C["panel"], anchor="w", justify="left", wraplength=360)
         self.mod_title_lbl.pack(fill="x", anchor="w")
         self.mod_meta_lbl = tk.Label(hinfo, text="", font=(FONT_FAMILY, 8), fg=C["muted"],
                                      bg=C["panel"], anchor="w")
         self.mod_meta_lbl.pack(fill="x", anchor="w", pady=(2, 0))
         self.mod_desc_lbl = tk.Label(inner, text="搜索并选择一个 MOD 后，这里会显示可用版本列表。",
                                      font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"], anchor="w",
-                                     justify="left", wraplength=480, height=2)
+                                     justify="left", wraplength=440, height=2)
         self.mod_desc_lbl.pack(fill="x", pady=(8, 4))
 
         vrow = tk.Frame(inner, bg=C["panel"])
@@ -4410,11 +4499,14 @@ class PythonMCApp:
         vsb.pack(side="right", fill="y")
 
         self.lbl_mod_version_hint = tk.Label(inner, text="", font=(FONT_FAMILY, 8), fg=C["dim"],
-                                             bg=C["panel"], anchor="w", justify="left", wraplength=520)
+                                             bg=C["panel"], anchor="w", justify="left", wraplength=440)
         self.lbl_mod_version_hint.pack(fill="x", pady=(4, 0))
+        inner._bind_scroll_wheel(inner)  # type: ignore[attr-defined]
 
-        dest_row = tk.Frame(inner, bg=C["panel"])
-        dest_row.pack(fill="x", pady=(8, 0))
+        mod_footer = tk.Frame(rcard, bg=C["panel"])
+        mod_footer.grid(row=1, column=0, sticky="ew", padx=14, pady=(8, 10))
+        dest_row = tk.Frame(mod_footer, bg=C["panel"])
+        dest_row.pack(fill="x")
         tk.Label(dest_row, text="MOD 总库", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
         self.mod_dir_entry = ui_entry(dest_row, self.mod_dir_var, width=1)
         self.mod_dir_entry.pack(side="left", fill="x", expand=True, padx=(6, 6), ipady=4)
@@ -4422,7 +4514,7 @@ class PythonMCApp:
                                       font_size=9, padx=8, pady=3)
         btn_browse.pack(side="left")
 
-        orow = tk.Frame(inner, bg=C["panel"])
+        orow = tk.Frame(mod_footer, bg=C["panel"])
         orow.pack(fill="x", pady=(8, 0))
         ttk.Checkbutton(orow, text="自动下载必需前置依赖", variable=self.mod_auto_deps_var,
                         style="Card.TCheckbutton").pack(side="left")
