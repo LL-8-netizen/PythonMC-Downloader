@@ -18,12 +18,16 @@ python3 -m PyInstaller --noconfirm --clean --onefile "$WINDOWED" \
   "${ICON_ARGS[@]}" \
   --add-data "assets/audio${DATA_SEP}assets/audio" \
   --add-data "assets/skins${DATA_SEP}assets/skins" \
+  --add-data "assets/grass_block.png${DATA_SEP}assets" \
+  --add-data "assets/grass_block.ico${DATA_SEP}assets" \
   --name "PythonMC全能下载器" \
   "源码/PythonMC全能下载器.py"
 
 python3 -m PyInstaller --noconfirm --clean --onefile --console \
   --add-data "assets/audio${DATA_SEP}assets/audio" \
   --add-data "assets/skins${DATA_SEP}assets/skins" \
+  --add-data "assets/grass_block.png${DATA_SEP}assets" \
+  --add-data "assets/grass_block.ico${DATA_SEP}assets" \
   --name "PythonMC全能下载器_命令行版" \
   "源码/PythonMC全能下载器_命令行版.py"
 

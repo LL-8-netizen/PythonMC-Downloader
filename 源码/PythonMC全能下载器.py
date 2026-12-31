@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.5.0.1"
+APP_VERSION = "1.5.5.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -97,6 +97,12 @@ try:
     import pymc_v15_backend as v15  # type: ignore
 except Exception as _v15_import_err:  # pragma: no cover
     v15 = None  # type: ignore
+
+# v1.5.5.0 局域网共享服务器（局域网下载版本包 / Java / 启动脚本 / 启动器）
+try:
+    import pymc_lan_server as lan  # type: ignore
+except Exception as _lan_import_err:  # pragma: no cover
+    lan = None  # type: ignore
 
 _session = None
 if USE_REQUESTS:
@@ -3579,6 +3585,17 @@ class PythonMCApp:
         self.window_topmost_var = tk.BooleanVar(value=bool(cfg.get("window_topmost", False)))
         self.skin_use_local_var = tk.BooleanVar(value=bool(cfg.get("skin_use_local", True)))
         self.skin_selected_var = tk.StringVar(value=str(cfg.get("skin_selected") or "builtin:zi_min"))
+        # v1.5.5.0 局域网共享
+        try:
+            lan_port_cfg = int(cfg.get("lan_port") or 1000)
+        except Exception:
+            lan_port_cfg = 1000
+        self.lan_port_var = tk.StringVar(value=str(max(1, min(65535, lan_port_cfg))))
+        self.lan_include_assets_var = tk.BooleanVar(value=bool(cfg.get("lan_include_assets", True)))
+        self.lan_include_mods_var = tk.BooleanVar(value=bool(cfg.get("lan_include_mods", True)))
+        self.lan_server: Any = None
+        self._lan_snapshot_cache: Optional[Dict[str, Any]] = None
+        self._lan_snapshot_version = 0
         self.account_profile: Optional[Dict[str, Any]] = cfg.get("ms_profile") if isinstance(cfg.get("ms_profile"), dict) else None
         self._ms_login_cancel = threading.Event()
         self._ms_login_busy = False
@@ -3692,6 +3709,9 @@ class PythonMCApp:
                 "window_topmost": bool(self.window_topmost_var.get()),
                 "skin_use_local": bool(self.skin_use_local_var.get()),
                 "skin_selected": self.skin_selected_var.get(),
+                "lan_port": self._lan_port_value(),
+                "lan_include_assets": bool(self.lan_include_assets_var.get()),
+                "lan_include_mods": bool(self.lan_include_mods_var.get()),
             }
             p = config_path()
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -3870,11 +3890,13 @@ class PythonMCApp:
         self.tab_download = tk.Frame(self.nb, bg=C["bg"])
         self.tab_modlib = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
         self.tab_skin = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_lan = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
         self.tab_settings = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
         self.nb.add(self.tab_home, text="  启动页  ")
         self.nb.add(self.tab_download, text="  下载  ")
         self.nb.add(self.tab_modlib, text="  MOD 管理  ")
         self.nb.add(self.tab_skin, text="  皮肤  ")
+        self.nb.add(self.tab_lan, text="  局域网  ")
         self.nb.add(self.tab_settings, text="  设置  ")
 
         # 下载大栏目下的四个子栏目
@@ -3896,6 +3918,7 @@ class PythonMCApp:
         self._build_java_tab()
         self._build_modlib_tab()
         self._build_skin_tab()
+        self._build_lan_tab()
         self._build_settings_tab()
         try:
             self.nb.select(self.tab_home)
@@ -5188,7 +5211,7 @@ class PythonMCApp:
         wait_timeout = float(self._settings_int("launch_wait_timeout_var", 180, 30, 600))
         do_diag = bool(self.launch_diag_var.get())
         do_conflict = bool(self.mod_auto_conflict_var.get())
-        do_skin_auto = bool(self.skin_use_local_var.get()) and not auth_profile
+        do_skin_auto = bool(self.skin_use_local_var.get())
         skin_path_obj = self._get_selected_skin_path() if do_skin_auto else None
         lib_root = self.mod_dir_var.get().strip() or str(DEFAULT_MOD_DIR)
         play_game_sound = False
@@ -5235,13 +5258,21 @@ class PythonMCApp:
                             self.queue.put(("log", "INFO", "启动前 MOD 冲突检测：未发现明显冲突。"))
                     except Exception:
                         pass
-                # 4) 离线模式自动应用本地皮肤资源包
-                if do_skin_auto and skin_path_obj is not None and skin_path_obj.is_file() and v15 is not None:
+                # 4) 启动前修改 MC 配置：语言强制简体中文；自动装载大号皮肤资源包（正版 / 离线都生效）
+                if v15 is not None:
                     try:
-                        rp = v15.apply_local_skin_resource_pack(dest, skin_path_obj)
-                        self.queue.put(("log", "INFO", f"已自动应用本地皮肤资源包：{rp.name}"))
+                        cfg_info = v15.configure_mc_launch_config(dest, skin_path_obj if do_skin_auto else None,
+                                                                  language="zh_cn", enable_skin_pack=do_skin_auto)
+                        msg = "启动前已把游戏语言设为简体中文（lang:zh_cn）"
+                        if cfg_info.get("regenerated"):
+                            msg += f"，并自动装载大号皮肤资源包：{Path(str(cfg_info.get('resource_pack') or '')).name}"
+                        elif cfg_info.get("skin_pack_enabled"):
+                            msg += "，并自动启用皮肤资源包"
+                        else:
+                            msg += "（未启用自动皮肤资源包）"
+                        self.queue.put(("log", "INFO", msg))
                     except Exception as e:
-                        self.queue.put(("log", "WARN", f"自动应用本地皮肤失败（继续启动）：{friendly_error(e)}"))
+                        self.queue.put(("log", "WARN", f"启动前修改 MC 配置失败（继续启动）：{friendly_error(e)}"))
 
                 def build_report(pct: float, text: str) -> None:
                     try:
@@ -5965,6 +5996,7 @@ class PythonMCApp:
                "download": getattr(self, "tab_download", None),
                "modlib": getattr(self, "tab_modlib", None),
                "skin": getattr(self, "tab_skin", None),
+               "lan": getattr(self, "tab_lan", None),
                "settings": getattr(self, "tab_settings", None)}.get(key)
         if tab is not None:
             try:
@@ -6857,8 +6889,9 @@ class PythonMCApp:
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
         ln = tk.Frame(left, bg=C["panel"])
         ln.pack(fill="both", expand=True, padx=12, pady=10)
-        tk.Label(ln, text="内置热门 MC 主播皮肤", font=(FONT_FAMILY, 11, "bold"), fg=C["text"], bg=C["panel"]).pack(anchor="w")
-        tk.Label(ln, text="点击即可在右侧预览并设为启动器皮肤", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(1, 4))
+        _skin_total = len(v15.BUILTIN_SKINS) if v15 is not None else 20
+        tk.Label(ln, text=f"内置热门 MC 主播皮肤（{_skin_total} 款）", font=(FONT_FAMILY, 11, "bold"), fg=C["text"], bg=C["panel"]).pack(anchor="w")
+        tk.Label(ln, text="点击即可在右侧预览并设为启动器皮肤；生成的大号资源包会收录全部内置皮肤", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(1, 4))
         bwrap = tk.Frame(ln, bg=C["panel"])
         bwrap.pack(fill="both", expand=True, pady=(0, 8))
         self.skin_builtin_tree = ttk.Treeview(bwrap, columns=("desc",), show="tree headings", style="Dark.Treeview", selectmode="browse", height=4)
@@ -6907,7 +6940,7 @@ class PythonMCApp:
         self.lbl_skin_desc = tk.Label(rn, text="", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"],
                                       anchor="w", justify="left", wraplength=500)
         self.lbl_skin_desc.pack(fill="x", pady=(2, 8))
-        ttk.Checkbutton(rn, text="离线启动时自动把所选皮肤应用为本地资源包（替换默认史蒂夫/艾莉克斯模型）",
+        ttk.Checkbutton(rn, text="启动游戏时自动应用所选皮肤为大号资源包，并把游戏语言设为简体中文（正版 / 离线均生效）",
                         variable=self.skin_use_local_var, style="Card.TCheckbutton").pack(anchor="w", pady=(0, 6))
         sbtn = tk.Frame(rn, bg=C["panel"])
         sbtn.pack(fill="x")
@@ -7184,6 +7217,436 @@ class PythonMCApp:
             if not self.no_popup:
                 messagebox.showerror("应用失败", friendly_error(e), parent=self.root)
 
+    # ------------------------------------------------------------------ 局域网共享
+    def _lan_port_value(self) -> int:
+        try:
+            port = int(str(self.lan_port_var.get()).strip())
+        except Exception:
+            port = 1000
+        return max(1, min(65535, port))
+
+    def _build_lan_tab(self) -> None:
+        tab = self.tab_lan
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(0, weight=1)
+        wrapper, inner, canvas = self._make_scroll_panel(tab, C["bg"], height=200)
+        wrapper.grid(row=0, column=0, sticky="nsew")
+
+        # ---- 状态卡片 ----
+        status = tk.Frame(inner, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        status.pack(fill="x", pady=(0, 10))
+        srow = tk.Frame(status, bg=C["panel"])
+        srow.pack(fill="x", padx=16, pady=(12, 4))
+        left = tk.Frame(srow, bg=C["panel"])
+        left.pack(side="left", fill="x", expand=True)
+        self.lbl_lan_state = tk.Label(left, text="○ 未启动", font=(FONT_FAMILY, 13, "bold"),
+                                      fg=C["muted"], bg=C["panel"], anchor="w")
+        self.lbl_lan_state.pack(anchor="w")
+        self.lbl_lan_url = tk.Label(left, text="点击右侧按钮开启局域网服务器", font=(FONT_FAMILY, 15, "bold"),
+                                    fg=C["accent"], bg=C["panel"], anchor="w", justify="left", wraplength=640)
+        self.lbl_lan_url.pack(anchor="w", pady=(3, 0))
+        self.lbl_lan_urls = tk.Label(left, text="", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"],
+                                     anchor="w", justify="left", wraplength=640)
+        self.lbl_lan_urls.pack(anchor="w", pady=(2, 0))
+        btns = tk.Frame(srow, bg=C["panel"])
+        btns.pack(side="right", anchor="n")
+        self.btn_lan_toggle = self.make_button(btns, "开启局域网服务器", self._on_lan_toggle,
+                                               kind="accent", font_size=10, padx=12, pady=7)
+        self.btn_lan_toggle.pack(fill="x", pady=(0, 6))
+        b2 = tk.Frame(btns, bg=C["panel"])
+        b2.pack(fill="x")
+        self.make_button(b2, "复制网址", self._on_lan_copy_url, font_size=8, padx=7, pady=4).pack(side="left", padx=(0, 4))
+        self.make_button(b2, "打开页面", self._on_lan_open_page, font_size=8, padx=7, pady=4).pack(side="left", padx=(0, 4))
+        self.make_button(b2, "刷新共享列表", self._on_lan_refresh, font_size=8, padx=7, pady=4).pack(side="left")
+
+        info = tk.Frame(status, bg=C["panel"])
+        info.pack(fill="x", padx=16, pady=(4, 12))
+        tk.Label(info, text="局域网里的电脑用浏览器打开上面的网址，就能下载：① Minecraft 完整版本包（版本 + 依赖库 + 资源 + 匹配 Java + 启动脚本，全部在一个文件夹里，首次启动自动创建桌面图标）；② 单独的 Java；③ 大号皮肤资源包；④ 启动器 EXE / MSI / 命令行版。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left", wraplength=980).pack(fill="x")
+
+        # ---- 共享选项 ----
+        opts = tk.Frame(inner, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        opts.pack(fill="x", pady=(0, 10))
+        orow = tk.Frame(opts, bg=C["panel"])
+        orow.pack(fill="x", padx=16, pady=(10, 6))
+        tk.Label(orow, text="监听端口", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        ui_entry(orow, self.lan_port_var, width=7).pack(side="left", padx=(6, 12), ipady=3)
+        ttk.Checkbutton(orow, text="版本包包含资源文件 assets（推荐，包更大但可直接玩）",
+                        variable=self.lan_include_assets_var, style="Card.TCheckbutton").pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(orow, text="版本包包含 MOD 文件夹",
+                        variable=self.lan_include_mods_var, style="Card.TCheckbutton").pack(side="left")
+        tk.Label(opts, text="例如本机局域网 IP 是 192.168.10.1 时，访问地址就是 http://192.168.10.1:1000/；实际地址以本机检测到的 IP 为准。如果端口被其他程序占用，会自动检测并改用下一个空闲端口（网址同步更新）；以管理员身份运行时还会自动放行 Windows 防火墙。修改端口或勾选项后，需要点「停止」再「开启」并刷新共享列表。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left", wraplength=980).pack(fill="x", padx=16, pady=(0, 10))
+
+        # ---- 共享内容一览 ----
+        summ = tk.Frame(inner, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        summ.pack(fill="x", pady=(0, 10))
+        tk.Label(summ, text="本次共享内容", font=(FONT_FAMILY, 11, "bold"), fg=C["text"], bg=C["panel"]).pack(anchor="w", padx=16, pady=(10, 4))
+        self.lbl_lan_summary = tk.Label(summ, text="尚未刷新共享列表。点击「刷新共享列表」查看当前游戏目录里的版本、Java 与启动器文件。",
+                                        font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"], anchor="w", justify="left", wraplength=980)
+        self.lbl_lan_summary.pack(fill="x", padx=16, pady=(0, 12))
+
+        # ---- 防火墙提醒 ----
+        tips = tk.Frame(inner, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        tips.pack(fill="x", pady=(0, 10))
+        tk.Label(tips, text="使用提示（老电脑 / Win7 也能用）", font=(FONT_FAMILY, 10, "bold"), fg=C["text"], bg=C["panel"]).pack(anchor="w", padx=16, pady=(10, 4))
+        tips_text = ("• 另一台电脑必须和本机连同一个路由器 / Wi-Fi / 手机热点；在它的浏览器地址栏输入本页显示的网址（不要输 127.0.0.1）。\n"
+                     "• 端口被占用时会自动换到下一个空闲端口，本页网址会同步变化，请以页面实际显示的为准。\n"
+                     "• 以管理员身份运行时，开启服务器会自动在 Windows 防火墙放行当前端口（仅允许本地局域网访问）；不是管理员时首次开启可能弹窗，请选「专用网络」并点「允许访问」。\n"
+                     "• 完整版本包采用边打包边发送，不占本机额外磁盘空间；下载期间请保持启动器和本页面开启。\n"
+                     "• 包内启动脚本使用自带的 Java 运行环境，解压后双击「启动Minecraft.bat」即可；首次运行自动在桌面创建带草方块图标的快捷方式。\n"
+                     "• 包内 options.txt 已写入 lang:zh_cn（简体中文）并自动装载 PythonMC 大号皮肤资源包。\n"
+                     "• 共享仅在局域网内可见，停止服务器后网址立即失效。")
+        tk.Label(tips, text=tips_text, font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w",
+                 justify="left", wraplength=980).pack(fill="x", padx=16, pady=(0, 10))
+
+        inner._bind_scroll_wheel(inner)  # type: ignore[attr-defined]
+        self._update_lan_ui()
+
+    def _lan_local_urls(self, port: Optional[int] = None) -> List[str]:
+        p = int(port or self._lan_port_value())
+        if lan is None:
+            return []
+        return ["http://%s:%d/" % (ip, p) for ip in lan.get_lan_ipv4_addresses()]
+
+    def _lan_log(self, msg: str) -> None:
+        """供局域网服务器线程回调，统一投递到 UI 队列。"""
+        try:
+            self.queue.put(("log", "INFO", str(msg)))
+        except Exception:
+            pass
+
+    def _build_lan_snapshot(self) -> Dict[str, Any]:
+        """收集当前游戏目录、版本、Java、启动器文件、皮肤等，生成局域网共享快照。"""
+        raw_dir = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip()
+        gd = normalize_mc_dir_path(raw_dir) or Path(raw_dir or str(DEFAULT_MC_DIR))
+        versions: List[str] = []
+        if gd.is_dir():
+            try:
+                versions = list_installed_mc_versions(str(gd))
+            except Exception:
+                versions = []
+        extra_dirs: List[str] = []
+        for cand in (self.java_dir_var.get().strip(),):
+            if cand:
+                extra_dirs.append(cand)
+        javas: List[Dict[str, Any]] = []
+        seen_home = set()
+        try:
+            installs = discover_java_installations(str(gd) if gd.is_dir() else None, extra_dirs)
+        except Exception:
+            installs = []
+        for inst in installs:
+            exe = str(inst.get("path") or "")
+            if not exe:
+                continue
+            home = lan.java_home_from_exe(exe) if lan is not None else None
+            if home is None or not Path(home).is_dir():
+                continue
+            key = str(home).lower() if os.name == "nt" else str(home)
+            if key in seen_home:
+                continue
+            seen_home.add(key)
+            javas.append({"path": exe, "home": str(home), "major": inst.get("major")})
+        javas.sort(key=lambda j: (j.get("major") is not None, j.get("major") or 0), reverse=True)
+        for i, j in enumerate(javas):
+            j["id"] = "j%d" % i
+        launcher_files: List[Dict[str, Any]] = []
+        if lan is not None:
+            try:
+                launcher_files = lan.discover_launcher_files(
+                    APP_HOME_DIR, sys.executable if getattr(sys, "frozen", False) else None)
+            except Exception:
+                launcher_files = []
+        # 皮肤：当前所选皮肤，否则使用内置默认
+        skin_png = ""
+        try:
+            sp = self._get_selected_skin_path()
+            if sp is not None and sp.is_file():
+                skin_png = str(sp)
+        except Exception:
+            pass
+        assets_dir = ""
+        for cand in (APP_HOME_DIR / "assets", SCRIPT_DIR / "assets", SCRIPT_DIR.parent / "assets"):
+            try:
+                if (cand / "skins").is_dir():
+                    assets_dir = str(cand)
+                    break
+            except Exception:
+                continue
+        if not assets_dir and v15 is not None:
+            try:
+                p = v15.asset_path("grass_block.png", APP_HOME_DIR, SCRIPT_DIR)
+                if p is not None:
+                    assets_dir = str(p.parent)
+            except Exception:
+                pass
+        if not skin_png and assets_dir:
+            cand = Path(assets_dir) / "skins" / "zi_min.png"
+            if cand.is_file():
+                skin_png = str(cand)
+        icon_ico = ""
+        icon_png = ""
+        for base in (assets_dir, str(APP_HOME_DIR), str(SCRIPT_DIR), str(SCRIPT_DIR.parent)):
+            if not base:
+                continue
+            for ext, key in (("ico", "icon_ico"), ("png", "icon_png")):
+                cand = Path(base) / ("grass_block." + ext) if base == assets_dir else Path(base) / "assets" / ("grass_block." + ext)
+                if cand.is_file():
+                    if key == "icon_ico" and not icon_ico:
+                        icon_ico = str(cand)
+                    if key == "icon_png" and not icon_png:
+                        icon_png = str(cand)
+        if not icon_ico and v15 is not None:
+            try:
+                p = v15.asset_path("grass_block.ico", APP_HOME_DIR, SCRIPT_DIR)
+                if p is not None:
+                    icon_ico = str(p)
+            except Exception:
+                pass
+        if not icon_png and v15 is not None:
+            try:
+                p = v15.asset_path("grass_block.png", APP_HOME_DIR, SCRIPT_DIR)
+                if p is not None:
+                    icon_png = str(p)
+            except Exception:
+                pass
+        try:
+            mem = int(str(self.launch_mem_var.get()).strip() or 2048)
+        except Exception:
+            mem = 2048
+        mem = max(256, min(65536, mem))
+        self._lan_snapshot_version += 1
+        snap: Dict[str, Any] = {
+            "token": "t%d" % self._lan_snapshot_version,
+            "game_dir": str(gd),
+            "version_ids": versions,
+            "javas": javas,
+            "launcher_files": launcher_files,
+            "player": self.launch_player_var.get().strip() or "Player",
+            "memory_mb": mem,
+            "skin_png": skin_png,
+            "assets_dir": assets_dir,
+            "icon_ico": icon_ico,
+            "icon_png": icon_png,
+            "app_home": str(APP_HOME_DIR),
+            "module_dir": str(SCRIPT_DIR.parent),
+            "include_assets": bool(self.lan_include_assets_var.get()),
+            "include_mods": bool(self.lan_include_mods_var.get()),
+            "launch_spec_builder": self._make_portable_launch_spec,
+            "launcher_version": APP_VERSION,
+        }
+        self._lan_snapshot_cache = snap
+        return snap
+
+    def _make_portable_launch_spec(self, game_dir: Any, version_id: str, java_exe: Any, player: str, memory_mb: int) -> Dict[str, Any]:
+        """为局域网版本包生成可移植启动参数（{GAME} / {JAVA} 占位符）与所需库文件列表。"""
+        gd = Path(str(game_dir)).expanduser()
+        vid = str(version_id)
+        jexe = str(java_exe or "").strip()
+        if not jexe or not Path(jexe).is_file():
+            raise DownloadError("找不到可用的 Java：%s" % jexe)
+        if lan is None:
+            raise DownloadError("局域网模块不可用")
+        merged, chain = _load_version_chain(gd, vid)
+        client_jar: Optional[Path] = None
+        for cid, _data in chain:
+            p = gd / "versions" / str(cid) / (str(cid) + ".jar")
+            if p.is_file():
+                client_jar = p
+                break
+        if client_jar is None:
+            raise DownloadError("缺少客户端 jar，请先在启动器中补齐该版本的文件")
+        files = _collect_launch_files(merged, gd, client_jar)
+        if files.get("missing"):
+            miss = list(dict.fromkeys(files["missing"]))
+            raise DownloadError("缺少 %d 个依赖库（例如 %s），请先在启动器中补齐该版本" % (len(miss), miss[0]))
+        plan = build_minecraft_launch(gd, vid, player_name=player or "Player", java_exe=jexe,
+                                      max_mem_mb=int(memory_mb or 2048))
+        jhome = lan.java_home_from_exe(jexe)
+        if jhome is None:
+            jhome = Path(jexe).parent.parent
+        lib_rels: List[str] = []
+        for pstr in list(files.get("classpath") or []) + [str(x) for x in (files.get("native_jars") or [])]:
+            try:
+                rel = Path(str(pstr)).resolve().relative_to(gd.resolve()).as_posix()
+            except Exception:
+                continue
+            if rel.startswith("libraries/") and rel not in lib_rels:
+                lib_rels.append(rel[len("libraries/"):])
+        ai = merged.get("assetIndex") if isinstance(merged.get("assetIndex"), dict) else {}
+        asset_id = str(ai.get("id") or merged.get("assets") or "legacy")
+        portable = lan.make_portable_argv(list(plan.get("argv") or []), jexe, str(jhome), str(gd))
+        return {
+            "version_id": vid,
+            "player": plan.get("player") or player or "Player",
+            "java_major": plan.get("java_major"),
+            "required_java": plan.get("required_java"),
+            "chain_ids": [c[0] for c in chain],
+            "asset_id": asset_id,
+            "library_rels": lib_rels,
+            "portable_argv": portable,
+            "warnings": list(plan.get("warnings") or []),
+        }
+
+    def _on_lan_toggle(self) -> None:
+        srv = self.lan_server
+        if srv is not None and srv.running:
+            self._stop_lan_server()
+        else:
+            self._start_lan_server()
+
+    def _start_lan_server(self) -> None:
+        if lan is None:
+            msg = "局域网模块 pymc_lan_server.py 加载失败，请确认源码文件完整。"
+            self._append_log("ERROR", msg)
+            if not self.no_popup:
+                messagebox.showerror("局域网服务器", msg, parent=self.root)
+            return
+        port = self._lan_port_value()
+        self.lan_port_var.set(str(port))
+        self._append_log("STEP", "正在收集可共享的版本、Java 与启动器文件…")
+        try:
+            snap = self._build_lan_snapshot()
+        except Exception as e:
+            self._append_log("ERROR", f"收集共享内容失败：{friendly_error(e)}")
+            return
+        try:
+            srv = lan.LanShareServer(port=port, snapshot_getter=lambda: self._lan_snapshot_cache or {},
+                                     log_cb=self._lan_log)
+            srv.start()
+        except Exception as e:
+            self._append_log("ERROR", f"开启局域网服务器失败：{friendly_error(e)}")
+            if not self.no_popup:
+                messagebox.showerror("开启失败", friendly_error(e), parent=self.root)
+            self._update_lan_ui()
+            return
+        self.lan_server = srv
+        if srv.port != port:
+            self.lan_port_var.set(str(srv.port))
+            self._append_log("WARN", f"端口 {port} 已被占用，已自动检测并改用空闲端口 {srv.port}，访问网址已同步更新。")
+        self._save_config()
+        self._update_lan_ui()
+        self._update_lan_summary()
+        urls = srv.urls()
+        if urls:
+            self._append_log("OK", "局域网服务器已开启：" + "  ".join(urls))
+            self._append_log("INFO", "局域网里的电脑用浏览器打开上面的网址，即可下载版本完整包、Java、启动脚本和启动器。")
+        else:
+            self._append_log("WARN", f"局域网服务器已在端口 {srv.port} 启动，但未检测到局域网 IP。请检查网络连接（本机仍可访问 http://127.0.0.1:{srv.port}/）。")
+
+    def _stop_lan_server(self) -> None:
+        srv = self.lan_server
+        if srv is not None:
+            try:
+                srv.stop()
+            except Exception:
+                pass
+        self.lan_server = None
+        self._update_lan_ui()
+        self._append_log("INFO", "局域网服务器已停止，共享网址已失效。")
+
+    def _on_lan_refresh(self) -> None:
+        try:
+            self._build_lan_snapshot()
+            if self.lan_server is not None:
+                self.lan_server._size_cache.clear()  # type: ignore[attr-defined]
+                self.lan_server._version_info_cache = {"token": None, "items": []}  # type: ignore[attr-defined]
+            self._update_lan_ui()
+            self._update_lan_summary()
+            self._append_log("OK", "局域网共享列表已刷新。")
+        except Exception as e:
+            self._append_log("ERROR", f"刷新共享列表失败：{friendly_error(e)}")
+
+    def _on_lan_copy_url(self) -> None:
+        srv = self.lan_server
+        urls = srv.urls() if srv is not None and srv.running else self._lan_local_urls()
+        if not urls:
+            self._append_log("WARN", "没有可复制的局域网网址（未检测到局域网 IP）。")
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(urls[0])
+            self.root.update_idletasks()
+            self._append_log("OK", f"已复制局域网网址：{urls[0]}")
+        except Exception:
+            pass
+
+    def _on_lan_open_page(self) -> None:
+        srv = self.lan_server
+        if srv is None or not srv.running:
+            if not self.no_popup:
+                messagebox.showinfo("局域网服务器", "请先点击「开启局域网服务器」。", parent=self.root)
+            return
+        urls = srv.urls()
+        if not urls:
+            urls = ["http://127.0.0.1:%d/" % srv.port]
+        try:
+            webbrowser.open(urls[0])
+        except Exception as e:
+            self._append_log("ERROR", f"打开浏览器失败：{friendly_error(e)}")
+
+    def _update_lan_ui(self) -> None:
+        srv = self.lan_server
+        running = srv is not None and srv.running
+        port = srv.port if running else self._lan_port_value()
+        try:
+            if running:
+                urls = srv.urls()
+                self.lbl_lan_state.configure(text="● 运行中 · 端口 %d · 共享中" % port, fg=C["green"])
+                self.btn_lan_toggle.configure(text="停止局域网服务器")
+                if urls:
+                    self.lbl_lan_url.configure(text="  ".join(urls[:2]))
+                    self.lbl_lan_urls.configure(text=("共检测到 %d 个局域网地址：" % len(urls)) + "  ".join(urls) if len(urls) > 2 else "局域网内的电脑在浏览器打开上面的网址即可下载。")
+                else:
+                    self.lbl_lan_url.configure(text="http://127.0.0.1:%d/（仅本机）" % port)
+                    self.lbl_lan_urls.configure(text="未检测到局域网 IP，请检查网线 / Wi-Fi / 热点连接。")
+            else:
+                urls = self._lan_local_urls(port)
+                self.lbl_lan_state.configure(text="○ 未启动", fg=C["muted"])
+                self.btn_lan_toggle.configure(text="开启局域网服务器（端口 %d）" % port)
+                if urls:
+                    self.lbl_lan_url.configure(text=urls[0] + (("  " + urls[1]) if len(urls) > 1 else ""))
+                    self.lbl_lan_urls.configure(text="当前未开启；开启后局域网电脑即可打开上面的网址下载。")
+                else:
+                    self.lbl_lan_url.configure(text="点击开启后显示局域网访问网址")
+                    self.lbl_lan_urls.configure(text="未检测到局域网 IP，请检查网络连接。")
+        except Exception:
+            pass
+
+    def _update_lan_summary(self) -> None:
+        snap = self._lan_snapshot_cache
+        if not snap or not hasattr(self, "lbl_lan_summary"):
+            return
+        versions = list(snap.get("version_ids") or [])
+        javas = list(snap.get("javas") or [])
+        launchers = list(snap.get("launcher_files") or [])
+        v_txt = "、".join(versions[:10]) + (" 等" if len(versions) > 10 else "") if versions else "无（请先在启动器里下载版本）"
+        j_txt = "、".join("Java %s" % (j.get("major") or "?") for j in javas) if javas else "未检测到 Java（版本包需要 Java）"
+        l_txt = "、".join(str(l.get("name") or "") for l in launchers) if launchers else "暂无可分享的启动器 EXE / MSI"
+        lines = [
+            "游戏目录：%s" % snap.get("game_dir", ""),
+            "可下载版本（%d 个）：%s" % (len(versions), v_txt),
+            "可打包的 Java（%d 个）：%s" % (len(javas), j_txt),
+            "可下载的启动器文件：%s" % l_txt,
+            "版本包内容：版本文件 + 依赖库 + %s + %s + 匹配 Java + 启动脚本（自动创建桌面图标）" % (
+                "资源文件" if snap.get("include_assets", True) else "仅资源索引",
+                "MOD 文件夹" if snap.get("include_mods", True) else "不含 MOD"),
+            "启动配置：options.txt 写入 lang:zh_cn（简体中文）并自动装载大号皮肤资源包（%d 款内置主播皮肤）" % (
+                len(v15.BUILTIN_SKINS) if v15 is not None else 20),
+        ]
+        srv = self.lan_server
+        if srv is not None and srv.running:
+            if getattr(srv, "port_changed", False):
+                lines.append("端口检测：原端口 %d 已被占用，已自动改用端口 %d" % (srv.requested_port, srv.port))
+            fw = getattr(srv, "firewall_status", "")
+            if fw:
+                lines.append("防火墙：" + fw)
+        try:
+            self.lbl_lan_summary.configure(text="\n".join(lines))
+        except Exception:
+            pass
+
     # ------------------------------------------------------------------ 设置
     def _settings_section(self, parent: tk.Misc, title: str) -> tk.Frame:
         card = tk.Frame(parent, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
@@ -7262,7 +7725,7 @@ class PythonMCApp:
 
         # 皮肤与外观
         r = self._settings_section(inner, "皮肤与外观")
-        ttk.Checkbutton(r, text="离线启动时自动应用所选本地皮肤为资源包", variable=self.skin_use_local_var, style="Card.TCheckbutton").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Checkbutton(r, text="启动游戏时自动应用所选皮肤为大号资源包并设为简体中文", variable=self.skin_use_local_var, style="Card.TCheckbutton").grid(row=0, column=0, sticky="w", pady=2)
         self.make_button(r, "打开皮肤页", lambda: self._select_tab("skin"), font_size=8, padx=8, pady=3).grid(row=0, column=1, sticky="w", padx=(16, 0))
 
         # 关于 / 操作
@@ -7565,6 +8028,12 @@ class PythonMCApp:
                 if not messagebox.askyesno("退出确认", "下载任务仍在进行中，确定要退出吗？", parent=self.root):
                     return
             self.cancel_event.set()
+        try:
+            if self.lan_server is not None:
+                self.lan_server.stop()
+                self.lan_server = None
+        except Exception:
+            pass
         try:
             self._ms_login_cancel.set()
         except Exception:

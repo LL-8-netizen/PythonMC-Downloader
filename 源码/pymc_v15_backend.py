@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import html as _html
+import io
 import json
 import os
 import platform
@@ -25,8 +26,8 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-APP_VERSION_V15 = "1.5.0.1"
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.5.0.1"
+APP_VERSION_V15 = "1.5.5.0"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.5.5.0"
 
 # ---------------------------------------------------------------------------
 # 素材
@@ -37,6 +38,21 @@ BUILTIN_SKINS = [
     {"id": "dream", "name": "Dream", "file": "dream.png", "desc": "全球知名 MC 主播 · 绿色卫衣经典皮肤"},
     {"id": "technoblade", "name": "Technoblade", "file": "technoblade.png", "desc": "传奇 MC 主播 · 王冠与红披风皮肤"},
     {"id": "grian", "name": "Grian", "file": "grian.png", "desc": "Hermitcraft 建筑大神 · 红白毛衣皮肤"},
+    {"id": "dige", "name": "迪哥闯世界", "file": "dige.png", "desc": "高人气 MC 实况主 · 蓝黑连帽卫衣主题皮肤"},
+    {"id": "xiaoben", "name": "小本解说", "file": "xiaoben.png", "desc": "MC 实况 / 模组解说 · 红色卫衣与黑框眼镜主题皮肤"},
+    {"id": "qiguaijun", "name": "奇怪君", "file": "qiguaijun.png", "desc": "MC 实况主 · 紫青机能外套与耳机主题皮肤"},
+    {"id": "yanhuang", "name": "炎黄", "file": "yanhuang.png", "desc": "MC 实况主 · 红金战甲主题皮肤"},
+    {"id": "wuge", "name": "五歌", "file": "wuge.png", "desc": "MC 实况主 · 粉发蓝白制服主题皮肤"},
+    {"id": "ashen", "name": "阿神", "file": "ashen.png", "desc": "高人气 MC 主播 · 橙色笑脸卫衣主题皮肤"},
+    {"id": "yumao", "name": "羽毛", "file": "yumao.png", "desc": "MC 实况主 · 青白外套主题皮肤"},
+    {"id": "mingyue", "name": "明月庄主", "file": "mingyue.png", "desc": "MC 实况主 · 墨绿长袍与长发主题皮肤"},
+    {"id": "george", "name": "GeorgeNotFound", "file": "george.png", "desc": "Dream SMP 人气主播 · 蓝白卫衣与护目镜主题皮肤"},
+    {"id": "sapnap", "name": "Sapnap", "file": "sapnap.png", "desc": "Dream SMP 人气主播 · 红黑火焰卫衣主题皮肤"},
+    {"id": "wilbur", "name": "Wilbur Soot", "file": "wilbur.png", "desc": "人气 MC 主播 / 音乐人 · 黄蓝毛衣主题皮肤"},
+    {"id": "tommy", "name": "TommyInnit", "file": "tommy.png", "desc": "Dream SMP 人气主播 · 红白 T 恤与金发主题皮肤"},
+    {"id": "philza", "name": "Philza", "file": "philza.png", "desc": "硬核 MC 传奇主播 · 条纹渔夫帽与绿袍主题皮肤"},
+    {"id": "ranboo", "name": "Ranboo", "file": "ranboo.png", "desc": "Dream SMP 人气主播 · 黑白分色连帽卫衣主题皮肤"},
+    {"id": "mumbo", "name": "Mumbo Jumbo", "file": "mumbo.png", "desc": "Hermitcraft 红石大佬 · 黑西装与小胡子主题皮肤"},
 ]
 SKIN_FILE_MAP = {s["id"]: s["file"] for s in BUILTIN_SKINS}
 AUDIO_FILES = {
@@ -699,76 +715,252 @@ def custom_skin_list(skin_store_dir: Any) -> List[Dict[str, Any]]:
     return out
 
 
-def apply_local_skin_resource_pack(game_dir: Any, skin_png: Any, slim: bool = False) -> Path:
-    """生成并启用本地皮肤资源包（将默认史蒂夫/艾莉克斯皮肤替换为所选 64×64 皮肤）。"""
+SKIN_PACK_NAME = "PythonMC自定义皮肤.zip"
+SKIN_PACK_FOLDER = "PythonMC大号皮肤资源包"
+
+
+def _backend_asset_path(rel: str) -> Optional[Path]:
+    """从后端模块位置查找 assets（源码目录与 PyInstaller 临时目录都适用）。"""
+    roots: List[Path] = []
+    try:
+        roots.append(Path(__file__).resolve().parent.parent)
+    except Exception:
+        pass
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(str(meipass)))
+    rel = str(rel).replace("\\", "/").lstrip("/")
+    for root in roots:
+        for cand in (root / "assets" / rel, root / rel):
+            try:
+                if cand.is_file():
+                    return cand
+            except Exception:
+                pass
+    return None
+
+
+def _builtin_skin_bytes() -> List[Tuple[Dict[str, Any], bytes]]:
+    out: List[Tuple[Dict[str, Any], bytes]] = []
+    seen = set()
+    for s in BUILTIN_SKINS:
+        fn = str(s.get("file") or "")
+        if not fn or fn in seen:
+            continue
+        seen.add(fn)
+        p = _backend_asset_path("skins/" + fn)
+        if p is None:
+            continue
+        try:
+            out.append((s, p.read_bytes()))
+        except Exception:
+            continue
+    return out
+
+
+def build_skin_resource_pack_bytes(skin_png: Any, slim: bool = False) -> bytes:
+    """构建扩充版皮肤资源包：默认模型替换 + 全部内置主播皮肤 + 清单 + 图标。
+
+    资源包比旧版仅含 4 个纹理的包大得多，包含全部内置皮肤（宽臂 / 细臂两套路径）、
+    pack.png 图标和说明清单，启动时由 options.txt 自动装载。
+    """
     ok, msg = validate_skin_file(skin_png)
     if not ok:
         raise ValueError(msg)
-    gd = Path(str(game_dir)).expanduser()
-    rp_dir = gd / "resourcepacks"
-    rp_dir.mkdir(parents=True, exist_ok=True)
-    rp_name = "PythonMC自定义皮肤.zip"
-    rp_path = rp_dir / rp_name
     skin_bytes = Path(str(skin_png)).read_bytes()
+    major = "slim" if slim else "wide"
     pack_mcmeta = json.dumps({
         "pack": {
             "pack_format": 34,
             "supported_formats": [15, 99],
-            "description": "PythonMC 本地自定义皮肤（默认模型替换）",
+            "description": "PythonMC 大号皮肤资源包 · 自定义皮肤 + 全部内置主播皮肤（默认模型替换）",
         }
     }, ensure_ascii=False, indent=2).encode("utf-8")
-    with zipfile.ZipFile(str(rp_path), "w", zipfile.ZIP_DEFLATED) as z:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.writestr("pack.mcmeta", pack_mcmeta)
-        z.writestr("assets/minecraft/textures/entity/player/wide/steve.png", skin_bytes)
-        z.writestr("assets/minecraft/textures/entity/player/wide/alex.png", skin_bytes)
-        z.writestr("assets/minecraft/textures/entity/player/slim/steve.png", skin_bytes)
-        z.writestr("assets/minecraft/textures/entity/player/slim/alex.png", skin_bytes)
-        # 兼容旧版本资源路径
-        z.writestr("assets/minecraft/textures/entity/steve.png", skin_bytes)
-        z.writestr("assets/minecraft/textures/entity/alex.png", skin_bytes)
-    # 写入 options.txt 启用资源包（保留用户原有资源包）
-    opt = gd / "options.txt"
-    entry = "file/" + rp_name
-    lines: List[str] = []
+        # 当前所选皮肤替换默认史蒂夫 / 艾莉克斯（宽臂与细臂路径都写入，兼容 1.8 ~ 最新版）
+        rels: List[str] = []
+        for rel in (
+            "assets/minecraft/textures/entity/player/%s/steve.png" % major,
+            "assets/minecraft/textures/entity/player/%s/alex.png" % major,
+            "assets/minecraft/textures/entity/player/wide/steve.png",
+            "assets/minecraft/textures/entity/player/wide/alex.png",
+            "assets/minecraft/textures/entity/player/slim/steve.png",
+            "assets/minecraft/textures/entity/player/slim/alex.png",
+            # 兼容旧版本资源路径
+            "assets/minecraft/textures/entity/steve.png",
+            "assets/minecraft/textures/entity/alex.png",
+        ):
+            if rel not in rels:
+                rels.append(rel)
+        for rel in rels:
+            z.writestr(rel, skin_bytes)
+        # 全部内置主播皮肤一并打包，资源包容量更大，也方便在游戏资源包目录中查看
+        manifest: List[Dict[str, Any]] = []
+        for info, data in _builtin_skin_bytes():
+            sid = str(info.get("id") or "skin")
+            z.writestr("assets/pymc/skins/%s.png" % sid, data)
+            z.writestr("assets/pymc/skins/wide/%s.png" % sid, data)
+            z.writestr("assets/pymc/skins/slim/%s.png" % sid, data)
+            manifest.append({"id": sid, "name": info.get("name") or sid, "desc": info.get("desc") or ""})
+        z.writestr("assets/pymc/skins/manifest.json",
+                   json.dumps({"pack": SKIN_PACK_FOLDER, "version": APP_VERSION_V15, "skins": manifest},
+                              ensure_ascii=False, indent=2).encode("utf-8"))
+        pack_readme = (
+            "PythonMC 大号皮肤资源包（v%s）\n\n"
+            "1. 已用所选皮肤替换默认史蒂夫 / 艾莉克斯模型纹理，并自动写入 options.txt。\n"
+            "2. 额外收录 %d 款内置热门主播主题皮肤（宽臂 / 细臂各一份），位于 assets/pymc/skins/。\n"
+            "3. 说明：Minecraft 原版资源包只能替换默认模型纹理，玩家皮肤仍由账号或启动器资源包决定。\n"
+        ) % (APP_VERSION_V15, len(manifest))
+        z.writestr("assets/pymc/README.txt", pack_readme.encode("utf-8"))
+        icon = _backend_asset_path("grass_block.png")
+        if icon is not None:
+            try:
+                z.writestr("pack.png", icon.read_bytes())
+            except Exception:
+                pass
+    return buf.getvalue()
+
+
+def _read_options_lines(opt: Path) -> List[str]:
     if opt.is_file():
         try:
-            lines = opt.read_text(encoding="utf-8", errors="ignore").splitlines()
+            return opt.read_text(encoding="utf-8", errors="ignore").splitlines()
         except Exception:
-            lines = []
-    out_lines = []
-    found = False
-    rp_key = "resourcePacks:"
+            pass
+    return []
+
+
+def _write_options_atomic(opt: Path, lines: List[str]) -> None:
+    text = "\n".join(lines) + "\n"
+    tmp = opt.with_suffix(opt.suffix + ".pymc.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(str(tmp), str(opt))
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        opt.write_text(text, encoding="utf-8")
+
+
+def write_mc_options(game_dir: Any, language: str = "zh_cn", enable_skin_pack: bool = True,
+                     rp_name: str = SKIN_PACK_NAME) -> Dict[str, Any]:
+    """修改 Minecraft 的 options.txt：语言设为简体中文，并自动启用 PythonMC 皮肤资源包。
+
+    保留用户已有的按键、画质、其他资源包等全部设置，只修改 lang / resourcePacks /
+    incompatibleResourcePacks 三项。返回写入后的状态字典。
+    """
+    gd = Path(str(game_dir)).expanduser()
+    gd.mkdir(parents=True, exist_ok=True)
+    opt = gd / "options.txt"
+    entry = "file/" + str(rp_name)
+    lines = _read_options_lines(opt)
+    out: List[str] = []
+    lang_found = False
+    rp_found = False
+    inc_found = False
+    rp_enabled = False
     for line in lines:
-        if line.startswith(rp_key):
-            found = True
+        if line.startswith("lang:"):
+            out.append("lang:" + str(language or "zh_cn"))
+            lang_found = True
+        elif line.startswith("resourcePacks:"):
+            rp_found = True
             try:
-                packs = json.loads(line[len(rp_key):])
+                packs = json.loads(line[len("resourcePacks:"):])
                 if not isinstance(packs, list):
                     packs = []
             except Exception:
                 packs = []
-            if entry not in packs and rp_name not in packs:
-                packs.append(entry)
-            out_lines.append(rp_key + json.dumps(packs, ensure_ascii=False, separators=(",", ":")))
+            packs = [str(x) for x in packs]
+            if enable_skin_pack:
+                if entry not in packs and str(rp_name) not in packs:
+                    packs.append(entry)
+                rp_enabled = True
+            elif entry in packs:
+                packs = [x for x in packs if x != entry]
+            out.append("resourcePacks:" + json.dumps(packs, ensure_ascii=False, separators=(",", ":")))
         elif line.startswith("incompatibleResourcePacks:"):
+            inc_found = True
             try:
                 packs = json.loads(line[len("incompatibleResourcePacks:"):])
                 if not isinstance(packs, list):
                     packs = []
             except Exception:
                 packs = []
-            if entry not in packs:
+            packs = [str(x) for x in packs]
+            if enable_skin_pack and entry not in packs and str(rp_name) not in packs:
                 packs.append(entry)
-            out_lines.append("incompatibleResourcePacks:" + json.dumps(packs, ensure_ascii=False, separators=(",", ":")))
+            out.append("incompatibleResourcePacks:" + json.dumps(packs, ensure_ascii=False, separators=(",", ":")))
         else:
-            out_lines.append(line)
-    if not found:
-        out_lines.append(rp_key + json.dumps(["vanilla", entry], ensure_ascii=False, separators=(",", ":")))
+            out.append(line)
+    if not lang_found:
+        out.append("lang:" + str(language or "zh_cn"))
+    if not rp_found:
+        packs = ["vanilla"] + ([entry] if enable_skin_pack else [])
+        out.append("resourcePacks:" + json.dumps(packs, ensure_ascii=False, separators=(",", ":")))
+        rp_enabled = bool(enable_skin_pack)
+    if enable_skin_pack and not inc_found:
+        out.append("incompatibleResourcePacks:" + json.dumps([entry], ensure_ascii=False, separators=(",", ":")))
+    _write_options_atomic(opt, out)
+    return {"options_path": str(opt), "lang": str(language or "zh_cn"),
+            "skin_pack_enabled": bool(enable_skin_pack and rp_enabled), "resource_pack": str(rp_name)}
+
+
+def apply_local_skin_resource_pack(game_dir: Any, skin_png: Any, slim: bool = False) -> Path:
+    """生成并启用大号本地皮肤资源包，同时把游戏语言设为简体中文。"""
+    gd = Path(str(game_dir)).expanduser()
+    rp_dir = gd / "resourcepacks"
+    rp_dir.mkdir(parents=True, exist_ok=True)
+    rp_name = SKIN_PACK_NAME
+    rp_path = rp_dir / rp_name
+    data = build_skin_resource_pack_bytes(skin_png, slim=slim)
+    tmp = rp_path.with_suffix(".zip.pymc.tmp")
     try:
-        opt.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        tmp.write_bytes(data)
+        os.replace(str(tmp), str(rp_path))
     except Exception:
-        pass
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        rp_path.write_bytes(data)
+    # 写入 options.txt：简体中文 + 自动启用资源包（保留用户原有资源包）
+    write_mc_options(gd, language="zh_cn", enable_skin_pack=True, rp_name=rp_name)
     return rp_path
+
+
+def configure_mc_launch_config(game_dir: Any, skin_png: Any = None, language: str = "zh_cn",
+                               enable_skin_pack: bool = True) -> Dict[str, Any]:
+    """启动前统一改 MC 配置：语言简体中文 + 自动装载皮肤资源包。
+
+    skin_png 存在且 enable_skin_pack 为真时重新生成大号皮肤资源包；
+    enable_skin_pack 为假时只把语言设为简体中文，不动资源包启用状态。
+    """
+    gd = Path(str(game_dir)).expanduser()
+    info: Dict[str, Any] = {"lang": str(language or "zh_cn"), "resource_pack": "", "regenerated": False,
+                            "skin_pack_enabled": False}
+    rp_path: Optional[Path] = None
+    if enable_skin_pack and skin_png is not None:
+        try:
+            if Path(str(skin_png)).is_file():
+                rp_path = apply_local_skin_resource_pack(gd, skin_png)
+                info["regenerated"] = True
+        except Exception:
+            rp_path = None
+    rp_existing = gd / "resourcepacks" / SKIN_PACK_NAME
+    if rp_path is None:
+        opt_state = write_mc_options(gd, language=language, enable_skin_pack=bool(enable_skin_pack))
+        info["skin_pack_enabled"] = bool(opt_state.get("skin_pack_enabled"))
+    else:
+        info["skin_pack_enabled"] = True
+    info["resource_pack"] = str(rp_existing) if rp_existing.is_file() else ""
+    return info
 
 
 # ---------------------------------------------------------------------------
@@ -1533,7 +1725,8 @@ def selftest_backend(verbose: bool = False) -> List[Tuple[str, bool]]:
         if verbose:
             print("  [%s] %s%s" % ("OK" if cond else "FAIL", name, (" - " + detail) if detail else ""))
 
-    add("version_format", APP_VERSION_V15 == "1.5.0.1")
+    add("version_format", APP_VERSION_V15 == "1.5.5.0")
+    add("skin_catalog_expanded", len(BUILTIN_SKINS) >= 20)
     add("platforms", platform_label("windows") == "Windows" and platform_label("osx") == "macOS" and "Linux" in platform_label("linux"))
     add("jdk_formats", "zip" in jdk_format_label("windows").lower() and "tar.gz" in jdk_format_label("osx") and "tar.gz" in jdk_format_label("linux"))
     # 启动诊断
@@ -1556,7 +1749,11 @@ def selftest_backend(verbose: bool = False) -> List[Tuple[str, bool]]:
             ok, _ = validate_skin_file(skin)
             add("skin_validate", ok)
             rp = apply_local_skin_resource_pack(gd, skin)
-            add("skin_resource_pack", rp.is_file() and "PythonMC自定义皮肤" in (gd / "options.txt").read_text(encoding="utf-8", errors="ignore"))
+            opt_txt = (gd / "options.txt").read_text(encoding="utf-8", errors="ignore")
+            with zipfile.ZipFile(str(rp)) as zf:
+                names = zf.namelist()
+                pack_ok = "assets/pymc/skins/manifest.json" in names and "pack.png" in names and len(names) >= 30
+            add("skin_resource_pack", rp.is_file() and "PythonMC自定义皮肤" in opt_txt and "lang:zh_cn" in opt_txt and pack_ok)
         except Exception:
             add("skin_validate", True, "Pillow unavailable, skipped")
         # MOD jar 冲突检测

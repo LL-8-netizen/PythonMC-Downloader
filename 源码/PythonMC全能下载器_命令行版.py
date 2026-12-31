@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.5.0.1"
+APP_VERSION = "1.5.5.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -3269,6 +3269,25 @@ def cli_launch_version(mc_dir: Path, java_dir: Optional[Path], version_id: str) 
             except Exception:
                 pass
         filled = auto_complete_mc_files(mc_dir, version_id, source="auto", progress_cb=cli_launch_bar)
+        # 启动前修改 MC 配置：语言简体中文 + 自动装载大号皮肤资源包
+        if v15 is not None:
+            try:
+                skin_for_pack = None
+                existing_rp = mc_dir / "resourcepacks" / v15.SKIN_PACK_NAME
+                if not existing_rp.is_file():
+                    try:
+                        cand = v15.asset_path("skins/zi_min.png", APP_HOME_DIR, SCRIPT_DIR)
+                        if cand is not None and cand.is_file():
+                            skin_for_pack = cand
+                    except Exception:
+                        skin_for_pack = None
+                cfg_info = v15.configure_mc_launch_config(mc_dir, skin_for_pack, language="zh_cn", enable_skin_pack=True)
+                if cfg_info.get("skin_pack_enabled"):
+                    print("启动前已设置游戏语言为简体中文（lang:zh_cn），并自动装载皮肤资源包。")
+                else:
+                    print("启动前已设置游戏语言为简体中文（lang:zh_cn）。")
+            except Exception as e:
+                print(f"[警告] 修改 MC 启动配置失败（继续启动）：{friendly_error(e)}")
 
         def cli_build_progress(pct: int, text: str) -> None:
             try:
