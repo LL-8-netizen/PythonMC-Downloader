@@ -869,7 +869,19 @@ class ServerProcess:
             except Exception:
                 pass
             if os.name == "nt":
+                # 新版 Forge 的 run.bat 末尾带 pause，且通过 cmd 包一层容易残留子进程；
+                # 直接使用 Java 参数文件启动，进程退出即代表服务端退出，停止也能立刻完成。
+                args_dir = self.server_dir / "libraries" / "net" / "minecraftforge" / "forge"
+                arg_files = sorted(args_dir.glob("*/win_args.txt")) if args_dir.is_dir() else []
+                if arg_files:
+                    rel = arg_files[-1].relative_to(self.server_dir).as_posix()
+                    return [self.java_exe, "@user_jvm_args.txt", "@" + rel, "nogui"], env
                 return ["cmd", "/c", str(script), "nogui"], env
+            args_dir = self.server_dir / "libraries" / "net" / "minecraftforge" / "forge"
+            arg_files = sorted(args_dir.glob("*/unix_args.txt")) if args_dir.is_dir() else []
+            if arg_files:
+                rel = arg_files[-1].relative_to(self.server_dir).as_posix()
+                return [self.java_exe, "@user_jvm_args.txt", "@" + rel, "nogui"], env
             return ["/bin/bash", str(script), "nogui"], env
         raise ServerError("未知的服务端启动方式：%s" % mode)
 
@@ -985,6 +997,14 @@ class ServerProcess:
             if proc.poll() is not None:
                 break
             time.sleep(0.15)
+        if proc.poll() is None and os.name == "nt":
+            # 兜底连同子进程一起结束（避免 cmd / run.bat 残留 Java 进程占用端口或世界锁）
+            try:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=5)
+            except Exception:
+                pass
         if proc.poll() is None:
             try:
                 proc.terminate()
