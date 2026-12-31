@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PythonMC 全能下载器 v1.5.5.0 局域网共享服务器。
+"""PythonMC 全能下载器 v1.5.8.0 局域网共享服务器。
 
 功能：
 - 在启动器内一键开启局域网 HTTP 服务器（默认端口 1000，监听 0.0.0.0）；
@@ -32,7 +32,7 @@ from pathlib import Path
 from socketserver import ThreadingMixIn
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-LAN_VERSION = "1.5.5.0"
+LAN_VERSION = "1.5.8.0"
 DEFAULT_LAN_PORT = 1000
 SKIN_PACK_NAME = "PythonMC自定义皮肤.zip"
 CHUNK = 256 * 1024
@@ -55,9 +55,15 @@ def url_quote_seg(text: Any) -> str:
     return urllib.parse.quote(str(text), safe="")
 
 
+def _is_private_ipv4(ip: str) -> bool:
+    return (ip.startswith("192.168.") or ip.startswith("10.")
+            or bool(re.match(r"^172\.(1[6-9]|2\d|3[01])\.", ip)))
+
+
 def get_lan_ipv4_addresses() -> List[str]:
-    """返回本机可能的局域网 IPv4 地址（私有网段优先）。"""
+    """返回本机可能的局域网 IPv4 地址（默认出口网卡优先，其次私有网段）。"""
     cands: List[str] = []
+    primary = ""
 
     def add(ip: Any) -> None:
         try:
@@ -76,19 +82,20 @@ def get_lan_ipv4_addresses() -> List[str]:
             pass
 
     try:
-        host = socket.gethostname()
-        for info in socket.getaddrinfo(host, None, socket.AF_INET):
-            add(info[4][0])
-    except Exception:
-        pass
-    try:
         tmp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             # 不发送数据，只让系统选出默认出口网卡地址
             tmp.connect(("10.255.255.255", 1))
-            add(tmp.getsockname()[0])
+            primary = str(tmp.getsockname()[0])
+            add(primary)
         finally:
             tmp.close()
+    except Exception:
+        pass
+    try:
+        host = socket.gethostname()
+        for info in socket.getaddrinfo(host, None, socket.AF_INET):
+            add(info[4][0])
     except Exception:
         pass
     try:
@@ -96,17 +103,139 @@ def get_lan_ipv4_addresses() -> List[str]:
     except Exception:
         pass
 
-    def rank(ip: str) -> Tuple[int, str]:
+    def rank(ip: str) -> Tuple[int, int, str]:
+        is_primary = 0 if (primary and ip == primary) else 1
         if ip.startswith("192.168."):
-            return (0, ip)
+            return (is_primary, 0, ip)
         if ip.startswith("10."):
-            return (1, ip)
+            return (is_primary, 1, ip)
         if re.match(r"^172\.(1[6-9]|2\d|3[01])\.", ip):
-            return (2, ip)
-        return (3, ip)
+            return (is_primary, 2, ip)
+        return (is_primary, 3, ip)
 
     cands.sort(key=rank)
     return cands
+
+
+def _windows_adapter_map() -> Dict[str, str]:
+    """Windows 下解析 ipconfig，得到 IP -> 网卡名称（失败时返回空字典）。"""
+    mapping: Dict[str, str] = {}
+    if os.name != "nt":
+        return mapping
+    try:
+        import subprocess
+        res = subprocess.run(["ipconfig"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        raw = res.stdout or b""
+        text = ""
+        for enc in ("gbk", "utf-8", "cp936", "mbcs"):
+            try:
+                text = raw.decode(enc)
+                break
+            except Exception:
+                continue
+        if not text:
+            text = raw.decode("utf-8", errors="ignore")
+        cur = ""
+        for line in text.splitlines():
+            s = line.rstrip()
+            if not s.strip():
+                continue
+            # 网卡标题行：顶格且以冒号结尾，例如“无线局域网适配器 WLAN:”
+            if not line[:1].isspace() and s.endswith(":") and any(
+                    k in s for k in ("适配器", "adapter", "Adapter", "连接", "网络")):
+                cur = re.sub(r"^.*?(适配器|adapter|Adapter|连接)\s*", "", s[:-1]).strip() or s[:-1].strip()
+                continue
+            m = re.search(r"(?:IPv4\s*地址|IPv4\s*Address|IP\s*Address|IP\s*地址)[^:：]*[:：]\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", s, re.I)
+            if m and cur:
+                mapping[m.group(1)] = cur
+    except Exception:
+        pass
+    return mapping
+
+
+def get_lan_interfaces() -> List[Dict[str, Any]]:
+    """返回可供选择的局域网服务端地址列表。
+
+    每项：{"ip", "name", "label", "primary", "private"}；顺序为默认出口网卡优先。
+    服务端实际仍监听 0.0.0.0（所有网卡都能访问），这里选择的是用于显示 / 复制的“服务端地址”。
+    """
+    ips = get_lan_ipv4_addresses()
+    names = _windows_adapter_map()
+    out: List[Dict[str, Any]] = []
+    for idx, ip in enumerate(ips):
+        name = names.get(ip) or ("局域网地址 %d" % (idx + 1))
+        badge = "（默认出口）" if idx == 0 else ""
+        label = "%s · %s%s" % (ip, name, badge)
+        out.append({"ip": ip, "name": name, "label": label, "primary": idx == 0,
+                    "private": _is_private_ipv4(ip)})
+    return out
+
+
+def get_primary_lan_ip() -> str:
+    ips = get_lan_ipv4_addresses()
+    return ips[0] if ips else "127.0.0.1"
+
+
+def test_local_listener(host: str, port: int, timeout: float = 1.2) -> Tuple[bool, str]:
+    try:
+        with socket.create_connection((str(host), int(port)), timeout=timeout):
+            return True, "连接成功"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def show_windows_firewall_rule() -> Tuple[bool, str]:
+    """检查局域网共享防火墙规则是否存在（仅用于诊断）。"""
+    if os.name != "nt":
+        return True, "非 Windows 系统"
+    if os.environ.get("PYMC_NO_FIREWALL"):
+        return True, "已跳过防火墙检查"
+    try:
+        import subprocess
+        res = subprocess.run(
+            ["netsh", "advfirewall", "firewall", "show", "rule", "name=" + _FIREWALL_RULE_NAME],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=6,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        raw = res.stdout or b""
+        text = raw.decode("gbk", errors="ignore") if os.name == "nt" else raw.decode("utf-8", errors="ignore")
+        if res.returncode == 0 and ("PythonMC" in text or "LocalPort" in text or "本地端口" in text):
+            m = re.search(r"(?:LocalPort|本地端口)[^\n]*?(\d+)", text)
+            return True, ("防火墙规则已存在（本地端口 %s）" % m.group(1)) if m else "防火墙规则已存在"
+        return False, "未找到 PythonMC 局域网共享防火墙规则（非管理员时可能无法添加）"
+    except Exception as exc:
+        return False, "检查防火墙规则失败：%s" % exc
+
+
+def diagnose_lan_server(share: Optional["LanShareServer"]) -> Dict[str, Any]:
+    """检测局域网共享服务端是否真的可连接，返回中文诊断信息。"""
+    lines: List[str] = []
+    if share is None or not share.running:
+        return {"ok": False, "title": "服务端没有运行",
+                "lines": ["局域网共享服务端当前是停止状态，所以其他电脑打不开服务器链接。",
+                          "点击「开启局域网服务器」或「复制服务器链接」（会自动先开启服务端）。",
+                          "如果希望每次打开启动器都自动开启，请勾选「启动器打开时自动开启局域网服务端」。"]}
+    port = int(share.port)
+    ip = share.primary_ip()
+    ok_local, err_local = test_local_listener("127.0.0.1", port)
+    ok_lan, err_lan = test_local_listener(ip, port)
+    if ok_local and ok_lan:
+        lines.append("本机检测：127.0.0.1:%d 与 %s:%d 都可以连接。" % (port, ip, port))
+    elif ok_local:
+        lines.append("本机 127.0.0.1:%d 可以连接，但 %s:%d 无法连接：说明选择的网卡 IP 不对，或该网卡已被禁用。请在「服务端地址」下拉框换一个地址后重试。" % (port, ip, port))
+    else:
+        lines.append("本机也无法连接 127.0.0.1:%d：%s。请先停止再重新开启局域网服务器。" % (port, err_local))
+    if share.port_changed:
+        lines.append("请求的端口 %d 已被占用，已自动改用空闲端口 %d；请使用新链接，不要再用旧端口。" % (share.requested_port, port))
+    fw_ok, fw_msg = show_windows_firewall_rule()
+    lines.append("防火墙：" + fw_msg + ("。" if not fw_msg.endswith("。") else ""))
+    if not fw_ok:
+        lines.append("如果其他电脑还是连不上：请右键启动器「以管理员身份运行」后重新开启服务端（会自动添加只允许本地子网的防火墙规则），或手动允许 PythonMC。")
+    if share.firewall_status:
+        lines.append("启动时防火墙状态：" + str(share.firewall_status))
+    lines.append("其他电脑请连接同一个路由器 / Wi-Fi（或同一手机热点），在浏览器输入：%s" % share.primary_url())
+    lines.append("如果两台电脑在不同 Wi-Fi、开了 AP 隔离 / 访客网络，或者电脑装了第三方安全软件拦截，也会导致局域网互相连不上。")
+    return {"ok": bool(ok_local and ok_lan), "title": "服务端连接正常" if (ok_local and ok_lan) else "服务端检测发现问题", "lines": lines}
 
 
 def java_home_from_exe(java_exe: Any) -> Optional[Path]:
@@ -892,7 +1021,8 @@ class LanShareServer:
     """局域网 HTTP 共享服务器（一次启动一个实例）。"""
 
     def __init__(self, port: int = DEFAULT_LAN_PORT, snapshot_getter: Optional[Callable[[], Dict[str, Any]]] = None,
-                 log_cb: Optional[Callable[[str], None]] = None, host: str = "0.0.0.0"):
+                 log_cb: Optional[Callable[[str], None]] = None, host: str = "0.0.0.0",
+                 preferred_ip: str = "", web_theme: str = "dark"):
         self.host = host
         self.port = max(1, min(65535, int(port or DEFAULT_LAN_PORT)))
         self.requested_port = self.port
@@ -901,6 +1031,8 @@ class LanShareServer:
         self.max_port_tries = 50
         self.firewall_ok: Optional[bool] = None
         self.firewall_status = ""
+        self.preferred_ip = str(preferred_ip or "").strip()
+        self.web_theme = "light" if str(web_theme or "").lower() in ("light", "white", "白色") else "dark"
         self.snapshot_getter = snapshot_getter
         self.log_cb = log_cb
         self._httpd: Optional[HTTPServer] = None
@@ -991,13 +1123,27 @@ class LanShareServer:
                 pass
         self._emit("局域网服务器已停止")
 
+    def primary_ip(self) -> str:
+        ips = get_lan_ipv4_addresses()
+        pref = str(self.preferred_ip or "").strip()
+        if pref:
+            return pref
+        return ips[0] if ips else "127.0.0.1"
+
     def urls(self) -> List[str]:
         ips = get_lan_ipv4_addresses()
+        pref = str(self.preferred_ip or "").strip()
+        if pref:
+            ips = [pref] + [x for x in ips if x != pref]
         return ["http://%s:%d/" % (ip, self.port) for ip in ips]
+
+    def primary_url(self) -> str:
+        return "http://%s:%d/" % (self.primary_ip(), self.port)
 
     def snapshot(self) -> Dict[str, Any]:
         snap = self.snapshot_getter() if self.snapshot_getter else {}
         snap = dict(snap or {})
+        snap.setdefault("web_theme", self.web_theme)
         if not snap.get("module_dir"):
             try:
                 snap["module_dir"] = str(Path(__file__).resolve().parent.parent)
@@ -1387,42 +1533,63 @@ def _content_disposition(filename: str) -> str:
 # ---------------------------------------------------------------------------
 _CSS = """
 *{box-sizing:border-box}
-body{margin:0;background:radial-gradient(1200px 600px at 20% -10%,#1c3a2a 0,#0d1117 55%,#090c11 100%);
-color:#e8edf6;font-family:'Microsoft YaHei','PingFang SC',system-ui,-apple-system,'Segoe UI',sans-serif;line-height:1.6}
+:root{--bg:#0b0f15;--bg-grad:radial-gradient(1200px 600px at 20% -10%,#1c3a2a 0,#0d1117 55%,#090c11 100%);
+--text:#e8edf6;--muted:#9fb0c6;--hero-bg:linear-gradient(135deg,rgba(35,72,49,.78),rgba(19,25,34,.92));--hero-border:#2a3a31;
+--hero-text:#b7c5bb;--card:#141a23;--card-border:#273142;--card-hover:#3c7a55;--tag-bg:#1e2836;--tag-text:#a9bdd4;
+--tag-border:#2c3b4f;--green-bg:#183523;--green-text:#8fe09a;--green-border:#2c5d3d;--orange-bg:#3a2c18;--orange-text:#f0c377;
+--orange-border:#624a26;--meta:#8e9cb2;--btn:#2f8a52;--btn-border:#48a66c;--btn-hover:#38a05f;--btn-sec:#233247;
+--btn-sec-border:#3a506b;--btn-sec-text:#d6e4f5;--btn-sec-hover:#2c4059;--note-bg:#121922;--note-border:#263245;
+--origin-bg:#101720;--origin-border:#3b5364;--origin-text:#bcd3e6;--origin-b:#8ee68f;--pill-bg:#23482f;--pill-text:#9be59c;
+--pill-border:#356b45;--footer:#6f7f94;--num-bg:#2f7d4b;--tool-bg:#1b2432;--tool-border:#33465c;--tool-text:#dbe7f5;
+--shadow:0 12px 36px rgba(0,0,0,.35);--empty-bg:#101620;--empty-border:#34435a;--logo-border:#1b2a18}
+html[data-theme="light"]{--bg:#f4f7fb;--bg-grad:radial-gradient(1200px 600px at 20% -10%,#dff0e3 0,#f4f7fb 55%,#eef2f8 100%);
+--text:#1f2937;--muted:#4b5563;--hero-bg:linear-gradient(135deg,#ffffff,#eef6ef);--hero-border:#c9dfcf;
+--hero-text:#4b5563;--card:#ffffff;--card-border:#d8e0eb;--card-hover:#7fb98c;--tag-bg:#eff3f9;--tag-text:#3f4d61;
+--tag-border:#d2dbe8;--green-bg:#e5f5e8;--green-text:#15803d;--green-border:#b8dfc0;--orange-bg:#fff4df;--orange-text:#b45309;
+--orange-border:#f0d29b;--meta:#5b6678;--btn:#2f8a52;--btn-border:#26804a;--btn-hover:#277a47;--btn-sec:#eef3fa;
+--btn-sec-border:#c5d2e4;--btn-sec-text:#1f3a5f;--btn-sec-hover:#e2ebf7;--note-bg:#ffffff;--note-border:#d8e0eb;
+--origin-bg:#ffffff;--origin-border:#a9c0d8;--origin-text:#334155;--origin-b:#15803d;--pill-bg:#e5f5e8;--pill-text:#15803d;
+--pill-border:#b8dfc0;--footer:#64748b;--num-bg:#2f8a52;--tool-bg:#ffffff;--tool-border:#c5d2e4;--tool-text:#1f3a5f;
+--shadow:0 10px 28px rgba(30,50,80,.12);--empty-bg:#ffffff;--empty-border:#c5d2e4;--logo-border:#1b2a18}
+body{margin:0;background:var(--bg-grad);color:var(--text);font-family:'Microsoft YaHei','PingFang SC',system-ui,-apple-system,'Segoe UI',sans-serif;line-height:1.6}
 a{color:inherit}
-.wrap{max-width:1100px;margin:0 auto;padding:28px 18px 60px}
-.hero{display:flex;gap:18px;align-items:center;padding:22px 24px;border:1px solid #2a3a31;border-radius:18px;
-background:linear-gradient(135deg,rgba(35,72,49,.78),rgba(19,25,34,.92));box-shadow:0 12px 36px rgba(0,0,0,.35)}
+.wrap{max-width:1100px;margin:0 auto;padding:20px 18px 60px}
+.topbar{display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.toolbtn{cursor:pointer;padding:7px 12px;border-radius:9px;background:var(--tool-bg);border:1px solid var(--tool-border);color:var(--tool-text);font-size:13px;font-family:inherit}
+.toolbtn:hover{filter:brightness(1.08)}
+.copy-tip{display:none;font-size:12px;color:var(--green-text);margin-right:4px}
+.hero{display:flex;gap:18px;align-items:center;padding:22px 24px;border:1px solid var(--hero-border);border-radius:18px;
+background:var(--hero-bg);box-shadow:var(--shadow)}
 .logo{width:74px;height:74px;border-radius:16px;flex:0 0 auto;image-rendering:pixelated;
-background:linear-gradient(#6abe4b 0 32%,#8b5a32 32% 100%);border:3px solid #1b2a18;display:flex;align-items:center;justify-content:center;
+background:linear-gradient(#6abe4b 0 32%,#8b5a32 32% 100%);border:3px solid var(--logo-border);display:flex;align-items:center;justify-content:center;
 font-size:30px;font-weight:900;color:#f4ffe9;text-shadow:2px 2px 0 #25441d}
 .hero h1{margin:0 0 4px;font-size:26px;letter-spacing:.5px}
-.hero p{margin:0;color:#b7c5bb;font-size:14px}
-.pill{display:inline-block;margin-top:8px;padding:3px 10px;border-radius:999px;background:#23482f;color:#9be59c;font-size:12px;border:1px solid #356b45}
-.origin{margin:14px 0 0;padding:14px 16px;border-radius:12px;background:#101720;border:1px dashed #3b5364;font-size:14px;color:#bcd3e6}
-.origin b{color:#8ee68f;font-size:17px;letter-spacing:.4px}
+.hero p{margin:0;color:var(--hero-text);font-size:14px}
+.pill{display:inline-block;margin-top:8px;padding:3px 10px;border-radius:999px;background:var(--pill-bg);color:var(--pill-text);font-size:12px;border:1px solid var(--pill-border)}
+.origin{margin:14px 0 0;padding:14px 16px;border-radius:12px;background:var(--origin-bg);border:1px dashed var(--origin-border);font-size:14px;color:var(--origin-text)}
+.origin b{color:var(--origin-b);font-size:17px;letter-spacing:.4px}
 h2{font-size:19px;margin:30px 0 12px;display:flex;align-items:center;gap:8px}
-h2 .num{display:inline-flex;width:26px;height:26px;border-radius:8px;background:#2f7d4b;color:#fff;align-items:center;justify-content:center;font-size:14px}
+h2 .num{display:inline-flex;width:26px;height:26px;border-radius:8px;background:var(--num-bg);color:#fff;align-items:center;justify-content:center;font-size:14px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px}
-.card{background:#141a23;border:1px solid #273142;border-radius:14px;padding:15px 16px;display:flex;flex-direction:column;gap:8px;
+.card{background:var(--card);border:1px solid var(--card-border);border-radius:14px;padding:15px 16px;display:flex;flex-direction:column;gap:8px;
 transition:border-color .15s,transform .15s}
-.card:hover{border-color:#3c7a55;transform:translateY(-1px)}
+.card:hover{border-color:var(--card-hover);transform:translateY(-1px)}
 .card .title{font-size:16px;font-weight:700;word-break:break-word}
 .tags{display:flex;flex-wrap:wrap;gap:6px}
-.tag{font-size:12px;padding:2px 8px;border-radius:6px;background:#1e2836;color:#a9bdd4;border:1px solid #2c3b4f}
-.tag.green{background:#183523;color:#8fe09a;border-color:#2c5d3d}
-.tag.orange{background:#3a2c18;color:#f0c377;border-color:#624a26}
-.card .meta{font-size:13px;color:#8e9cb2}
-.btn{display:inline-block;margin-top:auto;text-align:center;padding:9px 12px;border-radius:9px;background:#2f8a52;color:#fff;text-decoration:none;
-font-weight:700;font-size:14px;border:1px solid #48a66c}
-.btn:hover{background:#38a05f}
-.btn.sec{background:#233247;border-color:#3a506b;color:#d6e4f5}
-.btn.sec:hover{background:#2c4059}
-.note{background:#121922;border:1px solid #263245;border-radius:12px;padding:12px 15px;color:#9fb0c6;font-size:13px}
-.empty{padding:18px;border:1px dashed #34435a;border-radius:12px;color:#8fa0b6;background:#101620}
-ul.tips{margin:8px 0 0;padding-left:20px;color:#9fb0c6;font-size:13px}
+.tag{font-size:12px;padding:2px 8px;border-radius:6px;background:var(--tag-bg);color:var(--tag-text);border:1px solid var(--tag-border)}
+.tag.green{background:var(--green-bg);color:var(--green-text);border-color:var(--green-border)}
+.tag.orange{background:var(--orange-bg);color:var(--orange-text);border-color:var(--orange-border)}
+.card .meta{font-size:13px;color:var(--meta)}
+.btn{cursor:pointer;font-family:inherit;display:inline-block;margin-top:auto;text-align:center;padding:9px 12px;border-radius:9px;background:var(--btn);color:#fff;text-decoration:none;
+font-weight:700;font-size:14px;border:1px solid var(--btn-border)}
+.btn:hover{background:var(--btn-hover)}
+.btn.sec{background:var(--btn-sec);border-color:var(--btn-sec-border);color:var(--btn-sec-text)}
+.btn.sec:hover{background:var(--btn-sec-hover)}
+.note{background:var(--note-bg);border:1px solid var(--note-border);border-radius:12px;padding:12px 15px;color:var(--muted);font-size:13px}
+.empty{padding:18px;border:1px dashed var(--empty-border);border-radius:12px;color:var(--muted);background:var(--empty-bg)}
+ul.tips{margin:8px 0 0;padding-left:20px;color:var(--muted);font-size:13px}
 ul.tips li{margin:4px 0}
-footer{margin-top:34px;color:#6f7f94;font-size:12px;text-align:center}
+footer{margin-top:34px;color:var(--footer);font-size:12px;text-align:center}
 @media(max-width:600px){.hero{padding:16px}.hero h1{font-size:21px}.logo{width:56px;height:56px;font-size:22px}.wrap{padding:16px 12px 40px}}
 """
 
@@ -1482,16 +1649,19 @@ def render_index_html(share: LanShareServer) -> str:
 
     skin_count = len(getattr(_v15, "BUILTIN_SKINS", []) or []) if _v15 is not None else 0
     origins = " ".join(share.urls())
+    theme_attr = "light" if str(snap.get("web_theme") or share.web_theme or "dark").lower() == "light" else "dark"
+    theme_label = "深色模式" if theme_attr == "light" else "白色模式"
     html_text = """<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
+<html lang="zh-CN" data-theme="%s"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PythonMC 局域网共享站</title><style>%s</style></head>
 <body><div class="wrap">
+<div class="topbar"><span class="copy-tip" id="copyTip"></span><button class="toolbtn" id="themeBtn" onclick="toggleTheme()">%s</button><button class="toolbtn" onclick="copyUrl()">复制服务器链接</button></div>
 <div class="hero"><div class="logo">MC</div><div>
 <h1>PythonMC 局域网共享站</h1>
 <p>把 Minecraft 版本、Java、启动脚本和启动器直接发给同一个局域网里的电脑</p>
 <span class="pill">v%s · 端口 %d · 共享中</span></div></div>
-<div class="origin">局域网访问地址：<b id="origin">%s</b><br>同一局域网 / Wi-Fi 下的电脑在浏览器打开上面这个网址即可下载（手机、平板同样可用）。</div>
+<div class="origin">服务器链接（局域网访问地址）：<b id="origin">%s</b> <button class="toolbtn" style="margin-left:6px;padding:4px 9px;font-size:12px" onclick="copyUrl()">复制服务器链接</button><br>同一局域网 / Wi-Fi 下的电脑在浏览器打开上面这个网址即可下载（手机、平板同样可用）。右上角可切换白色 UI 模式。</div>
 
 <h2><span class="num">1</span>下载 Minecraft 完整版本包</h2>
 <div class="note">每个压缩包解压后是<b>一个独立文件夹</b>，里面已经有：对应版本的 .minecraft（含版本文件、依赖库、资源、MOD）、匹配的 <b>Java 运行环境</b>、一键启动脚本。首次运行会自动在桌面创建带草方块图标的快捷方式；options.txt 已设为简体中文并自动装载大号皮肤资源包。</div>
@@ -1514,15 +1684,27 @@ def render_index_html(share: LanShareServer) -> str:
 <div class="note"><ul class="tips">
 <li>两台电脑必须连接同一个路由器 / 同一个 Wi-Fi 或手机热点，不能一台用流量、一台用宽带。</li>
 <li>第一次开启共享时 Windows 防火墙可能弹窗，请勾选「专用网络」并点「允许访问」；若已点取消，可暂时关闭防火墙或放行 Java / PythonMC。</li>
-<li>访问地址要用本机局域网 IP（以 192.168、10. 或 172.16~31. 开头），不要用 127.0.0.1；页面顶部显示的才是实际可用地址。</li>
+<li>访问地址要用本机局域网 IP（以 192.168、10. 或 172.16~31. 开头），不要用 127.0.0.1；页面顶部显示的才是实际可用地址；如果本机有多个地址，请在启动器「局域网」页的「服务端地址」下拉框选择正在联网的网卡。</li>
+<li>如果提示端口被占用，启动器会自动改用下一个空闲端口，请点击「复制服务器链接」复制最新地址，不要使用旧链接。</li>
 <li>下载大版本包时请保持启动器开着、不要关闭窗口，直到浏览器下载完成。</li>
 </ul></div>
 <footer>PythonMC 全能下载器 v%s · 局域网共享 · 仅供同一局域网内使用</footer>
 <script>
-(function(){var e=document.getElementById('origin');if(e){e.textContent=window.location.origin+'/';}})();
+(function(){
+ var e=document.getElementById('origin');if(e){e.textContent=window.location.origin+'/';}
+ var root=document.documentElement;
+ function setTheme(t){root.setAttribute('data-theme',t);var b=document.getElementById('themeBtn');if(b){b.textContent=(t==='light')?'深色模式':'白色模式';}}
+ try{var saved=localStorage.getItem('pymc-lan-theme');if(saved==='light'||saved==='dark'){setTheme(saved);}else{setTheme(root.getAttribute('data-theme')||'dark');}}catch(err){setTheme(root.getAttribute('data-theme')||'dark');}
+ window.toggleTheme=function(){var t=(root.getAttribute('data-theme')==='light')?'dark':'light';setTheme(t);try{localStorage.setItem('pymc-lan-theme',t);}catch(err){}};
+ window.copyUrl=function(){var url=window.location.origin+'/';
+  function ok(){var b=document.getElementById('copyTip');if(b){b.textContent='已复制：'+url;b.style.display='inline';setTimeout(function(){b.style.display='none';},2800);}}
+  function fail(){try{var ta=document.createElement('textarea');ta.value=url;document.body.appendChild(ta);ta.select();document.execCommand('copy');document.body.removeChild(ta);ok();}catch(err){window.prompt('复制服务器链接',url);}}
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(url).then(ok,function(){fail();});}else{fail();}
+ };
+})();
 </script>
 </div></body></html>""" % (
-        _CSS, esc(LAN_VERSION), share.port, esc(origins or "http://本机局域网IP:%d/" % share.port),
+        theme_attr, _CSS, theme_label, esc(LAN_VERSION), share.port, esc(origins or "http://本机局域网IP:%d/" % share.port),
         "".join(version_cards), "".join(java_cards), skin_count, "".join(launcher_cards), esc(LAN_VERSION),
     )
     return html_text

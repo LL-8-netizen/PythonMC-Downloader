@@ -20,6 +20,9 @@ python3 -m PyInstaller --noconfirm --clean --onefile "$WINDOWED" \
   --add-data "assets/skins${DATA_SEP}assets/skins" \
   --add-data "assets/grass_block.png${DATA_SEP}assets" \
   --add-data "assets/grass_block.ico${DATA_SEP}assets" \
+  --hidden-import pymc_v15_backend \
+  --hidden-import pymc_lan_server \
+  --hidden-import pymc_server_manager \
   --name "PythonMC全能下载器" \
   "源码/PythonMC全能下载器.py"
 

@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.5.5.0"
+APP_VERSION = "1.5.8.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -103,6 +103,12 @@ try:
     import pymc_lan_server as lan  # type: ignore
 except Exception as _lan_import_err:  # pragma: no cover
     lan = None  # type: ignore
+
+# v1.5.8.0 Minecraft 联机服务端（选择原版 / Paper / Fabric / Forge 并一键开服）
+try:
+    import pymc_server_manager as srvmgr  # type: ignore
+except Exception as _srv_import_err:  # pragma: no cover
+    srvmgr = None  # type: ignore
 
 _session = None
 if USE_REQUESTS:
@@ -3136,25 +3142,52 @@ def run_loader_task(ctx: "TaskContext", loader: Any, mc_version: str, loader_ver
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
-C = {
-    "bg": "#13151d",
-    "panel": "#1b1e2a",
-    "panel2": "#242838",
-    "panel3": "#30354c",
-    "border": "#2c3146",
-    "text": "#e9ecf5",
-    "muted": "#939bb4",
-    "dim": "#6d748b",
-    "accent": "#4f8cff",
-    "accent_hover": "#6da2ff",
-    "accent_disabled": "#2f3c5a",
-    "green": "#4fc26b",
-    "yellow": "#e2b14b",
-    "red": "#f56c6c",
-    "selected": "#2d4b8f",
-    "input_bg": "#202434",
-    "log_bg": "#0d0f16",
+UI_THEME_LABELS: Dict[str, str] = {"dark": "深色 UI", "light": "白色 UI（浅色模式）"}
+_THEMES: Dict[str, Dict[str, str]] = {
+    "dark": {
+        "bg": "#13151d", "panel": "#1b1e2a", "panel2": "#242838", "panel3": "#30354c",
+        "border": "#2c3146", "text": "#e9ecf5", "muted": "#939bb4", "dim": "#6d748b",
+        "accent": "#4f8cff", "accent_hover": "#6da2ff", "accent_disabled": "#2f3c5a",
+        "green": "#4fc26b", "yellow": "#e2b14b", "red": "#f56c6c", "selected": "#2d4b8f",
+        "input_bg": "#202434", "log_bg": "#0d0f16",
+        "heading_bg": "#2a2f44", "scroll_hover": "#3d4560", "tab_fg_selected": "#ffffff",
+        "tree_sel_fg": "#ffffff",
+        "log_info": "#c9d0e3", "log_ok": "#62d67d", "log_warn": "#e6b450",
+        "log_error": "#ff7070", "log_step": "#7da9ff", "log_dim": "#7a829b",
+    },
+    "light": {
+        "bg": "#eef2f7", "panel": "#ffffff", "panel2": "#e9eef6", "panel3": "#d7e0ee",
+        "border": "#c9d3e1", "text": "#1f2937", "muted": "#556274", "dim": "#758296",
+        "accent": "#2563eb", "accent_hover": "#1d4ed8", "accent_disabled": "#a8c0ef",
+        "green": "#15803d", "yellow": "#b45309", "red": "#dc2626", "selected": "#bfdbfe",
+        "input_bg": "#ffffff", "log_bg": "#f7f9fc",
+        "heading_bg": "#eef2f7", "scroll_hover": "#b8c4d6", "tab_fg_selected": "#1d4ed8",
+        "tree_sel_fg": "#1e3a8a",
+        "log_info": "#334155", "log_ok": "#15803d", "log_warn": "#b45309",
+        "log_error": "#b91c1c", "log_step": "#1d4ed8", "log_dim": "#64748b",
+    },
 }
+CURRENT_THEME = "dark"
+C: Dict[str, str] = dict(_THEMES["dark"])
+
+
+def theme_key_from_text(value: Any) -> str:
+    s = str(value or "").strip().lower()
+    if s in ("light", "white", "白色", "浅色") or "白色" in s or "浅色" in s or "white" in s:
+        return "light"
+    return "dark"
+
+
+def apply_theme(name: Any) -> str:
+    """切换界面配色（需要在创建任何 tk 控件之前调用；主题切换后程序会自动重启）。"""
+    global CURRENT_THEME
+    key = theme_key_from_text(name)
+    C.clear()
+    C.update(_THEMES[key])
+    CURRENT_THEME = key
+    return key
+
+
 FONT_FAMILY = "Microsoft YaHei UI"
 
 
@@ -3240,7 +3273,7 @@ def setup_style(root: tk.Tk) -> ttk.Style:
                     borderwidth=0, focuscolor=C["panel"], font=(FONT_FAMILY, 10, "bold"))
     style.map("TNotebook.Tab",
               background=[("selected", C["panel2"]), ("active", C["panel3"])],
-              foreground=[("selected", "#ffffff"), ("active", C["text"])],
+              foreground=[("selected", C["tab_fg_selected"]), ("active", C["text"])],
               expand=[("selected", (0, 0, 0, 0))])
     style.configure("Dark.TCombobox", fieldbackground=C["input_bg"], background=C["panel3"],
                     foreground=C["text"], arrowcolor=C["text"], bordercolor=C["border"],
@@ -3252,10 +3285,10 @@ def setup_style(root: tk.Tk) -> ttk.Style:
               selectforeground=[("readonly", C["text"])],
               bordercolor=[("focus", C["accent"])],
               arrowcolor=[("disabled", C["dim"])])
-    style.configure("Dark.Treeview", background=C["panel2"], fieldbackground=C["panel2"],
+    style.configure("Dark.Treeview", background=C["panel"], fieldbackground=C["panel"],
                     foreground=C["text"], rowheight=27, borderwidth=0, font=(FONT_FAMILY, 9))
-    style.map("Dark.Treeview", background=[("selected", C["selected"])], foreground=[("selected", "#ffffff")])
-    style.configure("Dark.Treeview.Heading", background="#2a2f44", foreground=C["muted"],
+    style.map("Dark.Treeview", background=[("selected", C["selected"])], foreground=[("selected", C["tree_sel_fg"])])
+    style.configure("Dark.Treeview.Heading", background=C["heading_bg"], foreground=C["muted"],
                     borderwidth=0, relief="flat", font=(FONT_FAMILY, 9, "bold"), padding=(8, 7))
     style.map("Dark.Treeview.Heading", background=[("active", C["panel3"])], foreground=[("active", C["text"])])
     try:
@@ -3271,7 +3304,7 @@ def setup_style(root: tk.Tk) -> ttk.Style:
     style.configure("Dark.Vertical.TScrollbar", background=C["panel3"], troughcolor=C["panel2"],
                     bordercolor=C["panel2"], arrowcolor=C["muted"], darkcolor=C["panel3"],
                     lightcolor=C["panel3"], gripcount=0, arrowsize=12)
-    style.map("Dark.Vertical.TScrollbar", background=[("active", "#3d4560")])
+    style.map("Dark.Vertical.TScrollbar", background=[("active", C["scroll_hover"])])
     style.configure("Dark.Horizontal.TProgressbar", troughcolor=C["panel2"], background=C["accent"],
                     bordercolor=C["panel2"], lightcolor=C["accent"], darkcolor=C["accent"], thickness=10)
     style.configure("Launch.Horizontal.TProgressbar", troughcolor=C["panel2"], background=C["accent"],
@@ -3279,7 +3312,7 @@ def setup_style(root: tk.Tk) -> ttk.Style:
     root.option_add("*TCombobox*Listbox.background", C["input_bg"])
     root.option_add("*TCombobox*Listbox.foreground", C["text"])
     root.option_add("*TCombobox*Listbox.selectBackground", C["selected"])
-    root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+    root.option_add("*TCombobox*Listbox.selectForeground", C["tree_sel_fg"])
     root.option_add("*TCombobox*Listbox.font", (FONT_FAMILY, 10))
     return style
 
@@ -3466,6 +3499,10 @@ class PythonMCApp:
         self.root = root
         FONT_FAMILY = pick_font_family(root)
         self.cfg = self._load_config()
+        # v1.5.8.0 白色 UI 模式：必须在创建任何 tk 控件之前应用配色
+        self.ui_theme_key = theme_key_from_text(self.cfg.get("ui_theme") or "dark")
+        apply_theme(self.ui_theme_key)
+        self._restarting = False
         self.no_popup = bool(os.environ.get("PYMC_NO_POPUP"))
         self.queue: "queue.Queue[tuple]" = queue.Queue()
         self.busy = False
@@ -3585,7 +3622,7 @@ class PythonMCApp:
         self.window_topmost_var = tk.BooleanVar(value=bool(cfg.get("window_topmost", False)))
         self.skin_use_local_var = tk.BooleanVar(value=bool(cfg.get("skin_use_local", True)))
         self.skin_selected_var = tk.StringVar(value=str(cfg.get("skin_selected") or "builtin:zi_min"))
-        # v1.5.5.0 局域网共享
+        # v1.5.5.0 局域网共享（v1.5.8.0 增加服务端地址选择、自动开启、诊断与复制服务器链接）
         try:
             lan_port_cfg = int(cfg.get("lan_port") or 1000)
         except Exception:
@@ -3593,9 +3630,44 @@ class PythonMCApp:
         self.lan_port_var = tk.StringVar(value=str(max(1, min(65535, lan_port_cfg))))
         self.lan_include_assets_var = tk.BooleanVar(value=bool(cfg.get("lan_include_assets", True)))
         self.lan_include_mods_var = tk.BooleanVar(value=bool(cfg.get("lan_include_mods", True)))
+        self.lan_auto_start_var = tk.BooleanVar(value=bool(cfg.get("lan_auto_start", True)))
+        self.lan_ip_var = tk.StringVar(value="")
+        self.lan_ip_map: Dict[str, str] = {}
+        self._lan_ip_cfg = str(cfg.get("lan_ip") or "")
         self.lan_server: Any = None
         self._lan_snapshot_cache: Optional[Dict[str, Any]] = None
         self._lan_snapshot_version = 0
+        self._lan_diag_result: Optional[Dict[str, Any]] = None
+
+        # v1.5.8.0 白色 UI / Minecraft 联机服务端
+        self.ui_theme_var = tk.StringVar(value=UI_THEME_LABELS.get(self.ui_theme_key, UI_THEME_LABELS["dark"]))
+        _srv_kind_keys = [x["key"] for x in (srvmgr.SERVER_KINDS if srvmgr is not None else [])] or ["vanilla"]
+        _srv_kind_cfg = str(cfg.get("server_kind") or "vanilla")
+        if _srv_kind_cfg not in _srv_kind_keys:
+            _srv_kind_cfg = _srv_kind_keys[0]
+        _srv_kind_label = (srvmgr.SERVER_KIND_BY_KEY.get(_srv_kind_cfg, {}).get("label")
+                           if srvmgr is not None else "原版 Vanilla")
+        self.server_kind_var = tk.StringVar(value=_srv_kind_label or "原版 Vanilla")
+        self.server_version_var = tk.StringVar(value=str(cfg.get("server_mc_version") or ""))
+        self._server_version_user_set = bool(str(cfg.get("server_mc_version") or "").strip())
+        self.server_dir_var = tk.StringVar(value=str(cfg.get("server_dir") or (Path(DEFAULT_BASE_DIR) / "Server")))
+        self.server_port_var = tk.StringVar(value=str(cfg.get("server_port") or 25565))
+        self.server_players_var = tk.StringVar(value=str(cfg.get("server_max_players") or 8))
+        self.server_mem_var = tk.StringVar(value=str(cfg.get("server_mem_mb") or 2048))
+        self.server_online_var = tk.BooleanVar(value=bool(cfg.get("server_online_mode", False)))
+        self.server_motd_var = tk.StringVar(value=str(cfg.get("server_motd") or "PythonMC LAN Server"))
+        self.server_java_var = tk.StringVar(value="自动匹配（按服务端版本选择 Java）")
+        self.server_ip_var = tk.StringVar(value="")
+        self._server_java_cfg = str(cfg.get("server_java") or "")
+        self._server_ip_cfg = str(cfg.get("server_ip") or "")
+        self.server_java_map: Dict[str, str] = {}
+        self.server_ip_map: Dict[str, str] = {}
+        self.mc_server: Any = None
+        self._server_installing = False
+        self._server_state = "stopped"
+        self._server_java_major: Optional[int] = None
+        self._server_install_for_start = False
+        self._server_versions_filled = False
         self.account_profile: Optional[Dict[str, Any]] = cfg.get("ms_profile") if isinstance(cfg.get("ms_profile"), dict) else None
         self._ms_login_cancel = threading.Event()
         self._ms_login_busy = False
@@ -3672,6 +3744,52 @@ class PythonMCApp:
             pass
         return {}
 
+    def _selected_theme_key(self) -> str:
+        try:
+            return theme_key_from_text(self.ui_theme_var.get())
+        except Exception:
+            return getattr(self, "ui_theme_key", "dark")
+
+    def _selected_lan_ip(self) -> str:
+        try:
+            label = self.lan_ip_var.get().strip()
+            ip = self.lan_ip_map.get(label, "")
+            if ip:
+                return ip
+        except Exception:
+            pass
+        try:
+            return str(getattr(self, "_lan_ip_cfg", "") or "").strip()
+        except Exception:
+            return ""
+
+    def _selected_server_kind(self) -> str:
+        label = self.server_kind_var.get().strip() if hasattr(self, "server_kind_var") else ""
+        if srvmgr is not None:
+            info = srvmgr.SERVER_KIND_BY_LABEL.get(label)
+            if info:
+                return info["key"]
+        return "vanilla"
+
+    def _selected_server_java(self) -> str:
+        try:
+            return self.server_java_map.get(self.server_java_var.get().strip(), "")
+        except Exception:
+            return ""
+
+    def _selected_server_ip(self) -> str:
+        try:
+            return self.server_ip_map.get(self.server_ip_var.get().strip(), "")
+        except Exception:
+            return ""
+
+    def _server_int(self, attr: str, default: int, lo: int, hi: int) -> int:
+        try:
+            v = int(str(getattr(self, attr).get()).strip())
+        except Exception:
+            v = int(default)
+        return max(lo, min(hi, v))
+
     def _save_config(self) -> None:
         try:
             data = {
@@ -3709,9 +3827,22 @@ class PythonMCApp:
                 "window_topmost": bool(self.window_topmost_var.get()),
                 "skin_use_local": bool(self.skin_use_local_var.get()),
                 "skin_selected": self.skin_selected_var.get(),
+                "ui_theme": self._selected_theme_key(),
                 "lan_port": self._lan_port_value(),
                 "lan_include_assets": bool(self.lan_include_assets_var.get()),
                 "lan_include_mods": bool(self.lan_include_mods_var.get()),
+                "lan_auto_start": bool(self.lan_auto_start_var.get()),
+                "lan_ip": self._selected_lan_ip(),
+                "server_kind": self._selected_server_kind(),
+                "server_mc_version": self.server_version_var.get().strip(),
+                "server_dir": self.server_dir_var.get().strip(),
+                "server_port": self._server_int("server_port_var", 25565, 1, 65535),
+                "server_max_players": self._server_int("server_players_var", 8, 1, 200),
+                "server_mem_mb": self._server_int("server_mem_var", 2048, 256, 65536),
+                "server_online_mode": bool(self.server_online_var.get()),
+                "server_motd": self.server_motd_var.get().strip() or "PythonMC LAN Server",
+                "server_java": self._selected_server_java(),
+                "server_ip": self._selected_server_ip(),
             }
             p = config_path()
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -3844,6 +3975,13 @@ class PythonMCApp:
             plat_txt = f"{v15.platform_label()} {local_os_arch()}  ·  {v15.java_api_label()}  ·  "
         tk.Label(header, text=f"{plat_txt}v{APP_VERSION}", font=(FONT_FAMILY, 9), fg=C["dim"],
                  bg=C["bg"]).pack(side="right", anchor="s")
+        try:
+            self.btn_theme_quick = self.make_button(
+                header, ("深色 UI" if self.ui_theme_key == "light" else "白色 UI"),
+                self._on_toggle_theme_ui, font_size=8, padx=9, pady=3)
+            self.btn_theme_quick.pack(side="right", anchor="s", padx=(0, 12), pady=(0, 1))
+        except Exception:
+            pass
 
     def _build_bottom(self) -> None:
         bottom = tk.Frame(self.root, bg=C["bg"])
@@ -3879,9 +4017,9 @@ class PythonMCApp:
                             style="Dark.Vertical.TScrollbar")
         self.log_text.configure(yscrollcommand=lsb.set)
         lsb.pack(side="right", fill="y")
-        for tag, color in (("INFO", "#c9d0e3"), ("OK", "#62d67d"), ("WARN", "#e6b450"),
-                           ("ERROR", "#ff7070"), ("STEP", "#7da9ff"), ("DIM", "#7a829b")):
-            self.log_text.tag_configure(tag, foreground=color)
+        for tag, key in (("INFO", "log_info"), ("OK", "log_ok"), ("WARN", "log_warn"),
+                         ("ERROR", "log_error"), ("STEP", "log_step"), ("DIM", "log_dim")):
+            self.log_text.tag_configure(tag, foreground=C[key])
 
     def _build_notebook(self) -> None:
         self.nb = ttk.Notebook(self.root)
@@ -3891,12 +4029,14 @@ class PythonMCApp:
         self.tab_modlib = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
         self.tab_skin = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
         self.tab_lan = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_server = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
         self.tab_settings = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
         self.nb.add(self.tab_home, text="  启动页  ")
         self.nb.add(self.tab_download, text="  下载  ")
         self.nb.add(self.tab_modlib, text="  MOD 管理  ")
         self.nb.add(self.tab_skin, text="  皮肤  ")
         self.nb.add(self.tab_lan, text="  局域网  ")
+        self.nb.add(self.tab_server, text="  服务端  ")
         self.nb.add(self.tab_settings, text="  设置  ")
 
         # 下载大栏目下的四个子栏目
@@ -3919,6 +4059,7 @@ class PythonMCApp:
         self._build_modlib_tab()
         self._build_skin_tab()
         self._build_lan_tab()
+        self._build_server_tab()
         self._build_settings_tab()
         try:
             self.nb.select(self.tab_home)
@@ -4640,6 +4781,18 @@ class PythonMCApp:
             self._append_log("ERROR", evt[1])
         elif kind == "launch_diag_done":
             self._handle_launch_diag_event(evt[1])
+        elif kind == "lan_diag":
+            self._handle_lan_diag(evt[1])
+        elif kind == "server_console":
+            self._handle_server_console(evt[1])
+        elif kind == "server_install_progress":
+            self._handle_server_install_progress(evt[1])
+        elif kind == "server_install_done":
+            self._handle_server_install_done(evt[1])
+        elif kind == "server_state":
+            self._handle_server_state(evt[1])
+        elif kind == "server_start_error":
+            self._handle_server_start_error(evt[1])
 
     def _append_log(self, level: str, msg: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -4904,8 +5057,21 @@ class PythonMCApp:
         self._refresh_modlib()
         self._refresh_skin_lists()
         self._update_home_account_ui()
+        try:
+            self._refresh_server_ip_choices()
+            self._refresh_server_versions()
+            self._refresh_server_java_choices()
+            self._update_server_ui()
+        except Exception:
+            pass
         self._reload_mc_manifest()
         threading.Thread(target=self._java_releases_worker, daemon=True).start()
+        # v1.5.8.0：启动器打开时自动开启局域网共享服务端（可在「局域网」页关闭）
+        try:
+            if bool(self.lan_auto_start_var.get()) and lan is not None and not os.environ.get("PYMC_NO_LAN_AUTOSTART"):
+                self.root.after(1100, self._auto_start_lan)
+        except Exception:
+            pass
         # 打开启动器时 20% 概率播放《雨爱（司凤版）》人声前的前奏
         try:
             self.root.after(650, lambda: self._maybe_play_random_music("yuwai_intro", "music_launcher_chance_var"))
@@ -4957,6 +5123,7 @@ class PythonMCApp:
         self._update_mod_gv_choices(latest.get("release"))
         self._update_loader_mc_choices(latest.get("release"))
         self._populate_mc_versions()
+        self._refresh_server_versions()
 
     def _update_mod_gv_choices(self, latest_release: Optional[str]) -> None:
         releases: List[str] = []
@@ -5997,6 +6164,7 @@ class PythonMCApp:
                "modlib": getattr(self, "tab_modlib", None),
                "skin": getattr(self, "tab_skin", None),
                "lan": getattr(self, "tab_lan", None),
+               "server": getattr(self, "tab_server", None),
                "settings": getattr(self, "tab_settings", None)}.get(key)
         if tab is not None:
             try:
@@ -6264,6 +6432,11 @@ class PythonMCApp:
         except Exception:
             pass
         self._update_home_summary()
+        try:
+            self._refresh_server_java_choices()
+            self._update_server_ui()
+        except Exception:
+            pass
 
     def _on_home_java_changed(self) -> None:
         label = self.home_java_var.get()
@@ -6300,6 +6473,15 @@ class PythonMCApp:
                 self._refresh_modlib()
             elif self.nb.select() == str(self.tab_skin):
                 self._refresh_skin_lists()
+            elif self.nb.select() == str(self.tab_lan):
+                self._refresh_lan_ip_choices()
+                self._update_lan_ui()
+                self._update_lan_summary()
+            elif self.nb.select() == str(self.tab_server):
+                self._refresh_server_ip_choices()
+                self._refresh_server_versions()
+                self._update_server_meta_hint()
+                self._update_server_ui()
         except Exception:
             pass
 
@@ -7255,7 +7437,8 @@ class PythonMCApp:
         self.btn_lan_toggle.pack(fill="x", pady=(0, 6))
         b2 = tk.Frame(btns, bg=C["panel"])
         b2.pack(fill="x")
-        self.make_button(b2, "复制网址", self._on_lan_copy_url, font_size=8, padx=7, pady=4).pack(side="left", padx=(0, 4))
+        self.btn_lan_copy = self.make_button(b2, "复制服务器链接", self._on_lan_copy_url, font_size=8, padx=7, pady=4)
+        self.btn_lan_copy.pack(side="left", padx=(0, 4))
         self.make_button(b2, "打开页面", self._on_lan_open_page, font_size=8, padx=7, pady=4).pack(side="left", padx=(0, 4))
         self.make_button(b2, "刷新共享列表", self._on_lan_refresh, font_size=8, padx=7, pady=4).pack(side="left")
 
@@ -7267,15 +7450,32 @@ class PythonMCApp:
         # ---- 共享选项 ----
         opts = tk.Frame(inner, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
         opts.pack(fill="x", pady=(0, 10))
+        # 服务端地址选择（多网卡 / 虚拟网卡时选择真正连局域网的地址）
+        iprow = tk.Frame(opts, bg=C["panel"])
+        iprow.pack(fill="x", padx=16, pady=(10, 4))
+        tk.Label(iprow, text="服务端地址（其他电脑用这个地址访问）", font=(FONT_FAMILY, 9, "bold"),
+                 fg=C["text"], bg=C["panel"]).pack(side="left")
+        self.lan_ip_cb = ui_combo(iprow, self.lan_ip_var, [], width=46)
+        self.lan_ip_cb.pack(side="left", padx=(8, 6))
+        self.lan_ip_cb.bind("<<ComboboxSelected>>", self._on_lan_ip_changed)
+        self.make_button(iprow, "刷新地址", self._on_lan_refresh_ip, font_size=8, padx=7, pady=3).pack(side="left", padx=(0, 4))
+        self.make_button(iprow, "检测服务端", self._on_lan_diagnose, font_size=8, padx=7, pady=3).pack(side="left")
+        self.lan_auto_chk = ttk.Checkbutton(opts, text="启动器打开时自动开启局域网服务端（推荐：这样随时都能连上服务器链接）",
+                                            variable=self.lan_auto_start_var, style="Card.TCheckbutton",
+                                            command=self._on_lan_auto_changed)
+        self.lan_auto_chk.pack(anchor="w", padx=16, pady=(0, 4))
         orow = tk.Frame(opts, bg=C["panel"])
-        orow.pack(fill="x", padx=16, pady=(10, 6))
+        orow.pack(fill="x", padx=16, pady=(4, 6))
         tk.Label(orow, text="监听端口", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
         ui_entry(orow, self.lan_port_var, width=7).pack(side="left", padx=(6, 12), ipady=3)
         ttk.Checkbutton(orow, text="版本包包含资源文件 assets（推荐，包更大但可直接玩）",
                         variable=self.lan_include_assets_var, style="Card.TCheckbutton").pack(side="left", padx=(0, 12))
         ttk.Checkbutton(orow, text="版本包包含 MOD 文件夹",
                         variable=self.lan_include_mods_var, style="Card.TCheckbutton").pack(side="left")
-        tk.Label(opts, text="例如本机局域网 IP 是 192.168.10.1 时，访问地址就是 http://192.168.10.1:1000/；实际地址以本机检测到的 IP 为准。如果端口被其他程序占用，会自动检测并改用下一个空闲端口（网址同步更新）；以管理员身份运行时还会自动放行 Windows 防火墙。修改端口或勾选项后，需要点「停止」再「开启」并刷新共享列表。",
+        self.lbl_lan_diag = tk.Label(opts, text="", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"],
+                                     anchor="w", justify="left", wraplength=980)
+        self.lbl_lan_diag.pack(fill="x", padx=16, pady=(0, 4))
+        tk.Label(opts, text="服务端实际监听所有网卡（0.0.0.0），这里选择的是对外显示和「复制服务器链接」使用的地址；本机有多块网卡（Wi-Fi、有线、虚拟机、WSL）时请选正在联网的那一个。端口被占用会自动改用下一个空闲端口并同步更新链接；以管理员身份运行时自动放行 Windows 防火墙。修改端口或勾选项后，需要点「停止」再「开启」并刷新共享列表。",
                  font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left", wraplength=980).pack(fill="x", padx=16, pady=(0, 10))
 
         # ---- 共享内容一览 ----
@@ -7301,13 +7501,116 @@ class PythonMCApp:
                  justify="left", wraplength=980).pack(fill="x", padx=16, pady=(0, 10))
 
         inner._bind_scroll_wheel(inner)  # type: ignore[attr-defined]
+        self._refresh_lan_ip_choices()
         self._update_lan_ui()
 
     def _lan_local_urls(self, port: Optional[int] = None) -> List[str]:
         p = int(port or self._lan_port_value())
         if lan is None:
             return []
-        return ["http://%s:%d/" % (ip, p) for ip in lan.get_lan_ipv4_addresses()]
+        sel = self._selected_lan_ip()
+        ips = lan.get_lan_ipv4_addresses()
+        if sel:
+            ips = [sel] + [x for x in ips if x != sel]
+        return ["http://%s:%d/" % (ip, p) for ip in ips]
+
+    def _refresh_lan_ip_choices(self) -> None:
+        """刷新「服务端地址」下拉框（默认出口网卡 / 192.168 等局域网地址优先）。"""
+        if lan is None or not hasattr(self, "lan_ip_cb"):
+            return
+        try:
+            infos = lan.get_lan_interfaces()
+        except Exception:
+            infos = []
+        want = self._selected_lan_ip() or str(getattr(self, "_lan_ip_cfg", "") or "")
+        values: List[str] = []
+        mapping: Dict[str, str] = {}
+        selected_label = None
+        last_ips = set()
+        for inf in infos:
+            ip = str(inf.get("ip") or "")
+            label = str(inf.get("label") or ip)
+            values.append(label)
+            mapping[label] = ip
+            last_ips.add(ip)
+            if want and ip == want:
+                selected_label = label
+        if not values:
+            fallback = "（未检测到局域网 IP，仅本机 127.0.0.1 可用）"
+            values = [fallback]
+            mapping[fallback] = ""
+            selected_label = fallback
+        elif selected_label is None:
+            selected_label = values[0]
+        self.lan_ip_map = mapping
+        try:
+            self.lan_ip_cb["values"] = values
+            self.lan_ip_var.set(selected_label)
+        except Exception:
+            pass
+        self._lan_ip_cfg = mapping.get(selected_label, "")
+        # 同步服务端页的外网 IP 下拉框（如果已经创建）
+        try:
+            if hasattr(self, "server_ip_cb"):
+                self._refresh_server_ip_choices()
+        except Exception:
+            pass
+
+    def _on_lan_ip_changed(self, _e=None) -> None:
+        ip = self._selected_lan_ip()
+        self._lan_ip_cfg = ip
+        srv = self.lan_server
+        if srv is not None:
+            try:
+                srv.preferred_ip = ip
+            except Exception:
+                pass
+        self._save_config()
+        self._update_lan_ui()
+        self._update_lan_summary()
+        if srv is not None and srv.running:
+            self._append_log("OK", "服务端地址已切换为 %s，服务器链接：%s" % (ip or "自动", srv.primary_url()))
+            self._refresh_server_ip_choices()
+            self._update_server_ui()
+        else:
+            self._append_log("INFO", "已选择服务端地址：%s" % (ip or "自动选择默认出口网卡"))
+
+    def _on_lan_refresh_ip(self) -> None:
+        self._refresh_lan_ip_choices()
+        ip = self._selected_lan_ip()
+        self._lan_ip_cfg = ip
+        srv = self.lan_server
+        if srv is not None:
+            try:
+                srv.preferred_ip = ip
+            except Exception:
+                pass
+        self._save_config()
+        self._update_lan_ui()
+        self._update_lan_summary()
+        self._append_log("INFO", "已刷新本机局域网地址：%s" % (ip or "未检测到局域网 IP"))
+
+    def _on_lan_auto_changed(self) -> None:
+        self._save_config()
+        if self.lan_auto_start_var.get():
+            self._append_log("INFO", "已开启「启动器打开时自动开启局域网服务端」。")
+            srv = self.lan_server
+            if srv is None or not srv.running:
+                self.root.after(100, lambda: self._start_lan_server(auto=True))
+        else:
+            self._append_log("INFO", "已关闭「启动器打开时自动开启局域网服务端」；当前服务端不会被自动停止。")
+
+    def _auto_start_lan(self) -> None:
+        if getattr(self, "_restarting", False):
+            return
+        try:
+            if not bool(self.lan_auto_start_var.get()):
+                return
+            if self.lan_server is not None and self.lan_server.running:
+                return
+            self._start_lan_server(auto=True)
+        except Exception as e:
+            self._append_log("WARN", "自动开启局域网服务端失败：%s" % friendly_error(e))
 
     def _lan_log(self, msg: str) -> None:
         """供局域网服务器线程回调，统一投递到 UI 队列。"""
@@ -7433,6 +7736,7 @@ class PythonMCApp:
             "module_dir": str(SCRIPT_DIR.parent),
             "include_assets": bool(self.lan_include_assets_var.get()),
             "include_mods": bool(self.lan_include_mods_var.get()),
+            "web_theme": getattr(self, "ui_theme_key", "dark"),
             "launch_spec_builder": self._make_portable_launch_spec,
             "launcher_version": APP_VERSION,
         }
@@ -7496,42 +7800,59 @@ class PythonMCApp:
         else:
             self._start_lan_server()
 
-    def _start_lan_server(self) -> None:
+    def _start_lan_server(self, auto: bool = False) -> None:
         if lan is None:
             msg = "局域网模块 pymc_lan_server.py 加载失败，请确认源码文件完整。"
             self._append_log("ERROR", msg)
-            if not self.no_popup:
+            if not self.no_popup and not auto:
                 messagebox.showerror("局域网服务器", msg, parent=self.root)
+            return
+        if self.lan_server is not None and self.lan_server.running:
             return
         port = self._lan_port_value()
         self.lan_port_var.set(str(port))
-        self._append_log("STEP", "正在收集可共享的版本、Java 与启动器文件…")
+        if not auto:
+            self._append_log("STEP", "正在收集可共享的版本、Java 与启动器文件…")
         try:
             snap = self._build_lan_snapshot()
         except Exception as e:
             self._append_log("ERROR", f"收集共享内容失败：{friendly_error(e)}")
             return
+        self._refresh_lan_ip_choices()
+        selected_ip = self._selected_lan_ip()
         try:
             srv = lan.LanShareServer(port=port, snapshot_getter=lambda: self._lan_snapshot_cache or {},
-                                     log_cb=self._lan_log)
+                                     log_cb=self._lan_log, preferred_ip=selected_ip,
+                                     web_theme=getattr(self, "ui_theme_key", "dark"))
             srv.start()
         except Exception as e:
             self._append_log("ERROR", f"开启局域网服务器失败：{friendly_error(e)}")
-            if not self.no_popup:
+            if not self.no_popup and not auto:
                 messagebox.showerror("开启失败", friendly_error(e), parent=self.root)
             self._update_lan_ui()
             return
         self.lan_server = srv
+        try:
+            # 后台预热版本/Java 大小缓存，朋友第一次打开网页时无需等待统计
+            threading.Thread(target=lambda: (srv.version_items(), srv.java_items()), name="pymc-lan-warm", daemon=True).start()
+        except Exception:
+            pass
+        if not srv.preferred_ip:
+            try:
+                srv.preferred_ip = srv.primary_ip()
+            except Exception:
+                pass
         if srv.port != port:
             self.lan_port_var.set(str(srv.port))
-            self._append_log("WARN", f"端口 {port} 已被占用，已自动检测并改用空闲端口 {srv.port}，访问网址已同步更新。")
+            self._append_log("WARN", f"端口 {port} 已被占用，已自动检测并改用空闲端口 {srv.port}，服务器链接已同步更新。")
+        self._lan_diag_result = None
         self._save_config()
         self._update_lan_ui()
         self._update_lan_summary()
         urls = srv.urls()
         if urls:
-            self._append_log("OK", "局域网服务器已开启：" + "  ".join(urls))
-            self._append_log("INFO", "局域网里的电脑用浏览器打开上面的网址，即可下载版本完整包、Java、启动脚本和启动器。")
+            self._append_log("OK", ("已自动开启局域网服务端：" if auto else "局域网服务器已开启：") + "  ".join(urls))
+            self._append_log("INFO", "局域网里的电脑用浏览器打开上面的链接，即可下载版本完整包、Java、启动脚本和启动器；点「复制服务器链接」可复制当前实际地址。")
         else:
             self._append_log("WARN", f"局域网服务器已在端口 {srv.port} 启动，但未检测到局域网 IP。请检查网络连接（本机仍可访问 http://127.0.0.1:{srv.port}/）。")
 
@@ -7543,8 +7864,14 @@ class PythonMCApp:
             except Exception:
                 pass
         self.lan_server = None
+        self._lan_diag_result = None
+        try:
+            if hasattr(self, "lbl_lan_diag"):
+                self.lbl_lan_diag.configure(text="")
+        except Exception:
+            pass
         self._update_lan_ui()
-        self._append_log("INFO", "局域网服务器已停止，共享网址已失效。")
+        self._append_log("INFO", "局域网服务器已停止，共享链接已失效。")
 
     def _on_lan_refresh(self) -> None:
         try:
@@ -7552,6 +7879,7 @@ class PythonMCApp:
             if self.lan_server is not None:
                 self.lan_server._size_cache.clear()  # type: ignore[attr-defined]
                 self.lan_server._version_info_cache = {"token": None, "items": []}  # type: ignore[attr-defined]
+            self._refresh_lan_ip_choices()
             self._update_lan_ui()
             self._update_lan_summary()
             self._append_log("OK", "局域网共享列表已刷新。")
@@ -7560,31 +7888,72 @@ class PythonMCApp:
 
     def _on_lan_copy_url(self) -> None:
         srv = self.lan_server
-        urls = srv.urls() if srv is not None and srv.running else self._lan_local_urls()
-        if not urls:
-            self._append_log("WARN", "没有可复制的局域网网址（未检测到局域网 IP）。")
+        if srv is None or not srv.running:
+            # 没有服务端时先自动开启，避免复制到一个打不开的链接
+            self._append_log("INFO", "局域网服务端尚未开启，正在自动开启后再复制服务器链接…")
+            self._start_lan_server(auto=True)
+            srv = self.lan_server
+        if srv is None or not srv.running:
+            msg = "服务器没有成功启动，无法复制服务器链接；请查看日志里的错误原因。"
+            self._append_log("ERROR", msg)
+            if not self.no_popup:
+                messagebox.showerror("复制服务器链接", msg, parent=self.root)
             return
+        url = srv.primary_url()
         try:
             self.root.clipboard_clear()
-            self.root.clipboard_append(urls[0])
+            self.root.clipboard_append(url)
             self.root.update_idletasks()
-            self._append_log("OK", f"已复制局域网网址：{urls[0]}")
-        except Exception:
-            pass
+            self._append_log("OK", f"已复制服务器链接：{url}")
+            try:
+                self.lbl_lan_diag.configure(text=f"已复制服务器链接：{url}（服务端正在运行，其他电脑可直接打开）", fg=C["green"])
+            except Exception:
+                pass
+        except Exception as e:
+            self._append_log("ERROR", f"复制到剪贴板失败：{friendly_error(e)}")
 
     def _on_lan_open_page(self) -> None:
         srv = self.lan_server
         if srv is None or not srv.running:
+            self._start_lan_server(auto=True)
+            srv = self.lan_server
+        if srv is None or not srv.running:
             if not self.no_popup:
-                messagebox.showinfo("局域网服务器", "请先点击「开启局域网服务器」。", parent=self.root)
+                messagebox.showwarning("局域网服务器", "局域网服务端未能启动，请查看日志。", parent=self.root)
             return
-        urls = srv.urls()
-        if not urls:
-            urls = ["http://127.0.0.1:%d/" % srv.port]
         try:
-            webbrowser.open(urls[0])
+            webbrowser.open(srv.primary_url())
         except Exception as e:
             self._append_log("ERROR", f"打开浏览器失败：{friendly_error(e)}")
+
+    def _on_lan_diagnose(self) -> None:
+        def worker() -> None:
+            try:
+                if lan is None:
+                    res = {"ok": False, "title": "局域网模块不可用", "lines": ["pymc_lan_server.py 未加载，无法检测。"]}
+                else:
+                    res = lan.diagnose_lan_server(self.lan_server)
+            except Exception as e:
+                res = {"ok": False, "title": "检测失败", "lines": [friendly_error(e)]}
+            try:
+                self.queue.put(("lan_diag", res))
+            except Exception:
+                pass
+        self._append_log("STEP", "正在检测局域网服务端是否可连接…")
+        threading.Thread(target=worker, name="pymc-lan-diag", daemon=True).start()
+
+    def _handle_lan_diag(self, res: Dict[str, Any]) -> None:
+        self._lan_diag_result = res
+        title = str(res.get("title") or "检测结果")
+        lines = list(res.get("lines") or [])
+        ok = bool(res.get("ok"))
+        text = "【%s】\n%s" % (title, "\n".join("• " + str(x) for x in lines))
+        try:
+            self.lbl_lan_diag.configure(text=text, fg=C["green"] if ok else C["yellow"])
+        except Exception:
+            pass
+        for ln in lines:
+            self._append_log("OK" if ok else "WARN", str(ln))
 
     def _update_lan_ui(self) -> None:
         srv = self.lan_server
@@ -7592,25 +7961,30 @@ class PythonMCApp:
         port = srv.port if running else self._lan_port_value()
         try:
             if running:
+                primary = srv.primary_url()
                 urls = srv.urls()
                 self.lbl_lan_state.configure(text="● 运行中 · 端口 %d · 共享中" % port, fg=C["green"])
                 self.btn_lan_toggle.configure(text="停止局域网服务器")
-                if urls:
-                    self.lbl_lan_url.configure(text="  ".join(urls[:2]))
-                    self.lbl_lan_urls.configure(text=("共检测到 %d 个局域网地址：" % len(urls)) + "  ".join(urls) if len(urls) > 2 else "局域网内的电脑在浏览器打开上面的网址即可下载。")
+                self.lbl_lan_url.configure(text=primary)
+                others = [u for u in urls if u != primary]
+                if others:
+                    self.lbl_lan_urls.configure(text="当前选中的服务端地址已用于复制；其他可用地址：" + "  ".join(others))
                 else:
-                    self.lbl_lan_url.configure(text="http://127.0.0.1:%d/（仅本机）" % port)
-                    self.lbl_lan_urls.configure(text="未检测到局域网 IP，请检查网线 / Wi-Fi / 热点连接。")
+                    self.lbl_lan_urls.configure(text="局域网内的电脑在浏览器打开上面的链接即可下载；左上「服务端地址」可切换网卡。")
             else:
                 urls = self._lan_local_urls(port)
-                self.lbl_lan_state.configure(text="○ 未启动", fg=C["muted"])
+                self.lbl_lan_state.configure(text="○ 未启动（其他电脑现在连不上，点开启或复制链接会自动启动）", fg=C["muted"])
                 self.btn_lan_toggle.configure(text="开启局域网服务器（端口 %d）" % port)
                 if urls:
-                    self.lbl_lan_url.configure(text=urls[0] + (("  " + urls[1]) if len(urls) > 1 else ""))
-                    self.lbl_lan_urls.configure(text="当前未开启；开启后局域网电脑即可打开上面的网址下载。")
+                    self.lbl_lan_url.configure(text=urls[0])
+                    self.lbl_lan_urls.configure(text="当前未开启；点「开启局域网服务器」或「复制服务器链接」会自动启动服务端并复制实际链接。")
                 else:
-                    self.lbl_lan_url.configure(text="点击开启后显示局域网访问网址")
+                    self.lbl_lan_url.configure(text="点击开启后显示服务器链接")
                     self.lbl_lan_urls.configure(text="未检测到局域网 IP，请检查网络连接。")
+            if hasattr(self, "lbl_lan_diag") and not self._lan_diag_result:
+                self.lbl_lan_diag.configure(
+                    text="提示：点「复制服务器链接」会自动先开启服务端；如果另一台电脑还是打不开，点「检测服务端」查看原因和解决方法。",
+                    fg=C["muted"])
         except Exception:
             pass
 
@@ -7637,15 +8011,872 @@ class PythonMCApp:
         ]
         srv = self.lan_server
         if srv is not None and srv.running:
+            lines.append("服务器链接：%s（已选服务端地址 %s）" % (srv.primary_url(), srv.primary_ip()))
             if getattr(srv, "port_changed", False):
                 lines.append("端口检测：原端口 %d 已被占用，已自动改用端口 %d" % (srv.requested_port, srv.port))
             fw = getattr(srv, "firewall_status", "")
             if fw:
                 lines.append("防火墙：" + fw)
+        else:
+            lines.append("服务端状态：未启动（点「复制服务器链接」会自动开启；开启自动启动选项后每次打开启动器都会自动运行）")
+            lines.append("已选服务端地址：%s" % (self._selected_lan_ip() or "自动选择默认出口网卡"))
         try:
             self.lbl_lan_summary.configure(text="\n".join(lines))
         except Exception:
             pass
+
+    # ------------------------------------------------------------------ Minecraft 联机服务端（v1.5.8.0）
+    def _server_dir_path(self) -> Path:
+        raw = self.server_dir_var.get().strip() if hasattr(self, "server_dir_var") else ""
+        if not raw:
+            raw = str(Path(DEFAULT_BASE_DIR) / "Server")
+        return Path(raw).expanduser()
+
+    def _server_kind_label(self) -> str:
+        return self.server_kind_var.get().strip() if hasattr(self, "server_kind_var") else "原版 Vanilla"
+
+    def _estimate_server_java(self, mc: Optional[str] = None) -> int:
+        mc = str(mc if mc is not None else (self.server_version_var.get() if hasattr(self, "server_version_var") else "")).strip()
+        m = re.match(r"^1\.(\d+)(?:\.(\d+))?", mc)
+        try:
+            if m:
+                minor = int(m.group(1)); patch = int(m.group(2) or 0)
+                if minor <= 16:
+                    return 8
+                if minor <= 19:
+                    return 17
+                if minor == 20 and patch <= 4:
+                    return 17
+                return 21
+            if mc and int(mc.split(".")[0]) >= 26:
+                return 21
+        except Exception:
+            pass
+        return 8
+
+    def _refresh_server_versions(self) -> None:
+        if not hasattr(self, "server_version_cb"):
+            return
+        manifest_releases: List[str] = []
+        try:
+            for v in (self.mc_manifest or {}).get("versions") or []:
+                if isinstance(v, dict) and v.get("type") == "release" and v.get("id"):
+                    manifest_releases.append(str(v["id"]))
+        except Exception:
+            manifest_releases = []
+        cur = self.server_version_var.get().strip()
+        if manifest_releases:
+            values = manifest_releases
+            if (not getattr(self, "_server_version_user_set", False)) or cur not in values:
+                latest = ""
+                try:
+                    latest = str((self.mc_manifest or {}).get("latest", {}).get("release") or "")
+                except Exception:
+                    latest = ""
+                self.server_version_var.set(latest if latest in values else values[0])
+        else:
+            # 版本清单还没加载完（或离线）：先用本机已安装的正式版本号兜底，过滤掉整合包/自制版本名
+            values = []
+            try:
+                gd = normalize_mc_dir_path(self.home_dir_var.get().strip() or self.mc_dir_var.get().strip())
+                if gd is not None:
+                    for v in list_installed_mc_versions(str(gd)):
+                        if re.match(r"^\d+(?:\.\d+)+$", str(v).strip()):
+                            values.append(str(v).strip())
+            except Exception:
+                values = []
+            if cur and not re.match(r"^\d+(?:\.\d+)+$", cur):
+                cur = ""
+                self.server_version_var.set("")
+            if cur and cur not in values:
+                values = [cur] + values
+            if not cur and values:
+                self.server_version_var.set(values[0])
+        try:
+            self.server_version_cb["values"] = values
+        except Exception:
+            pass
+        self._update_server_meta_hint()
+        self._update_server_ui()
+
+    def _update_server_meta_hint(self) -> None:
+        label = self._server_kind_label()
+        desc = ""
+        if srvmgr is not None:
+            info = srvmgr.SERVER_KIND_BY_LABEL.get(label)
+            if info:
+                desc = info.get("desc") or ""
+        mc = self.server_version_var.get().strip() if hasattr(self, "server_version_var") else ""
+        req = self._estimate_server_java(mc)
+        try:
+            self.lbl_server_kind_desc.configure(text="服务端说明：" + (desc or "请选择服务端类型"))
+        except Exception:
+            pass
+        meta = {}
+        try:
+            meta = srvmgr.read_server_meta(self._server_dir_path()) if srvmgr is not None else {}
+        except Exception:
+            meta = {}
+        if meta and str(meta.get("mc_version") or "") == mc and str(meta.get("kind") or "") == self._selected_server_kind():
+            try:
+                req = int(meta.get("required_java") or req)
+            except Exception:
+                pass
+        try:
+            self.lbl_server_java_req.configure(text="Minecraft %s 约需 Java %s（安装时自动使用匹配的 Java）" % (mc or "?", req))
+        except Exception:
+            pass
+        try:
+            if self._server_installed_matches():
+                self.lbl_server_install_state.configure(
+                    text="已安装匹配的服务端：%s · Minecraft %s（可直接开启；重新点击「下载 / 更新服务端」可覆盖更新）" % (label, mc),
+                    fg=C["green"])
+            else:
+                self.lbl_server_install_state.configure(
+                    text="尚未安装：%s · Minecraft %s（点击「开启服务端（一键开服）」会自动下载安装并启动）" % (label, mc or "未选择版本"),
+                    fg=C["yellow"])
+        except Exception:
+            pass
+
+    def _on_server_kind_changed(self, _e=None) -> None:
+        self._update_server_meta_hint()
+        self._save_config()
+        self._update_server_ui()
+        self._append_log("INFO", "服务端类型已切换为：%s" % self._server_kind_label())
+
+    def _on_server_version_changed(self, _e=None) -> None:
+        self._server_version_user_set = True
+        self._update_server_meta_hint()
+        self._save_config()
+        self._update_server_ui()
+
+    def _refresh_server_java_choices(self) -> None:
+        if not hasattr(self, "server_java_cb"):
+            return
+        auto_label = "自动匹配（按服务端版本选择 Java）"
+        values = [auto_label]
+        mapping: Dict[str, str] = {auto_label: ""}
+        used = set()
+        prev_path = self._selected_server_java()
+        cfg_path = str(getattr(self, "_server_java_cfg", "") or "")
+        for inst in list(getattr(self, "home_java_items", []) or []):
+            path = str(inst.get("path") or "")
+            if not path:
+                continue
+            major = inst.get("major")
+            label = "Java %s · %s" % (major if major else "?", path)
+            base = label
+            n = 2
+            while label in used:
+                label = "%s (%d)" % (base, n)
+                n += 1
+            used.add(label)
+            values.append(label)
+            mapping[label] = path
+        self.server_java_map = mapping
+        try:
+            self.server_java_cb["values"] = values
+        except Exception:
+            pass
+        chosen = auto_label
+        for label, path in mapping.items():
+            if not path:
+                continue
+            if path == prev_path or path == cfg_path:
+                chosen = label
+                break
+        self.server_java_var.set(chosen)
+        try:
+            count = len([v for v in values if v != auto_label])
+            if count:
+                self.lbl_server_java_hint.configure(
+                    text="已检测到 %d 个 Java；保持自动匹配最省心，也可以手动固定某个版本。" % count)
+            else:
+                self.lbl_server_java_hint.configure(
+                    text="未检测到 Java：请先在「下载 → Java 下载」里下载所需 Java，或点「重新检测 Java」。")
+        except Exception:
+            pass
+
+    def _on_server_java_changed(self, _e=None) -> None:
+        self._save_config()
+        self._update_server_ui()
+        p = self._selected_server_java()
+        self._append_log("INFO", "联机服务端 Java 已切换为：%s" % (p or "自动匹配"))
+
+    def _refresh_server_ip_choices(self) -> None:
+        if lan is None or not hasattr(self, "server_ip_cb"):
+            return
+        try:
+            infos = lan.get_lan_interfaces()
+        except Exception:
+            infos = []
+        want = self._selected_server_ip() or str(getattr(self, "_server_ip_cfg", "") or "") or self._selected_lan_ip()
+        values: List[str] = []
+        mapping: Dict[str, str] = {}
+        chosen = None
+        for inf in infos:
+            ip = str(inf.get("ip") or "")
+            label = str(inf.get("label") or ip)
+            values.append(label)
+            mapping[label] = ip
+            if want and ip == want:
+                chosen = label
+        if not values:
+            fb = "（未检测到局域网 IP，仅本机 127.0.0.1）"
+            values = [fb]
+            mapping[fb] = ""
+            chosen = fb
+        elif chosen is None:
+            chosen = values[0]
+        self.server_ip_map = mapping
+        try:
+            self.server_ip_cb["values"] = values
+            self.server_ip_var.set(chosen)
+        except Exception:
+            pass
+        self._server_ip_cfg = mapping.get(chosen, "")
+        try:
+            self.lbl_server_net.configure(
+                text="对外地址使用的服务端 IP：%s（可在下拉框选择网卡；与「局域网」页的地址选择相互独立）"
+                     % (self._server_ip_cfg or "自动"))
+        except Exception:
+            pass
+
+    def _on_server_ip_changed(self, _e=None) -> None:
+        self._server_ip_cfg = self._selected_server_ip()
+        self._save_config()
+        self._update_server_ui()
+        self._append_log("INFO", "联机服务端对外 IP 已切换为：%s" % (self._server_ip_cfg or "自动"))
+
+    def _server_address(self) -> str:
+        ip = self._selected_server_ip() or self._selected_lan_ip()
+        if not ip and lan is not None:
+            try:
+                ip = lan.get_primary_lan_ip()
+            except Exception:
+                ip = ""
+        ip = ip or "127.0.0.1"
+        port = self._server_int("server_port_var", 25565, 1, 65535)
+        return "%s:%d" % (ip, port)
+
+    def _server_installed_matches(self) -> bool:
+        if srvmgr is None:
+            return False
+        kind = self._selected_server_kind()
+        mc = self.server_version_var.get().strip() if hasattr(self, "server_version_var") else ""
+        if not mc:
+            return False
+        try:
+            return bool(srvmgr.is_server_installed(self._server_dir_path(), kind, mc))
+        except Exception:
+            return False
+
+    def _build_server_tab(self) -> None:
+        tab = self.tab_server
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(0, weight=1)
+        wrapper, inner, canvas = self._make_scroll_panel(tab, C["bg"], height=200)
+        wrapper.grid(row=0, column=0, sticky="nsew")
+
+        # ---- 顶部状态卡片 ----
+        status = tk.Frame(inner, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        status.pack(fill="x", pady=(0, 10))
+        srow = tk.Frame(status, bg=C["panel"])
+        srow.pack(fill="x", padx=16, pady=(12, 6))
+        left = tk.Frame(srow, bg=C["panel"])
+        left.pack(side="left", fill="x", expand=True)
+        self.lbl_server_state = tk.Label(left, text="○ 未启动（其他玩家现在连不上）", font=(FONT_FAMILY, 13, "bold"),
+                                         fg=C["muted"], bg=C["panel"], anchor="w")
+        self.lbl_server_state.pack(anchor="w")
+        self.lbl_server_addr = tk.Label(left, text="服务器地址：%s" % self._server_address(), font=(FONT_FAMILY, 15, "bold"),
+                                        fg=C["accent"], bg=C["panel"], anchor="w", justify="left", wraplength=640)
+        self.lbl_server_addr.pack(anchor="w", pady=(3, 0))
+        self.lbl_server_addr_sub = tk.Label(left, text="", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"],
+                                            anchor="w", justify="left", wraplength=640)
+        self.lbl_server_addr_sub.pack(anchor="w", pady=(2, 0))
+        btns = tk.Frame(srow, bg=C["panel"])
+        btns.pack(side="right", anchor="n")
+        self.btn_server_toggle = self.make_button(btns, "开启服务端（一键开服）", self._on_server_toggle,
+                                                  kind="accent", font_size=10, padx=12, pady=7)
+        self.btn_server_toggle.pack(fill="x", pady=(0, 6))
+        b2 = tk.Frame(btns, bg=C["panel"])
+        b2.pack(fill="x")
+        self.make_button(b2, "复制服务器链接", self._on_server_copy_link, font_size=8, padx=7, pady=4).pack(side="left", padx=(0, 4))
+        self.make_button(b2, "检测服务器", self._on_server_diagnose, font_size=8, padx=7, pady=4).pack(side="left", padx=(0, 4))
+        self.make_button(b2, "打开服务端目录", self._on_server_open_dir, font_size=8, padx=7, pady=4).pack(side="left")
+
+        tk.Label(status, text="「服务端」是真正的 Minecraft 联机服务器（开服后其他玩家可以在游戏「多人游戏 → 添加服务器」里输入上面的地址加入），不是「局域网」页的网页文件下载服务。首次点击「开启服务端」会自动按所选类型和版本下载/安装服务端（原版约 50MB，Fabric / Forge 会下载依赖库），写入 eula.txt 和 server.properties 后后台运行。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left", wraplength=980).pack(fill="x", padx=16, pady=(0, 10))
+
+        # ---- 服务端配置卡片 ----
+        cfg_card = tk.Frame(inner, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        cfg_card.pack(fill="x", pady=(0, 10))
+        tk.Label(cfg_card, text="选择服务端与开服设置", font=(FONT_FAMILY, 11, "bold"), fg=C["text"],
+                 bg=C["panel"]).pack(anchor="w", padx=16, pady=(10, 4))
+        form = tk.Frame(cfg_card, bg=C["panel"])
+        form.pack(fill="x", padx=16, pady=(0, 8))
+        form.grid_columnconfigure(1, weight=1)
+        form.grid_columnconfigure(3, weight=1)
+
+        tk.Label(form, text="服务端类型", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=0, column=0, sticky="w", pady=3)
+        kind_labels = [x["label"] for x in srvmgr.SERVER_KINDS] if srvmgr is not None else ["原版 Vanilla"]
+        self.server_kind_cb = ui_combo(form, self.server_kind_var, kind_labels, width=26)
+        self.server_kind_cb.grid(row=0, column=1, sticky="w", padx=(8, 16), pady=3)
+        self.server_kind_cb.bind("<<ComboboxSelected>>", self._on_server_kind_changed)
+        tk.Label(form, text="Minecraft 版本", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=0, column=2, sticky="w", pady=3)
+        self.server_version_cb = ui_combo(form, self.server_version_var, [], width=20)
+        self.server_version_cb.grid(row=0, column=3, sticky="w", padx=(8, 0), pady=3)
+        self.server_version_cb.bind("<<ComboboxSelected>>", self._on_server_version_changed)
+        self.lbl_server_kind_desc = tk.Label(form, text="", font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left")
+        self.lbl_server_kind_desc.grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 2))
+        self.lbl_server_java_req = tk.Label(form, text="", font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left")
+        self.lbl_server_java_req.grid(row=2, column=0, columnspan=4, sticky="w", pady=(0, 4))
+
+        tk.Label(form, text="服务端目录", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=3, column=0, sticky="w", pady=3)
+        self.server_dir_entry = ui_entry(form, self.server_dir_var, width=52)
+        self.server_dir_entry.grid(row=3, column=1, columnspan=3, sticky="ew", padx=(8, 6), pady=3, ipady=3)
+        self.make_button(form, "浏览…", lambda: self._ask_dir(self.server_dir_var, "选择服务端目录"),
+                         font_size=8, padx=7, pady=3).grid(row=3, column=4, sticky="w", pady=3)
+
+        tk.Label(form, text="服务端 Java", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=4, column=0, sticky="w", pady=3)
+        self.server_java_cb = ui_combo(form, self.server_java_var, ["自动匹配（按服务端版本选择 Java）"], width=46)
+        self.server_java_cb.grid(row=4, column=1, sticky="w", padx=(8, 16), pady=3)
+        self.server_java_cb.bind("<<ComboboxSelected>>", self._on_server_java_changed)
+        self.lbl_server_java_hint = tk.Label(form, text="", font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left")
+        self.lbl_server_java_hint.grid(row=4, column=2, columnspan=3, sticky="w", pady=3)
+
+        tk.Label(form, text="对外 IP", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=5, column=0, sticky="w", pady=3)
+        self.server_ip_cb = ui_combo(form, self.server_ip_var, [], width=44)
+        self.server_ip_cb.grid(row=5, column=1, sticky="w", padx=(8, 16), pady=3)
+        self.server_ip_cb.bind("<<ComboboxSelected>>", self._on_server_ip_changed)
+        self.lbl_server_net = tk.Label(form, text="", font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left")
+        self.lbl_server_net.grid(row=5, column=2, columnspan=3, sticky="w", pady=3)
+
+        row_opt = tk.Frame(form, bg=C["panel"])
+        row_opt.grid(row=6, column=0, columnspan=5, sticky="w", pady=(4, 2))
+        tk.Label(row_opt, text="端口", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        ui_entry(row_opt, self.server_port_var, width=7).pack(side="left", padx=(6, 14), ipady=3)
+        tk.Label(row_opt, text="最大玩家", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        ui_entry(row_opt, self.server_players_var, width=5).pack(side="left", padx=(6, 14), ipady=3)
+        tk.Label(row_opt, text="最大内存 MB", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        ui_entry(row_opt, self.server_mem_var, width=7).pack(side="left", padx=(6, 14), ipady=3)
+        self.server_online_chk = ttk.Checkbutton(row_opt, text="正版验证（online-mode，朋友必须用正版账号）",
+                                                 variable=self.server_online_var, style="Card.TCheckbutton")
+        self.server_online_chk.pack(side="left")
+
+        row_motd = tk.Frame(form, bg=C["panel"])
+        row_motd.grid(row=7, column=0, columnspan=5, sticky="ew", pady=(2, 4))
+        tk.Label(row_motd, text="服务器 MOTD（列表里显示的名字）", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        ui_entry(row_motd, self.server_motd_var, width=46).pack(side="left", fill="x", expand=True, padx=(8, 0), ipady=3)
+
+        row_install = tk.Frame(form, bg=C["panel"])
+        row_install.grid(row=8, column=0, columnspan=5, sticky="ew", pady=(4, 0))
+        self.make_button(row_install, "下载 / 更新服务端", lambda: self._on_server_install(False),
+                         font_size=9, padx=10, pady=4).pack(side="left", padx=(0, 6))
+        self.pb_server = ttk.Progressbar(row_install, style="Dark.Horizontal.TProgressbar", mode="determinate",
+                                         maximum=100, value=0, length=260)
+        self.pb_server.pack(side="left", padx=(4, 10))
+        self.lbl_server_progress = tk.Label(row_install, text="", font=(FONT_FAMILY, 8), fg=C["muted"],
+                                            bg=C["panel"], anchor="w", justify="left")
+        self.lbl_server_progress.pack(side="left", fill="x", expand=True)
+        self.lbl_server_install_state = tk.Label(form, text="", font=(FONT_FAMILY, 8), fg=C["yellow"], bg=C["panel"],
+                                                 anchor="w", justify="left", wraplength=960)
+        self.lbl_server_install_state.grid(row=9, column=0, columnspan=5, sticky="w", pady=(4, 0))
+
+        # ---- 控制台卡片 ----
+        cons_card = tk.Frame(inner, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        cons_card.pack(fill="x", pady=(0, 10))
+        chead = tk.Frame(cons_card, bg=C["panel"])
+        chead.pack(fill="x", padx=16, pady=(10, 4))
+        tk.Label(chead, text="服务端控制台（最近输出，完整日志：服务端目录\\logs\\pythonmc_server.log）",
+                 font=(FONT_FAMILY, 10, "bold"), fg=C["text"], bg=C["panel"]).pack(side="left")
+        self.make_button(chead, "清空控制台", self._clear_server_console, font_size=8, padx=7, pady=3).pack(side="right")
+        self.make_button(chead, "发停止命令", lambda: self._send_server_command("stop"), font_size=8, padx=7, pady=3).pack(side="right", padx=(0, 6))
+        self.make_button(chead, "发 save-all 保存", lambda: self._send_server_command("save-all"), font_size=8, padx=7, pady=3).pack(side="right", padx=(0, 6))
+
+        cwrap = tk.Frame(cons_card, bg=C["panel"])
+        cwrap.pack(fill="x", padx=16, pady=(0, 12))
+        self.server_console_text = tk.Text(cwrap, height=11, bg=C["log_bg"], fg=C["text"], relief="flat", bd=0,
+                                           wrap="word", state="disabled", font=(FONT_FAMILY, 9), padx=10, pady=7,
+                                           insertbackground=C["text"], highlightthickness=0)
+        self.server_console_text.pack(side="left", fill="both", expand=True)
+        csb = ttk.Scrollbar(cwrap, orient="vertical", command=self.server_console_text.yview,
+                            style="Dark.Vertical.TScrollbar")
+        self.server_console_text.configure(yscrollcommand=csb.set)
+        csb.pack(side="right", fill="y")
+
+        # ---- 说明卡片 ----
+        tips = tk.Frame(inner, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        tips.pack(fill="x", pady=(0, 10))
+        tk.Label(tips, text="联机说明 / 连不上怎么办", font=(FONT_FAMILY, 10, "bold"), fg=C["text"], bg=C["panel"]).pack(anchor="w", padx=16, pady=(10, 4))
+        tips_text = ("• 其他玩家必须和开服电脑在同一个局域网 / 同一个 Wi-Fi / 同一手机热点；他们在 Minecraft「多人游戏 → 添加服务器」里填写上方复制的服务器链接（IP:端口）。\n"
+                     "• 点「复制服务器链接」会复制当前对外 IP + 端口的地址；服务端未启动时其他玩家连不上，请先点「开启服务端（一键开服）」。\n"
+                     "• 默认 online-mode 关闭，离线/正版玩家都可以进；勾选「正版验证」后只允许正版账号进入。\n"
+                     "• 以管理员身份运行时，开服会自动在 Windows 防火墙放行当前端口（只允许本地子网）；不是管理员时首次开服请允许 Java 通过防火墙。\n"
+                     "• 如果提示端口被占用，把端口改成 25566 等空闲端口后重新开启服务端；如果 Java 版本不够，请在「下载 → Java 下载」里安装提示的 Java 版本。\n"
+                     "• 服务器关闭窗口后不会退出：由启动器后台托管；关闭启动器或点「停止服务端」时才会停止服务端并保存世界。")
+        tk.Label(tips, text=tips_text, font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w",
+                 justify="left", wraplength=980).pack(fill="x", padx=16, pady=(0, 10))
+
+        inner._bind_scroll_wheel(inner)  # type: ignore[attr-defined]
+        self._append_server_console("提示：选择服务端类型和版本后，点击「开启服务端（一键开服）」会自动下载/安装并启动；也可以用「下载 / 更新服务端」只安装不启动。")
+        self._refresh_server_ip_choices()
+        self._refresh_server_versions()
+        self._refresh_server_java_choices()
+        self._update_server_meta_hint()
+        self._update_server_ui()
+
+    def _append_server_console(self, line: str) -> None:
+        try:
+            txt = self.server_console_text
+            txt.configure(state="normal")
+            txt.insert("end", str(line).rstrip("\r\n") + "\n")
+            try:
+                if int(txt.index("end-1c").split(".")[0]) > 600:
+                    txt.delete("1.0", "200.0")
+            except Exception:
+                pass
+            txt.see("end")
+            txt.configure(state="disabled")
+        except Exception:
+            pass
+
+    def _clear_server_console(self) -> None:
+        try:
+            self.server_console_text.configure(state="normal")
+            self.server_console_text.delete("1.0", "end")
+            self.server_console_text.configure(state="disabled")
+        except Exception:
+            pass
+
+    def _on_server_open_dir(self) -> None:
+        d = self._server_dir_path()
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+        self._open_dir_path(str(d))
+
+    def _send_server_command(self, cmd: str) -> None:
+        srv = self.mc_server
+        if srv is None or not srv.is_running():
+            self._append_log("WARN", "服务端当前未启动，无法发送命令。")
+            return
+        ok = False
+        try:
+            ok = bool(srv.send_command(cmd))
+        except Exception:
+            ok = False
+        if ok:
+            self._append_log("INFO", "已向服务端发送命令：%s" % cmd)
+            self._append_server_console("> " + cmd)
+        else:
+            self._append_log("WARN", "发送命令失败：服务端进程尚未就绪或已退出。")
+
+    def _on_server_install(self, start_after: bool = False) -> None:
+        if srvmgr is None:
+            msg = "服务端模块 pymc_server_manager.py 加载失败，请确认源码文件完整。"
+            self._append_log("ERROR", msg)
+            if not self.no_popup:
+                messagebox.showerror("联机服务端", msg, parent=self.root)
+            return
+        if self._server_installing:
+            self._append_log("WARN", "服务端正在下载/安装中，请等待完成。")
+            return
+        kind = self._selected_server_kind()
+        mc = self.server_version_var.get().strip()
+        if not mc:
+            msg = "请先选择 Minecraft 版本。"
+            self._append_log("WARN", msg)
+            if not self.no_popup:
+                messagebox.showwarning("联机服务端", msg, parent=self.root)
+            return
+        dir_raw = self.server_dir_var.get().strip() or str(Path(DEFAULT_BASE_DIR) / "Server")
+        self.server_dir_var.set(dir_raw)
+        server_dir = Path(dir_raw).expanduser()
+        required = self._estimate_server_java(mc)
+        java_exe = ""
+        if kind in ("fabric", "forge"):
+            java_exe = self._selected_server_java()
+            if not java_exe:
+                try:
+                    extra = [self.java_dir_var.get().strip()] if self.java_dir_var.get().strip() else []
+                    info = select_java_for_version(required, self.home_dir_var.get().strip() or self.mc_dir_var.get().strip(), None, extra)
+                    java_exe = info["path"]
+                except Exception as e:
+                    msg = ("安装 %s 需要 Java %s：%s" %
+                           (self._server_kind_label(), required, friendly_error(e)))
+                    self._append_log("ERROR", msg)
+                    if not self.no_popup:
+                        messagebox.showerror("需要 Java", msg, parent=self.root)
+                    return
+        self._server_installing = True
+        self._server_install_for_start = bool(start_after)
+        try:
+            self.pb_server.configure(value=0)
+            self.lbl_server_progress.configure(text="正在准备下载 %s · Minecraft %s…" % (self._server_kind_label(), mc), fg=C["muted"])
+            self.btn_server_toggle.configure(text="正在下载/安装服务端…")
+        except Exception:
+            pass
+        self._update_server_ui()
+        self._append_log("STEP", "开始下载/安装 %s · Minecraft %s → %s" % (self._server_kind_label(), mc, server_dir))
+        self._append_server_console("===== 开始下载/安装 %s · Minecraft %s =====" % (self._server_kind_label(), mc))
+
+        def progress(pct: float, text: str) -> None:
+            try:
+                self.queue.put(("server_install_progress", {"pct": pct, "text": text}))
+            except Exception:
+                pass
+
+        def log_line(line: str) -> None:
+            try:
+                self.queue.put(("server_console", {"line": line}))
+            except Exception:
+                pass
+
+        def worker() -> None:
+            try:
+                meta = srvmgr.install_server(kind, mc, server_dir, java_exe=java_exe or None,
+                                             progress_cb=progress, log_cb=log_line)
+                self.queue.put(("server_install_done", {"ok": True, "meta": meta, "start_after": bool(start_after)}))
+            except Exception as e:
+                self.queue.put(("server_install_done", {"ok": False, "error": friendly_error(e),
+                                                        "start_after": bool(start_after)}))
+
+        threading.Thread(target=worker, name="pymc-server-install", daemon=True).start()
+
+    def _handle_server_install_progress(self, evt: Dict[str, Any]) -> None:
+        try:
+            pct = float(evt.get("pct") or 0)
+        except Exception:
+            pct = 0.0
+        text = str(evt.get("text") or "")
+        try:
+            self.pb_server.configure(value=max(0.0, min(100.0, pct)))
+            self.lbl_server_progress.configure(text="%s（%.0f%%）" % (text, pct) if text else "%.0f%%" % pct, fg=C["muted"])
+        except Exception:
+            pass
+
+    def _handle_server_install_done(self, evt: Dict[str, Any]) -> None:
+        self._server_installing = False
+        start_after = bool(evt.get("start_after"))
+        if evt.get("ok"):
+            meta = evt.get("meta") or {}
+            label = meta.get("label") or self._server_kind_label()
+            mc = meta.get("mc_version") or self.server_version_var.get().strip()
+            try:
+                self.pb_server.configure(value=100)
+                self.lbl_server_progress.configure(text="安装完成：%s · Minecraft %s" % (label, mc), fg=C["green"])
+            except Exception:
+                pass
+            self._append_log("OK", "服务端安装完成：%s · Minecraft %s（目录 %s）" % (label, mc, self._server_dir_path()))
+            self._append_server_console("===== 安装完成：%s · Minecraft %s =====" % (label, mc))
+            self._update_server_meta_hint()
+            self._update_server_ui()
+            if start_after:
+                self.root.after(120, self._start_mc_server_process)
+            else:
+                if not self.no_popup:
+                    messagebox.showinfo("服务端安装完成",
+                                        "已安装 %s · Minecraft %s。\n\n点击「开启服务端（一键开服）」即可启动。" % (label, mc),
+                                        parent=self.root)
+        else:
+            err = str(evt.get("error") or "未知错误")
+            try:
+                self.pb_server.configure(value=0)
+                self.lbl_server_progress.configure(text="安装失败，请查看控制台/日志", fg=C["red"])
+            except Exception:
+                pass
+            self._append_log("ERROR", "服务端安装失败：" + err)
+            self._append_server_console("安装失败：" + err)
+            self._update_server_meta_hint()
+            self._update_server_ui()
+            if not self.no_popup:
+                messagebox.showerror("服务端安装失败", err, parent=self.root)
+
+    def _on_server_toggle(self) -> None:
+        if srvmgr is None:
+            msg = "服务端模块 pymc_server_manager.py 加载失败，请确认源码文件完整。"
+            self._append_log("ERROR", msg)
+            if not self.no_popup:
+                messagebox.showerror("联机服务端", msg, parent=self.root)
+            return
+        if self._server_installing:
+            self._append_log("WARN", "服务端正在下载/安装中，请等待完成后再操作。")
+            return
+        srv = self.mc_server
+        if srv is not None and srv.is_running():
+            self._append_log("STEP", "正在停止 Minecraft 服务端（保存世界）…")
+            self._server_state = "stopping"
+            self._update_server_ui()
+            def stopper() -> None:
+                try:
+                    srv.stop(timeout=12)
+                except Exception as e:
+                    self.queue.put(("log", "ERROR", "停止服务端失败：" + friendly_error(e)))
+                    self.queue.put(("server_state", {"state": "stopped"}))
+            threading.Thread(target=stopper, name="pymc-mcserver-stop", daemon=True).start()
+            return
+        if not self._server_installed_matches():
+            self._append_log("INFO", "未检测到匹配的服务端（%s · %s），将先自动下载/安装，然后立即开服…" % (self._server_kind_label(), self.server_version_var.get().strip() or "?"))
+            self._on_server_install(start_after=True)
+            return
+        self._start_mc_server_process()
+
+    def _start_mc_server_process(self) -> None:
+        if srvmgr is None:
+            return
+        if self._server_installing:
+            return
+        try:
+            server_dir = self._server_dir_path()
+            kind = self._selected_server_kind()
+            mc = self.server_version_var.get().strip()
+            meta = srvmgr.read_server_meta(server_dir)
+            if not meta or str(meta.get("kind") or "") != kind or str(meta.get("mc_version") or "") != mc:
+                self._append_log("WARN", "服务端目录里的文件与当前选择的服务端类型/版本不一致，请先下载/更新服务端。")
+                self._update_server_ui()
+                return
+            if not srvmgr.is_server_installed(server_dir, kind, mc):
+                self._append_log("WARN", "服务端启动文件缺失，请重新点击「下载 / 更新服务端」。")
+                self._update_server_meta_hint()
+                return
+            required = int(meta.get("required_java") or self._estimate_server_java(mc))
+            explicit = self._selected_server_java()
+            if explicit:
+                if not Path(explicit).is_file():
+                    raise srvmgr.ServerError("选择的 Java 不存在：%s" % explicit)
+                java_path = explicit
+                _jm = _java_major_from_path(Path(explicit))
+                if _jm and required and _jm < required:
+                    raise srvmgr.ServerError(
+                        "该服务端（Minecraft %s）需要 Java %s，但当前固定选择的是 Java %s。\n"
+                        "请把「服务端 Java」改为「自动匹配」，或选择 Java %s 后再开启服务端；也可以在「下载 → Java 下载」里下载对应版本。"
+                        % (mc, required, _jm, required))
+            else:
+                extra = [self.java_dir_var.get().strip()] if self.java_dir_var.get().strip() else []
+                info = select_java_for_version(required, self.home_dir_var.get().strip() or self.mc_dir_var.get().strip(), None, extra)
+                java_path = info["path"]
+                for w in info.get("warnings") or []:
+                    self._append_log("WARN", str(w))
+            port = self._server_int("server_port_var", 25565, 1, 65535)
+            players = self._server_int("server_players_var", 8, 1, 200)
+            mem = self._server_int("server_mem_var", 2048, 256, 65536)
+            online = bool(self.server_online_var.get())
+            motd = self.server_motd_var.get().strip() or "PythonMC LAN Server"
+            self.server_port_var.set(str(port))
+            self.server_players_var.set(str(players))
+            self.server_mem_var.set(str(mem))
+            self._save_config()
+            srvmgr.write_server_config(server_dir, port=port, max_players=players,
+                                       online_mode=online, motd=motd)
+            proc = srvmgr.ServerProcess(
+                server_dir, java_path, mem_mb=mem,
+                log_cb=lambda line: self.queue.put(("server_console", {"line": line})),
+                state_cb=lambda data: self.queue.put(("server_state", data)),
+                config_cb=lambda: srvmgr.write_server_config(server_dir, port=port, max_players=players,
+                                                              online_mode=online, motd=motd))
+            self.mc_server = proc
+            self._server_state = "starting"
+            self._append_log("STEP", "正在启动 %s · Minecraft %s（Java：%s）…" % (self._server_kind_label(), mc, java_path))
+            self._append_server_console("===== 正在启动 %s · Minecraft %s =====" % (self._server_kind_label(), mc))
+            self._update_server_ui()
+
+            def starter() -> None:
+                try:
+                    fw_ok, fw_msg = srvmgr.ensure_server_firewall_rule(port)
+                    self.queue.put(("log", "INFO" if fw_ok else "WARN", fw_msg))
+                    proc.start()
+                except Exception as e:
+                    self.queue.put(("server_start_error", {"error": friendly_error(e)}))
+
+            threading.Thread(target=starter, name="pymc-mcserver-start", daemon=True).start()
+        except Exception as e:
+            err = friendly_error(e)
+            self._server_state = "failed"
+            self._append_log("ERROR", "启动服务端失败：" + err)
+            self._append_server_console("启动失败：" + err)
+            self._update_server_ui()
+            if not self.no_popup:
+                messagebox.showerror("启动服务端失败", err, parent=self.root)
+
+    def _handle_server_console(self, evt: Dict[str, Any]) -> None:
+        line = str(evt.get("line") or "")
+        if line:
+            self._append_server_console(line)
+
+    def _handle_server_start_error(self, evt: Dict[str, Any]) -> None:
+        err = str(evt.get("error") or "启动服务端失败")
+        self._server_state = "failed"
+        self._append_log("ERROR", "启动服务端失败：" + err)
+        self._append_server_console("启动失败：" + err)
+        self._update_server_ui()
+        if not self.no_popup:
+            messagebox.showerror("启动服务端失败", err, parent=self.root)
+
+    def _handle_server_state(self, evt: Dict[str, Any]) -> None:
+        state = str(evt.get("state") or "")
+        self._server_state = state
+        mc = ""
+        label = self._server_kind_label()
+        try:
+            meta = srvmgr.read_server_meta(self._server_dir_path()) if srvmgr is not None else {}
+            mc = str(meta.get("mc_version") or "")
+            label = str(meta.get("label") or label)
+        except Exception:
+            pass
+        if state == "starting":
+            self._append_log("DIM", "服务端进程已启动，正在等待初始化与生成世界（首次开服可能需要 10~60 秒）…")
+        elif state == "running":
+            addr = self._server_address()
+            self._append_log("OK", "✔ Minecraft 服务端启动成功！朋友们在游戏「多人游戏 → 添加服务器」里填入：%s" % addr)
+            self._append_server_console("===== 服务端已就绪，加入地址：%s =====" % addr)
+        elif state == "stopped":
+            self._append_log("INFO", "Minecraft 服务端已停止。")
+            self._append_server_console("===== 服务端已停止 =====")
+        elif state == "failed":
+            reason = str(evt.get("reason") or evt.get("error") or "服务端进程提前退出")
+            self._append_log("ERROR", "服务端启动失败（退出码 %s）：\n%s" % (evt.get("exit_code"), reason))
+            self._append_server_console("===== 启动失败，原因与解决方法 =====\n" + reason)
+            if not self.no_popup:
+                messagebox.showerror("服务端启动失败",
+                                     "Minecraft 服务端没有正常启动（其他玩家连不上）。\n\n原因分析与解决方法：\n" + reason,
+                                     parent=self.root)
+        self._update_server_ui()
+
+    def _on_server_copy_link(self) -> None:
+        addr = self._server_address()
+        srv = self.mc_server
+        running = bool(srv is not None and srv.is_running())
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(addr)
+            self.root.update_idletasks()
+            self._append_log("OK", "已复制服务器链接（Minecraft 加入地址）：%s" % addr)
+        except Exception as e:
+            self._append_log("ERROR", "复制到剪贴板失败：" + friendly_error(e))
+            return
+        if not running:
+            msg = "已复制服务器地址 %s，但服务端当前未启动，其他玩家暂时连不上；请先点击「开启服务端（一键开服）」。"
+            self._append_log("WARN", msg % addr)
+            try:
+                self.lbl_server_progress.configure(text="已复制 %s（注意：服务端还没启动，其他玩家连不上）" % addr, fg=C["yellow"])
+            except Exception:
+                pass
+            if not self.no_popup:
+                messagebox.showinfo("已复制服务器链接",
+                                    "已复制服务器地址：\n%s\n\n注意：服务端当前没有启动，其他玩家暂时连不上。\n请点击「开启服务端（一键开服）」后再把地址发给朋友。" % addr,
+                                    parent=self.root)
+        else:
+            try:
+                self.lbl_server_progress.configure(text="已复制服务器地址：%s（服务端正在运行）" % addr, fg=C["green"])
+            except Exception:
+                pass
+
+    def _on_server_diagnose(self) -> None:
+        addr = self._server_address()
+        ip = addr.rsplit(":", 1)[0]
+        port = self._server_int("server_port_var", 25565, 1, 65535)
+        srv = self.mc_server
+        running = bool(srv is not None and srv.is_running())
+        ready = bool(srv is not None and getattr(srv, "ready", False))
+        lines: List[str] = []
+        if self._server_installing:
+            lines.append("服务端正在下载/安装中，还没有启动，请等待安装完成。")
+        elif not running:
+            if self._server_state == "failed":
+                lines.append("服务端上次启动失败，进程已退出，其他玩家连不上。请查看控制台最后几行的原因（常见：Java 版本不对、端口被占用、内存不足）。")
+            else:
+                lines.append("服务端当前未启动，所以其他玩家连不上。请点击右上角「开启服务端（一键开服）」；如果还没下载服务端，它会自动下载安装。")
+        elif not ready:
+            lines.append("服务端进程正在启动但尚未就绪（首次开服生成世界需要 10~60 秒），请稍候再看状态。")
+        elif srvmgr is not None:
+            ok_local, err_local = srvmgr.test_join_address("127.0.0.1", port)
+            ok_ip, err_ip = srvmgr.test_join_address(ip, port) if ip not in ("127.0.0.1", "") else (ok_local, err_local)
+            if ok_local and ok_ip:
+                lines.append("服务端已就绪，本机 127.0.0.1:%d 与 %s:%d 端口都在监听。" % (port, ip, port))
+            elif ok_local:
+                lines.append("本机 127.0.0.1:%d 可以连接，但对外地址 %s:%d 连不上：可能是「对外 IP」选错了网卡。请在「对外 IP」下拉框换一个正在联网的地址后重新复制服务器链接。" % (port, ip, port))
+            else:
+                lines.append("本机也连不上 127.0.0.1:%d（%s）：服务端可能还在启动或已卡死，请查看控制台日志，必要时停止后重新开启。" % (port, err_local))
+            fw_ok, fw_msg = srvmgr.show_server_firewall_rule()
+            lines.append("防火墙：" + fw_msg + ("" if fw_msg.endswith("。") else "。"))
+            if not fw_ok:
+                lines.append("朋友连不上时请右键启动器「以管理员身份运行」后再开服（会自动放行联机端口），或手动在 Windows 防火墙允许 Java。")
+        lines.append("其他玩家加入步骤：Minecraft → 多人游戏 → 添加服务器 → 服务器地址填 %s → 加入；对方必须和开服电脑在同一个局域网 / 同一 Wi-Fi / 同一手机热点。" % addr)
+        text = "\n".join("• " + x for x in lines)
+        for x in lines:
+            self._append_log("OK" if (running and ready and not self._server_installing) else "WARN", x)
+        self._append_server_console("===== 服务端检测 =====\n" + text)
+        try:
+            self.lbl_server_progress.configure(text="检测完成：详见控制台和日志", fg=C["green"] if (running and ready) else C["yellow"])
+        except Exception:
+            pass
+        if not self.no_popup:
+            messagebox.showinfo("服务端检测", text, parent=self.root)
+
+    def _update_server_ui(self) -> None:
+        if not hasattr(self, "lbl_server_state"):
+            return
+        try:
+            label = self._server_kind_label()
+            mc = self.server_version_var.get().strip() if hasattr(self, "server_version_var") else ""
+            address = self._server_address()
+            srv = self.mc_server
+            running = bool(srv is not None and srv.is_running())
+            ready = bool(running and getattr(srv, "ready", False))
+            st = getattr(self, "_server_state", "stopped")
+            if self._server_installing:
+                state_txt = "… 正在下载 / 安装服务端（尚未启动）"
+                state_fg = C["yellow"]
+                addr_txt = "服务器地址：%s（安装完成后自动启动）" % address
+                sub_txt = "正在准备 %s · Minecraft %s；进度见下方进度条，首次下载约 50~100MB。" % (label, mc or "?")
+                btn_txt = "正在下载/安装服务端…"
+            elif running and ready:
+                state_txt = "● 运行中 · 服务端已就绪（其他玩家可以连接）"
+                state_fg = C["green"]
+                addr_txt = "加入地址：%s" % address
+                sub_txt = "%s · Minecraft %s · 端口 %d · 在 Minecraft「多人游戏 → 添加服务器」输入上面的地址即可加入。" % (
+                    label, mc or "?", self._server_int("server_port_var", 25565, 1, 65535))
+                btn_txt = "停止服务端"
+            elif running:
+                state_txt = "◐ 正在启动服务端…（首次开服生成世界需要 10~60 秒，请稍候）"
+                state_fg = C["yellow"]
+                addr_txt = "加入地址：%s" % address
+                sub_txt = "%s · Minecraft %s · 正在等待日志出现 Done，出现后即可让朋友加入。" % (label, mc or "?")
+                btn_txt = "停止服务端"
+            elif st == "stopping":
+                state_txt = "… 正在停止服务端并保存世界…"
+                state_fg = C["yellow"]
+                addr_txt = "服务器地址：%s" % address
+                sub_txt = "保存世界需要几秒钟，请稍候。"
+                btn_txt = "正在停止…"
+            elif st == "failed":
+                state_txt = "✘ 服务端启动失败（未运行，其他玩家现在连不上）"
+                state_fg = C["red"]
+                addr_txt = "服务器地址：%s（启动失败，暂不可用）" % address
+                sub_txt = "原因和解决方法已显示在下方控制台和日志里；修正后点「开启服务端」重试。"
+                btn_txt = "重新开启服务端"
+            else:
+                state_txt = "○ 未启动（其他玩家现在连不上）"
+                state_fg = C["muted"]
+                addr_txt = "服务器地址：%s（启动后可用）" % address
+                sub_txt = "%s · Minecraft %s · 首次开启会自动下载服务端并写入 eula=true、server.properties。" % (label, mc or "?")
+                btn_txt = "开启服务端（一键开服）"
+            self.lbl_server_state.configure(text=state_txt, fg=state_fg)
+            self.lbl_server_addr.configure(text=addr_txt)
+            self.lbl_server_addr_sub.configure(text=sub_txt)
+            self.btn_server_toggle.configure(text=btn_txt)
+            try:
+                self.lbl_server_install_state.configure(
+                    text=("已安装匹配的服务端：%s · Minecraft %s（可直接开启）" if self._server_installed_matches() else
+                          "尚未安装：%s · Minecraft %s（点击「开启服务端（一键开服）」会自动下载安装并启动）") % (label, mc or "未选择版本"),
+                    fg=C["green"] if self._server_installed_matches() else C["yellow"])
+            except Exception:
+                pass
+        except Exception:
+            pass
+
 
     # ------------------------------------------------------------------ 设置
     def _settings_section(self, parent: tk.Misc, title: str) -> tk.Frame:
@@ -7727,6 +8958,10 @@ class PythonMCApp:
         r = self._settings_section(inner, "皮肤与外观")
         ttk.Checkbutton(r, text="启动游戏时自动应用所选皮肤为大号资源包并设为简体中文", variable=self.skin_use_local_var, style="Card.TCheckbutton").grid(row=0, column=0, sticky="w", pady=2)
         self.make_button(r, "打开皮肤页", lambda: self._select_tab("skin"), font_size=8, padx=8, pady=3).grid(row=0, column=1, sticky="w", padx=(16, 0))
+        tk.Label(r, text="界面主题", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).grid(row=0, column=2, sticky="e", padx=(24, 6), pady=2)
+        ui_combo(r, self.ui_theme_var, [UI_THEME_LABELS["dark"], UI_THEME_LABELS["light"]], width=20).grid(row=0, column=3, sticky="w", pady=2)
+        tk.Label(r, text="白色 UI 模式会同时把局域网下载网页的默认主题改为白色；切换后启动器会自动重启一次，右上角「白色 UI / 深色 UI」按钮也可以快速切换。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"]).grid(row=1, column=0, columnspan=4, sticky="w", pady=(5, 0))
 
         # 关于 / 操作
         r = self._settings_section(inner, "关于与维护")
@@ -7739,13 +8974,90 @@ class PythonMCApp:
         self.make_button(r, "打开配置目录", self._on_open_config_dir, font_size=9, padx=10, pady=4).grid(row=1, column=2, sticky="w", padx=(0, 6))
         self.make_button(r, "检查 GitHub 更新", self._on_check_update, font_size=9, padx=10, pady=4).grid(row=1, column=3, sticky="w")
 
+    def _restart_app(self) -> None:
+        """保存配置并重新启动启动器（用于切换白色 / 深色 UI 主题）。"""
+        if getattr(self, "_restarting", False):
+            return
+        self._restarting = True
+        try:
+            self._save_config()
+        except Exception:
+            pass
+        try:
+            if self.lan_server is not None:
+                self.lan_server.stop()
+                self.lan_server = None
+        except Exception:
+            pass
+        try:
+            if self.mc_server is not None and self.mc_server.is_running():
+                self.mc_server.stop(timeout=5)
+        except Exception:
+            pass
+        try:
+            self._ms_login_cancel.set()
+        except Exception:
+            pass
+        if v15 is not None:
+            try:
+                v15.stop_random_music()
+            except Exception:
+                pass
+        try:
+            if getattr(sys, "frozen", False):
+                cmd = [sys.executable]
+            else:
+                cmd = [sys.executable, str(Path(__file__).resolve())]
+            subprocess.Popen(cmd, cwd=str(APP_HOME_DIR), close_fds=True)
+        except Exception as e:
+            self._restarting = False
+            self._append_log("ERROR", f"自动重启失败，请手动重新打开启动器：{friendly_error(e)}")
+            return
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    def _restart_for_theme(self, target: str) -> None:
+        target = theme_key_from_text(target)
+        old = getattr(self, "ui_theme_key", "dark")
+        if target == old:
+            return
+        if self.busy:
+            self.ui_theme_var.set(UI_THEME_LABELS.get(old, UI_THEME_LABELS["dark"]))
+            msg = "还有下载任务正在进行，请等待任务完成后再切换 UI 主题。"
+            self._append_log("WARN", msg)
+            if not self.no_popup:
+                messagebox.showwarning("切换 UI 主题", msg, parent=self.root)
+            return
+        self.ui_theme_var.set(UI_THEME_LABELS.get(target, UI_THEME_LABELS["dark"]))
+        self.ui_theme_key = target
+        self._save_config()
+        if os.environ.get("PYMC_NO_THEME_RESTART"):
+            self._append_log("INFO", "UI 主题设置已保存；重启启动器后生效：" + UI_THEME_LABELS.get(target, target))
+            return
+        if not self.no_popup:
+            messagebox.showinfo("切换 UI 主题",
+                                "界面主题已切换，启动器将自动重启一次。\n重启后局域网网页也会默认使用同一套主题。",
+                                parent=self.root)
+        self._restart_app()
+
+    def _on_toggle_theme_ui(self) -> None:
+        target = "dark" if getattr(self, "ui_theme_key", "dark") == "light" else "light"
+        self._restart_for_theme(target)
+
     def _on_settings_save(self) -> None:
+        old_theme = getattr(self, "ui_theme_key", "dark")
         self.download_workers_var.set(str(self._download_workers()))
         self.launch_wait_timeout_var.set(str(self._settings_int("launch_wait_timeout_var", 180, 30, 600)))
         self.music_launcher_chance_var.set(str(self._settings_int("music_launcher_chance_var", 20, 0, 100)))
         self.music_game_chance_var.set(str(self._settings_int("music_game_chance_var", 10, 0, 100)))
         self.music_volume_var.set(str(self._settings_int("music_volume_var", 65, 0, 100)))
         self._apply_topmost()
+        new_theme = self._selected_theme_key()
+        if new_theme != old_theme:
+            self._restart_for_theme(new_theme)
+            return
         self._save_config()
         self._refresh_modlib()
         self._update_home_account_ui()
@@ -7757,6 +9069,7 @@ class PythonMCApp:
         if not self.no_popup:
             if not messagebox.askyesno("恢复默认设置", "确定把设置恢复为默认值吗？（游戏目录、MOD 库目录、正版账号与自定义皮肤不会被删除）", parent=self.root):
                 return
+        old_theme = getattr(self, "ui_theme_key", "dark")
         self.download_workers_var.set(str(DEFAULT_FILE_WORKERS))
         self.launch_auto_fill_var.set(True)
         self.launch_wait_timeout_var.set("180")
@@ -7770,7 +9083,11 @@ class PythonMCApp:
         self.music_volume_var.set("65")
         self.window_topmost_var.set(False)
         self.skin_use_local_var.set(True)
+        self.ui_theme_var.set(UI_THEME_LABELS["dark"])
         self._apply_topmost()
+        if old_theme != "dark":
+            self._restart_for_theme("dark")
+            return
         self._save_config()
         self._refresh_modlib()
         self._append_log("INFO", "设置已恢复默认值。")
@@ -8032,6 +9349,13 @@ class PythonMCApp:
             if self.lan_server is not None:
                 self.lan_server.stop()
                 self.lan_server = None
+        except Exception:
+            pass
+        try:
+            if self.mc_server is not None and self.mc_server.is_running():
+                self._append_log("INFO", "正在停止 Minecraft 联机服务端（保存世界）…")
+                self.mc_server.stop(timeout=8)
+                self.mc_server = None
         except Exception:
             pass
         try:
