@@ -137,8 +137,13 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     },
     {
         "id": "menu", "jar": "PythonMCMenu.jar", "name": "PythonMC 功能菜单", "category": "菜单",
-        "desc": "统一功能菜单（54 格）：加入服务器自动放入背包，右键、Q 丢弃或 F 交换副手即可打开；内含城镇、PVP 竞技、军火库、性能优化、交易系统、有趣功能、管理员面板、服主面板，全部点击进入无需输入命令。",
+        "desc": "统一功能菜单（54 格）：加入服务器自动放入背包，右键、Q 丢弃或 F 交换副手即可打开；内含城镇、PVP 竞技、军火库、性能优化、交易系统、有趣功能、管理员面板、服主面板、小游戏大厅，全部点击进入无需输入命令。",
         "commands": ["/b", "/menu", "/pymc"],
+    },
+    {
+        "id": "arcade", "jar": "PythonMCArcade.jar", "name": "PythonMC 小游戏大厅", "category": "小游戏",
+        "desc": "54 格小游戏大厅弹窗，17 种可点击玩法：TNT 跑酷、TNT 追逐、一招致命雪仗、掘一死战、丢蛋雪仗、相扑擂台、一箭一命、雪球大战、跑酷、躲猫猫、城墙之战、颜色派对、起床战争、做蛋糕、聊天抢答，以及 2048、像素小鸟、记忆节奏三款手机小游戏。单人自动补机器人，结束自动恢复位置背包并奖励金币。",
+        "commands": ["/arcade", "/minigame", "/mg", "/arcadehall"],
     },
 ]
 BUILTIN_BY_ID: Dict[str, Dict[str, Any]] = {x["id"]: x for x in BUILTIN_PLUGINS}

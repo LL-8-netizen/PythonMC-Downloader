@@ -202,6 +202,11 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
         addButton(inv, 33, "COMPASS", "CLOCK", ChatColor.AQUA + "\u5feb\u6377\uff1a\u667a\u80fd\u8bca\u65ad",
                 ChatColor.GRAY + "\u670d\u4e3b\u67e5\u770b TPS\u3001\u5185\u5b58\u3001\u5b9e\u4f53\u3001\u6389\u843d\u7269\u4e0e\u5efa\u8bae",
                 ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00\u8bca\u65ad\u9762\u677f");
+        addButton(inv, 34, "FIREWORK_STAR", "NETHER_STAR", ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "\u5c0f\u6e38\u620f\u5927\u5385",
+                ChatColor.GRAY + "17 \u79cd\u5c0f\u6e38\u620f\u4e00\u952e\u5f39\u7a97\u9009\u62e9",
+                ChatColor.GREEN + "\u8dd1\u9177\u3001\u8d2d\u7269\u3001\u5e8a\u6218\u3001\u8e29\u96ea\u7403\u3001\u8ffd\u730e\u3001\u5c04\u7bad",
+                ChatColor.GREEN + "2048 / \u50cf\u7d20\u5c0f\u9e1f / \u8bb0\u5fc6\u8282\u594f\u7b49\u624b\u673a\u5c0f\u6e38\u620f",
+                ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00\u5c0f\u6e38\u620f\u5927\u5385");
 
         addButton(inv, 49, "BARRIER", "LAVA_BUCKET", ChatColor.DARK_GRAY + "\u5173\u95ed\u83dc\u5355",
                 ChatColor.GRAY + "\u5173\u95ed\u529f\u80fd\u83dc\u5355");
@@ -320,6 +325,9 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
         } else if (raw == 33) {
             p.closeInventory();
             runCommand(p, "sg diag", "智能诊断");
+        } else if (raw == 34) {
+            p.closeInventory();
+            runCommand(p, "arcade", "小游戏大厅");
         }
     }
 
