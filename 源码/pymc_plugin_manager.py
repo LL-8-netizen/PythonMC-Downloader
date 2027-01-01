@@ -17,7 +17,9 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -32,6 +34,11 @@ except Exception:  # pragma: no cover
 APP_VERSION_PLUGIN = "1.8.5.0"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.8.5.0"
 MODRINTH_API = "https://api.modrinth.com/v2"
+GITHUB_REPO = "LL-8-netizen/PythonMC-Downloader"
+GITHUB_BRANCH = "main"
+GITHUB_REPO_URL = "https://github.com/%s" % GITHUB_REPO
+GITHUB_PLUGINS_DIR_URL = "https://github.com/%s/tree/%s/assets/server_plugins" % (GITHUB_REPO, GITHUB_BRANCH)
+GITHUB_RAW_PLUGINS_URL = "https://raw.githubusercontent.com/%s/%s/assets/server_plugins" % (GITHUB_REPO, GITHUB_BRANCH)
 PLUGIN_LOADERS = ["paper", "spigot", "bukkit", "purpur", "folia"]
 DISABLED_SUFFIX = ".disabled"
 
@@ -815,6 +822,171 @@ def download_plugin(server_dir: Any, url: str, filename: str, sha512: str = "",
     res = install_plugin_jar(server_dir, final_src, overwrite=True, log_cb=log_cb)
     res["size"] = final_src.stat().st_size if final_src.is_file() else 0
     return res
+
+
+def github_plugin_url(filename: str) -> str:
+    """内置插件在 GitHub 仓库中的 raw 下载地址。"""
+    return GITHUB_RAW_PLUGINS_URL + "/" + urllib.parse.quote(str(filename))
+
+
+def _github_fetch_bytes(url: str, timeout: float = 10.0) -> bytes:
+    """从 GitHub 下载小文件；旧版 Python / 旧证书环境会自动降级为免证书校验重试。"""
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/octet-stream, */*",
+            "Cache-Control": "no-cache"}
+
+    def check_status(code: int, content: bytes) -> bytes:
+        if code == 404:
+            raise PluginError("GitHub 上不存在该文件（HTTP 404）")
+        if code >= 400:
+            raise PluginError("GitHub 返回 HTTP %s" % code)
+        return content
+
+    if requests is not None:
+        try:
+            r = requests.get(url, headers=hdrs, timeout=timeout)
+            return check_status(int(r.status_code), r.content)
+        except PluginError:
+            raise
+        except Exception as e:
+            err = str(e).lower()
+            if ("certificate" in err) or ("ssl" in err) or ("cert" in err):
+                try:
+                    import urllib3  # type: ignore
+                    urllib3.disable_warnings()
+                except Exception:
+                    pass
+                try:
+                    r = requests.get(url, headers=hdrs, timeout=timeout, verify=False)
+                    return check_status(int(r.status_code), r.content)
+                except PluginError:
+                    raise
+                except Exception as e2:
+                    raise PluginError("连接 GitHub 失败：%s" % e2)
+            raise PluginError("连接 GitHub 失败：%s" % e)
+    req = urllib.request.Request(url, headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as e:
+        if int(getattr(e, "code", 0) or 0) == 404:
+            raise PluginError("GitHub 上不存在该文件（HTTP 404）")
+        raise PluginError("GitHub 返回 HTTP %s" % getattr(e, "code", "?"))
+    except Exception as e:
+        err = str(e).lower()
+        if ("certificate" in err) or ("ssl" in err) or ("cert" in err):
+            try:
+                import ssl
+                ctx = ssl._create_unverified_context()
+                with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                    return resp.read()
+            except urllib.error.HTTPError as e2:
+                if int(getattr(e2, "code", 0) or 0) == 404:
+                    raise PluginError("GitHub 上不存在该文件（HTTP 404）")
+                raise PluginError("GitHub 返回 HTTP %s" % getattr(e2, "code", "?"))
+            except Exception as e3:
+                raise PluginError("连接 GitHub 失败：%s" % e3)
+        raise PluginError("连接 GitHub 失败：%s" % e)
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(str(path), "rb") as fh:
+        while True:
+            buf = fh.read(65536)
+            if not buf:
+                break
+            h.update(buf)
+    return h.hexdigest()
+
+
+def update_builtin_plugins_from_github(server_dir: Any, install_missing: bool = True,
+                                       timeout: float = 10.0, total_timeout: float = 30.0,
+                                       log_cb: Optional[Callable[[str], Any]] = None) -> Dict[str, Any]:
+    """从 GitHub 仓库检查内置插件并更新已安装的插件。
+
+    * 通过比较文件 SHA-256 判断是否有更新，不依赖版本号变化；
+    * 更新时保留原来的启用 / 停用状态；
+    * install_missing=True 时把缺失的内置插件也一并安装；
+    * 任何网络错误只记录在 errors 中，不会删除或破坏本地插件。
+    """
+    pdir = plugins_dir(server_dir, True)
+    out: Dict[str, Any] = {"updated": [], "installed": [], "unchanged": [], "skipped": [],
+                           "errors": [], "checked": 0, "server_dir": str(server_dir)}
+    deadline = time.time() + max(5.0, float(total_timeout or 30.0))
+    any_fetch_ok = False
+    for idx, info in enumerate(BUILTIN_PLUGINS):
+        jar = str(info.get("jar") or "")
+        name = str(info.get("name") or jar)
+        if not jar:
+            continue
+        existing = _find_plugin_file(server_dir, jar)
+        if existing is None and not install_missing:
+            out["skipped"].append(name)
+            continue
+        remaining = deadline - time.time()
+        if remaining <= 1.0:
+            out["errors"].append("%s：连接 GitHub 超时，已停止检查剩余插件" % name)
+            break
+        req_timeout = max(2.0, min(float(timeout or 10.0), remaining))
+        try:
+            data = _github_fetch_bytes(github_plugin_url(jar), timeout=req_timeout)
+        except PluginError as e:
+            msg = str(e)
+            out["errors"].append("%s：%s" % (name, msg))
+            if msg.startswith("连接 GitHub 失败"):
+                break
+            continue
+        if not data or len(data) < 100:
+            out["errors"].append("%s：GitHub 返回的文件为空或过小" % name)
+            continue
+        any_fetch_ok = True
+        out["checked"] = int(out["checked"]) + 1
+        tmpdir = tempfile.mkdtemp(prefix="pymc_gh_")
+        try:
+            tmp_jar = Path(tmpdir) / jar
+            tmp_jar.write_bytes(data)
+            check = read_plugin_metadata(tmp_jar)
+            if not check.get("valid"):
+                out["errors"].append("%s：GitHub 上的文件不是有效的插件 JAR（%s）" % (
+                    name, check.get("error") or "缺少 plugin.yml"))
+                continue
+            existing_now = _find_plugin_file(server_dir, jar)
+            was_disabled = bool(existing_now is not None and _is_disabled_name(existing_now.name))
+            if existing_now is not None:
+                try:
+                    if existing_now.stat().st_size == len(data) and _file_sha256(existing_now) == hashlib.sha256(data).hexdigest():
+                        out["unchanged"].append(name)
+                        continue
+                except Exception:
+                    pass
+            try:
+                res = install_plugin_jar(server_dir, tmp_jar, overwrite=True, log_cb=None)
+                if was_disabled and res.get("filename") and not _is_disabled_name(res["filename"]):
+                    res["filename"] = disable_plugin(server_dir, res["filename"])
+            except Exception as e:
+                out["errors"].append("%s：写入插件目录失败（服务端可能正在运行，请关闭服务端后重试）：%s" % (
+                    name, e))
+                continue
+            if existing_now is not None:
+                out["updated"].append(name)
+                _log_cb(log_cb, "已从 GitHub 更新插件：%s（%s）" % (name, jar))
+            else:
+                out["installed"].append(name)
+                _log_cb(log_cb, "已从 GitHub 安装插件：%s（%s）" % (name, jar))
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+    if not any_fetch_ok and out["errors"] and not out["updated"] and not out["installed"] and not out["unchanged"]:
+        out["offline"] = True
+    return out
+
+
+def auto_update_builtin_plugins_from_github(server_dir: Any, timeout: float = 5.0,
+                                            total_timeout: float = 12.0,
+                                            log_cb: Optional[Callable[[str], Any]] = None) -> Dict[str, Any]:
+    """服务端启动前自动调用：只更新服务端里已经安装的 PythonMC 内置插件，不新增插件。"""
+    return update_builtin_plugins_from_github(server_dir, install_missing=False,
+                                              timeout=timeout, total_timeout=total_timeout,
+                                              log_cb=log_cb)
 
 
 def selftest() -> List[Tuple[str, bool]]:

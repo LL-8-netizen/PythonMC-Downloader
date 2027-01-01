@@ -21,14 +21,25 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Projectile;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityPickupItemEvent;
+import org.bukkit.event.entity.EntityShootBowEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerItemConsumeEvent;
+import org.bukkit.event.player.PlayerItemHeldEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataContainer;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 
 /**
@@ -37,6 +48,8 @@ import org.bukkit.plugin.java.JavaPlugin;
 public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, TabCompleter, Listener {
 
     private static final String PREFIX = ChatColor.RED + "[管理员] " + ChatColor.RESET;
+    private static final int ADMIN_ENCHANT_LEVEL = 255;
+    private static NamespacedKey KIT_KEY;
     private final Set<UUID> vanished = new HashSet<UUID>();
     private final Map<Integer, String> guiActions = new HashMap<Integer, String>();
 
@@ -55,6 +68,11 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
 
     @Override
     public void onEnable() {
+        try {
+            KIT_KEY = new NamespacedKey(this, "admin_kit");
+        } catch (Throwable ignored) {
+            KIT_KEY = null;
+        }
         buildGuiActions();
         if (getCommand("staff") != null) {
             getCommand("staff").setExecutor(this);
@@ -171,7 +189,8 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
                 ChatColor.RED + "" + ChatColor.BOLD + "管理员神装",
                 ChatColor.GRAY + "一键领取整套管理员专属神装",
                 ChatColor.GRAY + "神盔 / 神甲 / 神腿 / 神靴 · 神剑 / 神弓 / 神镐",
-                ChatColor.GRAY + "金苹果 / 末影珍珠 / 不死图腾 / 补给",
+                ChatColor.LIGHT_PURPLE + "全部附魔等级 255，包含所有附魔",
+                ChatColor.DARK_RED + "只有管理员可以使用",
                 ChatColor.YELLOW + "点击领取"));
         inv.setItem(21, button(icon("GOLDEN_APPLE", "GOLDEN_APPLE"), ChatColor.GREEN + "治疗与饱食",
                 ChatColor.GRAY + "回满生命值、饥饿值和饱和度", ChatColor.GRAY + "并清除身上的火焰", ChatColor.YELLOW + "点击治疗"));
@@ -307,50 +326,131 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
             target.teleport(loc);
             actor.sendMessage(PREFIX + ChatColor.GREEN + "已回到世界出生点。");
         } else if (action.equals("kit")) {
+            if (!isAdmin(actor) || !isAdmin(target)) {
+                actor.sendMessage(PREFIX + ChatColor.RED + "管理员神装只有管理员可以领取和使用。");
+                return;
+            }
             giveAdminKit(target);
             actor.sendMessage(PREFIX + ChatColor.GREEN + "已发放管理员神装给 " + target.getName() + "。");
-            target.sendMessage(PREFIX + ChatColor.GOLD + "管理员神装已发放到背包。");
+            target.sendMessage(PREFIX + ChatColor.GOLD + "管理员神装已发放到背包（全部附魔 255，仅管理员可用）。");
         }
     }
 
-    private static Enchantment ench(String key) {
+    private static boolean isAdmin(Player p) {
+        if (p == null) {
+            return false;
+        }
+        return p.isOp() || p.hasPermission("pythonmc.admin");
+    }
+
+    private static boolean isAdminKit(ItemStack item) {
+        if (item == null || item.getType() == Material.AIR) {
+            return false;
+        }
+        ItemMeta meta = item.getItemMeta();
+        if (meta == null) {
+            return false;
+        }
         try {
-            Enchantment e = Enchantment.getByKey(NamespacedKey.minecraft(key));
-            if (e != null) {
-                return e;
-            }
-            if (key.equals("sweeping")) {
-                return Enchantment.getByKey(NamespacedKey.minecraft("sweeping_edge"));
-            }
-            if (key.equals("sweeping_edge")) {
-                return Enchantment.getByKey(NamespacedKey.minecraft("sweeping"));
+            if (KIT_KEY != null) {
+                PersistentDataContainer pdc = meta.getPersistentDataContainer();
+                if (pdc.has(KIT_KEY, PersistentDataType.BYTE)) {
+                    return true;
+                }
             }
         } catch (Throwable ignored) {
         }
-        return null;
+        try {
+            if (meta.hasDisplayName()) {
+                String dn = ChatColor.stripColor(meta.getDisplayName());
+                if (dn != null && dn.contains("管理员神")) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            List<String> lore = meta.getLore();
+            if (lore != null) {
+                for (String line : lore) {
+                    if (line == null) {
+                        continue;
+                    }
+                    String plain = ChatColor.stripColor(line);
+                    if (plain != null && plain.contains("[管理员专用]")) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
-    private static ItemStack kitItem(String fallbackId, String name, boolean unbreakable, String... keyLevels) {
+    private static void markAdminKit(ItemStack item, boolean allEnchantsMax) {
+        if (item == null || item.getType() == Material.AIR) {
+            return;
+        }
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            try {
+                if (KIT_KEY != null) {
+                    meta.getPersistentDataContainer().set(KIT_KEY, PersistentDataType.BYTE, Byte.valueOf((byte) 1));
+                }
+            } catch (Throwable ignored) {
+            }
+            List<String> lore = new ArrayList<String>();
+            try {
+                if (meta.hasLore() && meta.getLore() != null) {
+                    lore.addAll(meta.getLore());
+                }
+            } catch (Throwable ignored) {
+            }
+            lore.add(ChatColor.DARK_RED + "[管理员专用] 只有管理员可以使用");
+            if (allEnchantsMax) {
+                lore.add(ChatColor.LIGHT_PURPLE + "全部附魔等级：" + ADMIN_ENCHANT_LEVEL);
+                try {
+                    for (Enchantment e : Enchantment.values()) {
+                        if (e == null) {
+                            continue;
+                        }
+                        try {
+                            meta.addEnchant(e, ADMIN_ENCHANT_LEVEL, true);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                meta.setLore(lore);
+            } catch (Throwable ignored) {
+            }
+            item.setItemMeta(meta);
+        }
+        if (allEnchantsMax) {
+            try {
+                for (Enchantment e : Enchantment.values()) {
+                    if (e == null) {
+                        continue;
+                    }
+                    try {
+                        if (!item.containsEnchantment(e) || item.getEnchantmentLevel(e) != ADMIN_ENCHANT_LEVEL) {
+                            item.addUnsafeEnchantment(e, ADMIN_ENCHANT_LEVEL);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private ItemStack kitItem(String fallbackId, String name, boolean unbreakable, String... keyLevels) {
         ItemStack item = icon(fallbackId, fallbackId);
         ItemMeta meta = item.getItemMeta();
         if (meta != null) {
             meta.setDisplayName(name);
-            for (String pair : keyLevels) {
-                String[] parts = pair.split(":");
-                if (parts.length != 2) {
-                    continue;
-                }
-                Enchantment e = ench(parts[0]);
-                if (e == null) {
-                    continue;
-                }
-                int level = 1;
-                try {
-                    level = Integer.parseInt(parts[1]);
-                } catch (Exception ignored) {
-                }
-                meta.addEnchant(e, level, true);
-            }
             if (unbreakable) {
                 try {
                     meta.setUnbreakable(true);
@@ -359,10 +459,22 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
             }
             item.setItemMeta(meta);
         }
+        markAdminKit(item, true);
+        return item;
+    }
+
+    private ItemStack kitSupply(ItemStack item) {
+        if (item == null) {
+            return null;
+        }
+        markAdminKit(item, false);
         return item;
     }
 
     private static void giveKitItem(Player p, ItemStack item) {
+        if (p == null || item == null) {
+            return;
+        }
         HashMap<Integer, ItemStack> left = p.getInventory().addItem(item);
         for (ItemStack it : left.values()) {
             p.getWorld().dropItemNaturally(p.getLocation(), it);
@@ -370,25 +482,190 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
     }
 
     private void giveAdminKit(Player p) {
-        giveKitItem(p, kitItem("NETHERITE_HELMET", ChatColor.RED + "管理员神盔", true,
-                "protection:4", "unbreaking:3", "respiration:3", "aqua_affinity:1", "thorns:3"));
-        giveKitItem(p, kitItem("NETHERITE_CHESTPLATE", ChatColor.RED + "管理员神甲", true,
-                "protection:4", "unbreaking:3", "thorns:3"));
-        giveKitItem(p, kitItem("NETHERITE_LEGGINGS", ChatColor.RED + "管理员神腿", true,
-                "protection:4", "unbreaking:3"));
-        giveKitItem(p, kitItem("NETHERITE_BOOTS", ChatColor.RED + "管理员神靴", true,
-                "protection:4", "unbreaking:3", "feather_falling:4", "depth_strider:3"));
-        giveKitItem(p, kitItem("DIAMOND_SWORD", ChatColor.RED + "" + ChatColor.BOLD + "管理员神剑", true,
-                "sharpness:5", "fire_aspect:2", "looting:3", "knockback:2", "sweeping:3", "unbreaking:3", "mending:1"));
-        giveKitItem(p, kitItem("BOW", ChatColor.RED + "" + ChatColor.BOLD + "管理员神弓", true,
-                "power:5", "infinity:1", "flame:1", "punch:2", "unbreaking:3"));
-        giveKitItem(p, kitItem("DIAMOND_PICKAXE", ChatColor.RED + "" + ChatColor.BOLD + "管理员神镐", true,
-                "efficiency:5", "fortune:3", "unbreaking:3", "mending:1"));
-        ItemStack gapple = new ItemStack(icon("GOLDEN_APPLE", "GOLDEN_APPLE").getType(), 16);
-        giveKitItem(p, gapple);
-        giveKitItem(p, new ItemStack(icon("ENDER_PEARL", "ENDER_PEARL").getType(), 16));
-        giveKitItem(p, new ItemStack(icon("TOTEM_OF_UNDYING", "TOTEM_OF_UNDYING", "GOLDEN_APPLE").getType(), 2));
-        giveKitItem(p, new ItemStack(icon("COOKED_BEEF", "COOKED_BEEF", "BREAD").getType(), 64));
+        if (p == null) {
+            return;
+        }
+        if (!isAdmin(p)) {
+            p.sendMessage(PREFIX + ChatColor.RED + "管理员神装只有管理员可以使用。");
+            return;
+        }
+        giveKitItem(p, kitItem("NETHERITE_HELMET", ChatColor.RED + "管理员神盔", true));
+        giveKitItem(p, kitItem("NETHERITE_CHESTPLATE", ChatColor.RED + "管理员神甲", true));
+        giveKitItem(p, kitItem("NETHERITE_LEGGINGS", ChatColor.RED + "管理员神腿", true));
+        giveKitItem(p, kitItem("NETHERITE_BOOTS", ChatColor.RED + "管理员神靴", true));
+        giveKitItem(p, kitItem("DIAMOND_SWORD", ChatColor.RED + "" + ChatColor.BOLD + "管理员神剑", true));
+        giveKitItem(p, kitItem("BOW", ChatColor.RED + "" + ChatColor.BOLD + "管理员神弓", true));
+        giveKitItem(p, kitItem("DIAMOND_PICKAXE", ChatColor.RED + "" + ChatColor.BOLD + "管理员神镐", true));
+        giveKitItem(p, kitSupply(new ItemStack(icon("GOLDEN_APPLE", "GOLDEN_APPLE").getType(), 16)));
+        giveKitItem(p, kitSupply(new ItemStack(icon("ENDER_PEARL", "ENDER_PEARL").getType(), 16)));
+        giveKitItem(p, kitSupply(new ItemStack(icon("TOTEM_OF_UNDYING", "TOTEM_OF_UNDYING", "GOLDEN_APPLE").getType(), 2)));
+        giveKitItem(p, kitSupply(new ItemStack(icon("COOKED_BEEF", "COOKED_BEEF", "BREAD").getType(), 64)));
+    }
+
+    private static void stripAdminKit(Player p, boolean notify) {
+        if (p == null || isAdmin(p)) {
+            return;
+        }
+        boolean removed = false;
+        try {
+            PlayerInventory inv = p.getInventory();
+            ItemStack[] contents = inv.getContents();
+            for (int i = 0; i < contents.length; i++) {
+                if (isAdminKit(contents[i])) {
+                    inv.setItem(i, null);
+                    removed = true;
+                }
+            }
+            if (isAdminKit(p.getItemOnCursor())) {
+                p.setItemOnCursor(null);
+                removed = true;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (removed && notify) {
+            p.sendMessage(PREFIX + ChatColor.RED + "管理员神装只有管理员可以使用，已自动收回。");
+        }
+    }
+
+    private static boolean guardNonAdminKit(Player p) {
+        if (p == null || isAdmin(p)) {
+            return false;
+        }
+        boolean has = false;
+        try {
+            ItemStack[] contents = p.getInventory().getContents();
+            for (int i = 0; i < contents.length; i++) {
+                if (isAdminKit(contents[i])) {
+                    has = true;
+                    break;
+                }
+            }
+            if (!has && isAdminKit(p.getItemOnCursor())) {
+                has = true;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (has) {
+            stripAdminKit(p, true);
+        }
+        return has;
+    }
+
+    @EventHandler
+    public void onKitJoin(PlayerJoinEvent e) {
+        stripAdminKit(e.getPlayer(), false);
+    }
+
+    @EventHandler
+    public void onKitPickup(EntityPickupItemEvent e) {
+        if (!(e.getEntity() instanceof Player)) {
+            return;
+        }
+        Player p = (Player) e.getEntity();
+        if (isAdmin(p)) {
+            return;
+        }
+        if (isAdminKit(e.getItem().getItemStack())) {
+            e.setCancelled(true);
+            e.getItem().remove();
+            p.sendMessage(PREFIX + ChatColor.RED + "管理员神装只有管理员可以使用，无法拾取。");
+        }
+    }
+
+    @EventHandler
+    public void onKitHeld(PlayerItemHeldEvent e) {
+        Player p = e.getPlayer();
+        if (isAdmin(p)) {
+            return;
+        }
+        if (isAdminKit(p.getInventory().getItem(e.getNewSlot()))) {
+            e.setCancelled(true);
+            stripAdminKit(p, true);
+        }
+    }
+
+    @EventHandler
+    public void onKitInteract(PlayerInteractEvent e) {
+        Player p = e.getPlayer();
+        if (isAdmin(p)) {
+            return;
+        }
+        if (isAdminKit(e.getItem()) || isAdminKit(p.getInventory().getItemInMainHand())
+                || isAdminKit(p.getInventory().getItemInOffHand())) {
+            e.setCancelled(true);
+            stripAdminKit(p, true);
+        }
+    }
+
+    @EventHandler
+    public void onKitConsume(PlayerItemConsumeEvent e) {
+        Player p = e.getPlayer();
+        if (isAdmin(p)) {
+            return;
+        }
+        if (isAdminKit(e.getItem())) {
+            e.setCancelled(true);
+            stripAdminKit(p, true);
+        }
+    }
+
+    @EventHandler
+    public void onKitAttack(EntityDamageByEntityEvent e) {
+        Player p = null;
+        if (e.getDamager() instanceof Player) {
+            p = (Player) e.getDamager();
+        } else if (e.getDamager() instanceof Projectile) {
+            Object shooter = ((Projectile) e.getDamager()).getShooter();
+            if (shooter instanceof Player) {
+                p = (Player) shooter;
+            }
+        }
+        if (p == null || isAdmin(p)) {
+            return;
+        }
+        if (isAdminKit(p.getInventory().getItemInMainHand()) || isAdminKit(p.getInventory().getItemInOffHand())) {
+            e.setCancelled(true);
+            stripAdminKit(p, true);
+        }
+    }
+
+    @EventHandler
+    public void onKitShoot(EntityShootBowEvent e) {
+        if (!(e.getEntity() instanceof Player)) {
+            return;
+        }
+        Player p = (Player) e.getEntity();
+        if (isAdmin(p)) {
+            return;
+        }
+        if (isAdminKit(e.getBow()) || isAdminKit(p.getInventory().getItemInMainHand())
+                || isAdminKit(p.getInventory().getItemInOffHand())) {
+            e.setCancelled(true);
+            stripAdminKit(p, true);
+        }
+    }
+
+    @EventHandler
+    public void onKitInventoryClick(InventoryClickEvent e) {
+        if (!(e.getWhoClicked() instanceof Player)) {
+            return;
+        }
+        Player p = (Player) e.getWhoClicked();
+        if (isAdmin(p)) {
+            return;
+        }
+        boolean bad = isAdminKit(e.getCurrentItem()) || isAdminKit(e.getCursor());
+        if (!bad) {
+            return;
+        }
+        e.setCancelled(true);
+        try {
+            if (isAdminKit(e.getCursor())) {
+                e.setCursor(null);
+            }
+        } catch (Throwable ignored) {
+        }
+        stripAdminKit(p, true);
     }
 
     private void heal(Player p) {
@@ -523,9 +800,13 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         if (sub.equals("kit")) {
             Player t = resolveTarget(sender, args, 1);
             if (t != null) {
+                if (!isAdmin(t)) {
+                    sender.sendMessage(PREFIX + ChatColor.RED + "管理员神装只能发给管理员，普通玩家无法领取和使用。");
+                    return true;
+                }
                 giveAdminKit(t);
                 sender.sendMessage(PREFIX + ChatColor.GREEN + "已发放管理员神装给 " + t.getName() + "。");
-                t.sendMessage(PREFIX + ChatColor.GOLD + "管理员神装已发放到背包。");
+                t.sendMessage(PREFIX + ChatColor.GOLD + "管理员神装已发放到背包（全部附魔 255，仅管理员可用）。");
             }
             return true;
         }

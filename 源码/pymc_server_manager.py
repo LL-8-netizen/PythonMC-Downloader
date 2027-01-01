@@ -985,6 +985,26 @@ class ServerProcess:
         with self._lock:
             if self.is_running():
                 return
+            # 启动前自动从 GitHub 检查并更新已安装的 PythonMC 内置插件（不新增插件）
+            try:
+                skip_gh = str(os.environ.get("PYMC_NO_GITHUB_AUTOUPDATE") or "").strip().lower()
+                pdir = self.server_dir / "plugins"
+                if skip_gh not in ("1", "true", "yes", "on") and pdir.is_dir():
+                    try:
+                        import pymc_plugin_manager as pm  # type: ignore
+                        gh_res = pm.auto_update_builtin_plugins_from_github(
+                            self.server_dir, timeout=4.0, total_timeout=9.0, log_cb=self._emit_log)
+                        changed = list(gh_res.get("updated") or [])
+                        if changed:
+                            self._emit_log("已自动从 GitHub 更新内置插件：%s" % "、".join(changed))
+                        elif gh_res.get("offline"):
+                            self._emit_log("暂时无法连接 GitHub，已跳过插件自动更新，继续使用本地插件启动。")
+                        elif gh_res.get("errors"):
+                            self._emit_log("插件自动更新提示：%s" % "；".join(gh_res.get("errors")[:3]))
+                    except Exception as e:
+                        self._emit_log("插件自动更新检查失败，继续使用本地插件：%s" % e)
+            except Exception:
+                pass
             self.config_cb and self.config_cb()
             cmd, env = self._build_command()
             self.ready = False

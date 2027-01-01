@@ -14,8 +14,10 @@ import java.util.UUID;
 
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
+import org.bukkit.GameMode;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.Sound;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -26,13 +28,21 @@ import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
+
+import net.md_5.bungee.api.ChatMessageType;
+import net.md_5.bungee.api.chat.TextComponent;
 
 /**
  * PythonMC 交易系统：金币、商店、玩家寄售拍卖行、系统珍品（附魔书 / 附魔物品 / 特殊道具）。
@@ -54,6 +64,8 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
     private final List<ServerOffer> serverOffers = new ArrayList<ServerOffer>();
     private final Map<UUID, PriceHolder> pricing = new HashMap<UUID, PriceHolder>();
     private final DecimalFormat fmt = new DecimalFormat("#,##0.##");
+    private BukkitTask hudTask;
+    private BukkitTask autoSaveTask;
 
     // ------------------------------------------------------------------
     // 数据结构
@@ -204,13 +216,135 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             getCommand("auction").setTabCompleter(this);
         }
         getServer().getPluginManager().registerEvents(this, this);
-        getLogger().info("交易系统已加载：/shop 交易中心，/ah 拍卖行");
+        startTasks();
+        getLogger().info("交易系统已加载：/shop 交易中心，/ah 拍卖行（挖矿可得金币，金币显示在物品栏上方）");
     }
 
     @Override
     public void onDisable() {
+        if (hudTask != null) {
+            hudTask.cancel();
+            hudTask = null;
+        }
+        if (autoSaveTask != null) {
+            autoSaveTask.cancel();
+            autoSaveTask = null;
+        }
         saveBalances();
         saveAuctions();
+    }
+
+    private void startTasks() {
+        if (hudTask != null) {
+            hudTask.cancel();
+        }
+        if (autoSaveTask != null) {
+            autoSaveTask.cancel();
+        }
+        hudTask = Bukkit.getScheduler().runTaskTimer(this, new Runnable() {
+            @Override
+            public void run() {
+                for (Player online : Bukkit.getOnlinePlayers()) {
+                    updateHud(online);
+                }
+            }
+        }, 20L, 20L);
+        autoSaveTask = Bukkit.getScheduler().runTaskTimer(this, new Runnable() {
+            @Override
+            public void run() {
+                saveBalances();
+            }
+        }, 1200L, 1200L);
+    }
+
+    private void updateHud(Player p) {
+        if (p == null || !p.isOnline()) {
+            return;
+        }
+        String text = ChatColor.GOLD + "金币 " + ChatColor.YELLOW + money(getBalance(p.getUniqueId()))
+                + ChatColor.DARK_GRAY + "  |  " + ChatColor.GRAY + "挖矿可得金币";
+        try {
+            p.spigot().sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacyText(text));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @EventHandler
+    public void onPlayerJoin(PlayerJoinEvent e) {
+        updateHud(e.getPlayer());
+    }
+
+    @EventHandler
+    public void onBlockBreak(BlockBreakEvent e) {
+        if (e.isCancelled()) {
+            return;
+        }
+        Player p = e.getPlayer();
+        if (p == null || p.getGameMode() == GameMode.CREATIVE) {
+            return;
+        }
+        double reward = miningReward(e.getBlock().getType().name());
+        if (reward <= 0) {
+            return;
+        }
+        add(p.getUniqueId(), reward);
+        String msg = ChatColor.GOLD + "挖矿 +" + ChatColor.YELLOW + fmt.format(reward) + " " + CURRENCY
+                + ChatColor.DARK_GRAY + "  |  " + ChatColor.GOLD + "当前金币 " + ChatColor.YELLOW + money(getBalance(p.getUniqueId()));
+        try {
+            p.spigot().sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacyText(msg));
+            p.playSound(p.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.35f, 1.5f);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private double miningReward(String type) {
+        if (type == null) {
+            return 0;
+        }
+        if (type.contains("DIAMOND_ORE")) {
+            return 80.0;
+        }
+        if (type.contains("EMERALD_ORE")) {
+            return 100.0;
+        }
+        if (type.equals("ANCIENT_DEBRIS")) {
+            return 60.0;
+        }
+        if (type.equals("NETHER_GOLD_ORE")) {
+            return 20.0;
+        }
+        if (type.contains("GOLD_ORE")) {
+            return 35.0;
+        }
+        if (type.contains("LAPIS_ORE")) {
+            return 25.0;
+        }
+        if (type.contains("REDSTONE_ORE")) {
+            return 20.0;
+        }
+        if (type.contains("IRON_ORE")) {
+            return 18.0;
+        }
+        if (type.contains("COPPER_ORE")) {
+            return 10.0;
+        }
+        if (type.contains("COAL_ORE")) {
+            return 12.0;
+        }
+        if (type.equals("NETHER_QUARTZ_ORE")) {
+            return 15.0;
+        }
+        if (type.contains("AMETHYST_CLUSTER")) {
+            return 12.0;
+        }
+        if (type.equals("STONE") || type.equals("DEEPSLATE") || type.equals("COBBLESTONE")
+                || type.equals("COBBLED_DEEPSLATE") || type.equals("NETHERRACK")
+                || type.equals("ANDESITE") || type.equals("DIORITE") || type.equals("GRANITE")
+                || type.equals("TUFF") || type.equals("CALCITE") || type.equals("BASALT")
+                || type.equals("BLACKSTONE") || type.equals("END_STONE")) {
+            return 1.0;
+        }
+        return 0;
     }
 
     // ------------------------------------------------------------------
@@ -256,6 +390,10 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             value = 0;
         }
         balances.put(id, value);
+        Player online = Bukkit.getPlayer(id);
+        if (online != null) {
+            updateHud(online);
+        }
     }
 
     private boolean take(UUID id, double amount) {
@@ -872,6 +1010,10 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
         inv.setItem(4, button(mat("GOLD_INGOT", "EMERALD"), ChatColor.GOLD + "我的余额：" + money(getBalance(p.getUniqueId())),
                 lines(ChatColor.GRAY + "购买会从余额中扣除" + CURRENCY,
                         ChatColor.GRAY + "卖家寄售的物品购买后金币自动入账")));
+        inv.setItem(7, button(mat("HOPPER", "CHEST"), ChatColor.GREEN + "" + ChatColor.BOLD + "拖动上架",
+                lines(ChatColor.GRAY + "把背包里的物品拖到这个格子",
+                        ChatColor.GRAY + "松开后自动取 1 个进入定价界面",
+                        ChatColor.YELLOW + "也可以点击这里上架主手物品")));
         inv.setItem(8, button(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回主菜单",
                 lines(ChatColor.GRAY + "返回 PythonMC 功能菜单")));
         int start = page * AUCTION_PAGE_SIZE;
@@ -900,6 +1042,7 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
                 lines(ChatColor.GRAY + "本页 " + holder.offers.size() + " 件商品，共 " + all.size() + " 件")));
         inv.setItem(51, button(mat("EMERALD", "DIAMOND"), ChatColor.GREEN + "上架手持物品",
                 lines(ChatColor.GRAY + "把手里的 1 个物品寄售到拍卖行",
+                        ChatColor.GRAY + "也可以把背包物品拖到上方「拖动上架」或这里",
                         ChatColor.GRAY + "点击后选择价格并确认上架",
                         ChatColor.YELLOW + "点击定价上架")));
         if (page < maxPage) {
@@ -1006,7 +1149,7 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
     private void startSellGui(Player p) {
         ItemStack hand = p.getInventory().getItemInMainHand();
         if (hand == null || hand.getType() == Material.AIR) {
-            p.sendMessage(PREFIX + ChatColor.RED + "请先把要上架的物品拿在主手。");
+            p.sendMessage(PREFIX + ChatColor.RED + "请先把要上架的物品拿在主手，或把背包物品拖到「拖动上架」格子。");
             return;
         }
         ItemStack toSell = hand.clone();
@@ -1017,6 +1160,15 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             hand.setAmount(hand.getAmount() - 1);
             p.getInventory().setItemInMainHand(hand);
         }
+        beginSellGui(p, toSell);
+    }
+
+    private void beginSellGui(Player p, ItemStack item) {
+        if (p == null || item == null || item.getType() == Material.AIR) {
+            return;
+        }
+        ItemStack toSell = item.clone();
+        toSell.setAmount(1);
         PriceHolder holder = new PriceHolder();
         holder.item = toSell;
         holder.owner = p.getUniqueId();
@@ -1628,6 +1780,8 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
                 openAuction(p, "enchanted", 0);
             } else if (raw == 3) {
                 openAuction(p, "special", 0);
+            } else if (raw == 7) {
+                startSellGui(p);
             } else if (raw == 8) {
                 p.closeInventory();
                 openMainMenu(p);
@@ -1716,6 +1870,108 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
                 confirmListing(p, h);
             }
         }
+    }
+
+    @EventHandler
+    public void onInventoryDrag(InventoryDragEvent e) {
+        Inventory top = e.getView().getTopInventory();
+        if (top == null || top.getHolder() == null) {
+            return;
+        }
+        Object holder = top.getHolder();
+        if (!(holder instanceof HubHolder) && !(holder instanceof ShopHolder)
+                && !(holder instanceof AuctionHolder) && !(holder instanceof MyAuctionHolder)
+                && !(holder instanceof PriceHolder)) {
+            return;
+        }
+        boolean touchesTop = false;
+        for (Integer rawSlot : e.getRawSlots()) {
+            if (rawSlot != null && rawSlot.intValue() >= 0 && rawSlot.intValue() < top.getSize()) {
+                touchesTop = true;
+                break;
+            }
+        }
+        if (!touchesTop) {
+            return;
+        }
+        e.setCancelled(true);
+        if (!(holder instanceof AuctionHolder) || !(e.getWhoClicked() instanceof Player)) {
+            return;
+        }
+        boolean dropSlot = e.getRawSlots().contains(Integer.valueOf(7)) || e.getRawSlots().contains(Integer.valueOf(51));
+        if (!dropSlot) {
+            return;
+        }
+        final Player p = (Player) e.getWhoClicked();
+        ItemStack oldCursor = e.getOldCursor();
+        ItemStack dragged = oldCursor;
+        if (dragged == null || dragged.getType() == Material.AIR) {
+            dragged = e.getCursor();
+        }
+        if (dragged == null || dragged.getType() == Material.AIR) {
+            return;
+        }
+        final ItemStack one;
+        final ItemStack remainder;
+        if (oldCursor != null && oldCursor.getType() != Material.AIR) {
+            one = oldCursor.clone();
+            one.setAmount(1);
+            if (oldCursor.getAmount() > 1) {
+                remainder = oldCursor.clone();
+                remainder.setAmount(oldCursor.getAmount() - 1);
+            } else {
+                remainder = null;
+            }
+        } else {
+            one = takeOneFromInventory(p, dragged);
+            remainder = null;
+            if (one == null) {
+                p.sendMessage(PREFIX + ChatColor.RED + "背包里找不到要上架的物品。");
+                return;
+            }
+        }
+        Bukkit.getScheduler().runTask(this, new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    p.setItemOnCursor(null);
+                } catch (Throwable ignored) {
+                }
+                if (remainder != null) {
+                    giveItem(p, remainder);
+                }
+                beginSellGui(p, one);
+            }
+        });
+    }
+
+    private ItemStack takeOneFromInventory(Player p, ItemStack template) {
+        if (p == null || template == null || template.getType() == Material.AIR) {
+            return null;
+        }
+        ItemStack proto = template.clone();
+        proto.setAmount(1);
+        PlayerInventory inv = p.getInventory();
+        ItemStack[] contents = inv.getContents();
+        for (int i = 0; i < contents.length; i++) {
+            ItemStack it = contents[i];
+            if (it == null || it.getType() == Material.AIR) {
+                continue;
+            }
+            if (!it.isSimilar(proto)) {
+                continue;
+            }
+            ItemStack one = it.clone();
+            one.setAmount(1);
+            if (it.getAmount() <= 1) {
+                inv.setItem(i, null);
+            } else {
+                it.setAmount(it.getAmount() - 1);
+                inv.setItem(i, it);
+            }
+            return one;
+        }
+        return null;
     }
 
     @EventHandler

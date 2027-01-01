@@ -3888,8 +3888,9 @@ def cli_plugins(base: Path) -> None:
         print("  [4] 安装本地插件 JAR")
         print("  [5] 安装内置插件（交易 / PVP / 地形 / 管理员 / 趣味）")
         print("  [6] 在线搜索并下载插件（Modrinth）")
+        print("  [7] 从 GitHub 更新全部内置插件（自动对比文件，保留启停状态）")
         print("  [0] 返回主菜单")
-        sel = ask("请输入序号 [0-6]", "0").strip()
+        sel = ask("请输入序号 [0-7]", "0").strip()
         if sel == "0":
             return
         if sel == "1":
@@ -4059,6 +4060,29 @@ def cli_plugins(base: Path) -> None:
                 print("[完成] 已安装插件：%s（%s）· 重启服务端后生效" % (res.get("name"), res.get("filename")))
             except Exception as e:
                 print()
+                print("[失败] " + friendly_error(e))
+        elif sel == "7":
+            print("\n正在连接 GitHub 检查内置插件更新（按文件内容对比，不依赖版本号）…")
+            try:
+                res = pluginmgr.update_builtin_plugins_from_github(
+                    server_dir, install_missing=True, timeout=10.0, total_timeout=35.0,
+                    log_cb=lambda line: print("  " + line))
+                updated = list(res.get("updated") or [])
+                installed = list(res.get("installed") or [])
+                unchanged = list(res.get("unchanged") or [])
+                errors = list(res.get("errors") or [])
+                if res.get("offline") and not updated and not installed:
+                    print("[提示] 暂时无法连接 GitHub，本地插件保持不变。")
+                else:
+                    print("[完成] GitHub 插件更新：更新 %d 个，新装 %d 个，已是最新 %d 个。" % (
+                        len(updated), len(installed), len(unchanged)))
+                    if updated:
+                        print("       已更新：" + "、".join(updated))
+                    if installed:
+                        print("       已新装：" + "、".join(installed))
+                if errors:
+                    print("[提示] " + "；".join(errors[:4]))
+            except Exception as e:
                 print("[失败] " + friendly_error(e))
 
 

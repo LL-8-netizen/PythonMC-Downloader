@@ -3709,6 +3709,8 @@ class PythonMCApp:
         self._plugin_builtin_rows: Dict[str, Dict[str, Any]] = {}
         self._plugin_builtin_items: List[Dict[str, Any]] = []
         self._plugin_online_ready = False
+        self._plugin_github_auto_checked = False
+        self._plugin_github_busy = False
         self.account_profile: Optional[Dict[str, Any]] = cfg.get("ms_profile") if isinstance(cfg.get("ms_profile"), dict) else None
         self._ms_login_cancel = threading.Event()
         self._ms_login_busy = False
@@ -5040,6 +5042,10 @@ class PythonMCApp:
             self._handle_plugin_versions(evt[1])
         elif kind == "plugin_refresh":
             self._handle_plugin_refresh_event()
+        elif kind == "plugin_github_update":
+            self._handle_plugin_github_result(evt[1])
+        elif kind == "plugin_github_auto":
+            self._handle_plugin_github_result(evt[1])
 
     def _append_log(self, level: str, msg: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -9810,7 +9816,10 @@ class PythonMCApp:
         tbtns = tk.Frame(tin, bg=C["panel"])
         tbtns.pack(side="right", anchor="n")
         self.make_button(tbtns, "刷新插件列表", self._refresh_plugin_tab, font_size=9, padx=9, pady=4).pack(side="left", padx=(0, 6))
-        self.make_button(tbtns, "打开插件目录", self._on_plugin_open_dir, font_size=9, padx=9, pady=4).pack(side="left")
+        self.make_button(tbtns, "打开插件目录", self._on_plugin_open_dir, font_size=9, padx=9, pady=4).pack(side="left", padx=(0, 6))
+        self.btn_plugin_github_open = self.make_button(tbtns, "GitHub 插件仓库", self._on_plugin_github_open, font_size=9, padx=9, pady=4)
+        self.btn_plugin_github_open.pack(side="left")
+        self._register_action_btn(self.btn_plugin_github_open)
 
         self.lbl_plugin_conflicts = tk.Label(tab, text="", font=(FONT_FAMILY, 8), fg=C["yellow"], bg=C["bg"],
                                              anchor="w", justify="left", wraplength=1080)
@@ -9897,7 +9906,7 @@ class PythonMCApp:
         b.grid_rowconfigure(2, weight=1)
         tk.Label(b, text="PythonMC 内置服务器插件", font=(FONT_FAMILY, 10, "bold"), fg=C["text"],
                  bg=C["panel"], anchor="w").grid(row=0, column=0, sticky="ew")
-        tk.Label(b, text="交易 / PVP / 地形 / 管理员 / 管家 / 趣味 / 幸运方块 / 功能菜单 · 安装后重启服务端生效",
+        tk.Label(b, text="交易 / PVP / 地形 / 管理员 / 管家 / 趣味 / 幸运方块 / 功能菜单 · 启动服务端自动从 GitHub 更新",
                  font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left",
                  wraplength=580).grid(row=1, column=0, sticky="ew", pady=(1, 4))
 
@@ -9927,16 +9936,20 @@ class PythonMCApp:
 
         bbar = tk.Frame(b, bg=C["panel"])
         bbar.grid(row=4, column=0, sticky="ew")
-        bbar.grid_columnconfigure(0, weight=1, uniform="bbtn")
-        bbar.grid_columnconfigure(1, weight=1, uniform="bbtn")
-        self.btn_plugin_builtin_install = self.make_button(bbar, "安装 / 更新选中", self._on_plugin_builtin_install,
-                                                           kind="accent", font_size=9, padx=8, pady=5)
-        self.btn_plugin_builtin_install.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.btn_plugin_builtin_update_all = self.make_button(bbar, "更新全部内置插件", self._on_plugin_update_all_builtin,
-                                                              font_size=9, padx=8, pady=5)
-        self.btn_plugin_builtin_update_all.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        for _col in range(3):
+            bbar.grid_columnconfigure(_col, weight=1, uniform="bbtn")
+        self.btn_plugin_builtin_install = self.make_button(bbar, "安装/更新选中", self._on_plugin_builtin_install,
+                                                           kind="accent", font_size=8, padx=6, pady=5)
+        self.btn_plugin_builtin_install.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        self.btn_plugin_builtin_update_all = self.make_button(bbar, "本地更新全部", self._on_plugin_update_all_builtin,
+                                                              font_size=8, padx=6, pady=5)
+        self.btn_plugin_builtin_update_all.grid(row=0, column=1, sticky="ew", padx=3)
+        self.btn_plugin_github_update = self.make_button(bbar, "GitHub 更新", self._on_plugin_github_update,
+                                                         kind="accent", font_size=8, padx=6, pady=5)
+        self.btn_plugin_github_update.grid(row=0, column=2, sticky="ew", padx=(3, 0))
         self._register_action_btn(self.btn_plugin_builtin_install)
         self._register_action_btn(self.btn_plugin_builtin_update_all)
+        self._register_action_btn(self.btn_plugin_github_update)
 
         # 在线下载
         o = self.tab_plugin_online
@@ -10137,6 +10150,126 @@ class PythonMCApp:
                 self._on_plugin_builtin_select()
         except Exception as e:
             self._append_log("ERROR", "读取内置插件失败：%s" % friendly_error(e))
+        self._maybe_plugin_auto_github_update()
+
+    def _maybe_plugin_auto_github_update(self) -> None:
+        if getattr(self, "_plugin_github_auto_checked", True):
+            return
+        self._plugin_github_auto_checked = True
+        if pluginmgr is None or not hasattr(pluginmgr, "auto_update_builtin_plugins_from_github"):
+            return
+        if os.environ.get("PYMC_NO_GITHUB_AUTOUPDATE"):
+            return
+        try:
+            server_dir = self._plugin_server_dir()
+            pdir = pluginmgr.plugins_dir(server_dir, False)
+            if not pdir.is_dir():
+                return
+            has_any = False
+            for info in getattr(pluginmgr, "BUILTIN_PLUGINS", []):
+                jar = str(info.get("jar") or "")
+                if jar and ((pdir / jar).is_file() or (pdir / (jar + ".disabled")).is_file()):
+                    has_any = True
+                    break
+            if not has_any:
+                return
+        except Exception:
+            return
+
+        def worker() -> None:
+            try:
+                res = pluginmgr.auto_update_builtin_plugins_from_github(server_dir, timeout=6.0, total_timeout=15.0)
+                self.queue.put(("plugin_github_auto", {"ok": True, "result": res, "auto": True}))
+            except Exception as e:
+                self.queue.put(("plugin_github_auto", {"ok": False, "error": friendly_error(e), "auto": True}))
+
+        threading.Thread(target=worker, name="pymc-plugin-github-auto", daemon=True).start()
+
+    def _on_plugin_github_update(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        if getattr(self, "_plugin_github_busy", False):
+            return
+        if pluginmgr is None or not hasattr(pluginmgr, "update_builtin_plugins_from_github"):
+            self._append_log("ERROR", "当前插件管理模块不支持 GitHub 更新，请更新启动器文件。")
+            return
+        self._plugin_github_busy = True
+        try:
+            self.btn_plugin_github_update.configure(state="disabled")
+        except Exception:
+            pass
+        server_dir = self._plugin_server_dir()
+        self._append_log("STEP", "正在连接 GitHub 检查内置插件更新（按文件内容对比）…")
+
+        def worker() -> None:
+            try:
+                res = pluginmgr.update_builtin_plugins_from_github(server_dir, install_missing=True,
+                                                                   timeout=10.0, total_timeout=35.0)
+                self.queue.put(("plugin_github_update", {"ok": True, "result": res, "auto": False}))
+            except Exception as e:
+                self.queue.put(("plugin_github_update", {"ok": False, "error": friendly_error(e), "auto": False}))
+
+        threading.Thread(target=worker, name="pymc-plugin-github-update", daemon=True).start()
+
+    def _on_plugin_github_open(self) -> None:
+        url = "https://github.com/LL-8-netizen/PythonMC-Downloader/tree/main/assets/server_plugins"
+        try:
+            if pluginmgr is not None:
+                url = getattr(pluginmgr, "GITHUB_PLUGINS_DIR_URL", url)
+        except Exception:
+            pass
+        try:
+            webbrowser.open(url)
+            self._append_log("INFO", "已打开 GitHub 插件仓库：%s" % url)
+        except Exception as e:
+            self._append_log("ERROR", "无法打开浏览器：%s" % friendly_error(e))
+
+    def _handle_plugin_github_result(self, evt: Dict[str, Any]) -> None:
+        if not evt.get("auto"):
+            self._plugin_github_busy = False
+            try:
+                self.btn_plugin_github_update.configure(state="normal")
+            except Exception:
+                pass
+        if not evt.get("ok"):
+            msg = "GitHub 插件更新失败：%s" % evt.get("error")
+            self._append_log("ERROR", msg)
+            if not evt.get("auto") and not self.no_popup:
+                messagebox.showerror("GitHub 插件更新", msg, parent=self.root)
+            return
+        res = evt.get("result") or {}
+        updated = list(res.get("updated") or [])
+        installed = list(res.get("installed") or [])
+        unchanged = list(res.get("unchanged") or [])
+        errors = list(res.get("errors") or [])
+        parts = []
+        if updated:
+            parts.append("更新 %d 个（%s）" % (len(updated), "、".join(updated)))
+        if installed:
+            parts.append("新装 %d 个（%s）" % (len(installed), "、".join(installed)))
+        if unchanged and not updated and not installed:
+            parts.append("已是最新（%d 个）" % len(unchanged))
+        if errors:
+            parts.append("提示：" + "；".join(errors[:2]))
+        if res.get("offline") and not updated and not installed:
+            msg = "暂时无法连接 GitHub，本地插件保持不变。"
+        elif not parts:
+            msg = "内置插件没有变化。"
+        else:
+            msg = "GitHub 插件更新：" + "，".join(parts)
+        if updated or installed:
+            self._append_log("OK", msg)
+            self._refresh_plugin_tab()
+        elif errors:
+            self._append_log("WARN", msg)
+        else:
+            if not evt.get("auto"):
+                self._append_log("INFO", msg)
+        if not evt.get("auto") and not self.no_popup:
+            if errors and not updated and not installed:
+                messagebox.showwarning("GitHub 插件更新", msg, parent=self.root)
+            else:
+                messagebox.showinfo("GitHub 插件更新", msg, parent=self.root)
 
     def _on_plugin_select(self, _e=None) -> None:
         fn = self._plugin_selected_filename()
