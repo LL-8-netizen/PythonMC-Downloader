@@ -1,9 +1,21 @@
 maintenance-message: "&c服务器正在维护中，请稍后再加入。"
 auto-broadcast: true
 interval-seconds: 300
+# 服主名单（可选）：填玩家名或 UUID，除 4 级 OP 外额外认定为服主
+owners: []
+smart:
+  enabled: true
+  auto-save: true
+  auto-save-seconds: 600
+  auto-clean-drops: true
+  clear-drops-threshold: 150
+  clean-interval-seconds: 120
+  low-tps-threshold: 14.0
 tips:
-  - "&e输入 &b/fun &e可以查看趣味玩法菜单！"
-  - "&e新手可以输入 &b/shop &e打开交易商店，输入 &b/money &e查看金币。"
+  - "&e按 &b/b &e打开功能菜单：交易系统、有趣功能、管理员面板、服主面板都在里面！"
+  - "&e新手可以输入 &b/shop &e打开交易中心，输入 &b/ah &e打开拍卖行，输入 &b/money &e查看金币。"
+  - "&e输入 &b/fun &e打开趣味玩法菜单，16 种好玩功能等你体验！"
   - "&e喜欢对战？输入 &b/pvp &e查看 PVP 战绩和套装。"
-  - "&e管理员可以使用 &b/staff &e打开管理员工具箱。"
+  - "&e管理员可以使用 &b/staff &e打开管理员工具箱，还可以领取管理员神装。"
+  - "&e服主输入 &b/sg menu &e打开服主面板，可以添加或移除管理员、智能诊断服务器。"
   - "&e服务器维护期间普通玩家暂时无法加入，请关注公告。"

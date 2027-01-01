@@ -14,12 +14,14 @@ import org.bukkit.ChatColor;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
@@ -129,6 +131,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         guiActions.put(14, "vanish");
         guiActions.put(15, "clear");
         guiActions.put(16, "time");
+        guiActions.put(17, "kit");
         guiActions.put(19, "weather");
         guiActions.put(20, "save");
         guiActions.put(21, "close");
@@ -160,6 +163,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         inv.setItem(14, button(icon("EYE_OF_ENDER", "EYE_OF_ENDER", "ENDER_EYE", "SLIME_BALL"), ChatColor.LIGHT_PURPLE + "切换隐身", ChatColor.GRAY + "对其他玩家隐藏自己"));
         inv.setItem(15, button(icon("LAVA_BUCKET", "LAVA_BUCKET", "BUCKET"), ChatColor.RED + "清理背包", ChatColor.GRAY + "清空自己的整个背包"));
         inv.setItem(16, button(icon("CLOCK", "CLOCK", "WATCH"), ChatColor.GOLD + "切换白天 / 夜晚", ChatColor.GRAY + "快速调整世界时间"));
+        inv.setItem(17, button(icon("NETHERITE_CHESTPLATE", "NETHERITE_CHESTPLATE", "DIAMOND_CHESTPLATE"), ChatColor.RED + "" + ChatColor.BOLD + "管理员神装", ChatColor.GRAY + "领取一整套管理员专属神装", ChatColor.GRAY + "神剑 / 神弓 / 神镐 / 全套附魔盔甲 / 补给"));
         inv.setItem(19, button(icon("WATER_BUCKET", "WATER_BUCKET", "BUCKET"), ChatColor.BLUE + "切换晴天 / 雨天", ChatColor.GRAY + "快速调整世界天气"));
         inv.setItem(20, button(icon("BOOK", "BOOK"), ChatColor.GREEN + "保存世界", ChatColor.GRAY + "执行 save-all 保存全部世界"));
         inv.setItem(21, button(icon("BARRIER", "BARRIER"), ChatColor.DARK_GRAY + "关闭菜单", ChatColor.GRAY + "关闭管理员工具箱"));
@@ -251,7 +255,89 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         } else if (action.equals("save")) {
             Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all");
             actor.sendMessage(PREFIX + ChatColor.GREEN + "已执行 save-all 保存世界。");
+        } else if (action.equals("kit")) {
+            giveAdminKit(target);
+            actor.sendMessage(PREFIX + ChatColor.GREEN + "已发放管理员神装给 " + target.getName() + "。");
+            target.sendMessage(PREFIX + ChatColor.GOLD + "管理员神装已发放到背包。");
         }
+    }
+
+    private static Enchantment ench(String key) {
+        try {
+            Enchantment e = Enchantment.getByKey(NamespacedKey.minecraft(key));
+            if (e != null) {
+                return e;
+            }
+            if (key.equals("sweeping")) {
+                return Enchantment.getByKey(NamespacedKey.minecraft("sweeping_edge"));
+            }
+            if (key.equals("sweeping_edge")) {
+                return Enchantment.getByKey(NamespacedKey.minecraft("sweeping"));
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static ItemStack kitItem(String fallbackId, String name, boolean unbreakable, String... keyLevels) {
+        ItemStack item = icon(fallbackId, fallbackId);
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(name);
+            for (String pair : keyLevels) {
+                String[] parts = pair.split(":");
+                if (parts.length != 2) {
+                    continue;
+                }
+                Enchantment e = ench(parts[0]);
+                if (e == null) {
+                    continue;
+                }
+                int level = 1;
+                try {
+                    level = Integer.parseInt(parts[1]);
+                } catch (Exception ignored) {
+                }
+                meta.addEnchant(e, level, true);
+            }
+            if (unbreakable) {
+                try {
+                    meta.setUnbreakable(true);
+                } catch (Throwable ignored) {
+                }
+            }
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    private static void giveKitItem(Player p, ItemStack item) {
+        HashMap<Integer, ItemStack> left = p.getInventory().addItem(item);
+        for (ItemStack it : left.values()) {
+            p.getWorld().dropItemNaturally(p.getLocation(), it);
+        }
+    }
+
+    private void giveAdminKit(Player p) {
+        giveKitItem(p, kitItem("NETHERITE_HELMET", ChatColor.RED + "管理员神盔", true,
+                "protection:4", "unbreaking:3", "respiration:3", "aqua_affinity:1", "thorns:3"));
+        giveKitItem(p, kitItem("NETHERITE_CHESTPLATE", ChatColor.RED + "管理员神甲", true,
+                "protection:4", "unbreaking:3", "thorns:3"));
+        giveKitItem(p, kitItem("NETHERITE_LEGGINGS", ChatColor.RED + "管理员神腿", true,
+                "protection:4", "unbreaking:3"));
+        giveKitItem(p, kitItem("NETHERITE_BOOTS", ChatColor.RED + "管理员神靴", true,
+                "protection:4", "unbreaking:3", "feather_falling:4", "depth_strider:3"));
+        giveKitItem(p, kitItem("DIAMOND_SWORD", ChatColor.RED + "" + ChatColor.BOLD + "管理员神剑", true,
+                "sharpness:5", "fire_aspect:2", "looting:3", "knockback:2", "sweeping:3", "unbreaking:3", "mending:1"));
+        giveKitItem(p, kitItem("BOW", ChatColor.RED + "" + ChatColor.BOLD + "管理员神弓", true,
+                "power:5", "infinity:1", "flame:1", "punch:2", "unbreaking:3"));
+        giveKitItem(p, kitItem("DIAMOND_PICKAXE", ChatColor.RED + "" + ChatColor.BOLD + "管理员神镐", true,
+                "efficiency:5", "fortune:3", "unbreaking:3", "mending:1"));
+        ItemStack gapple = new ItemStack(icon("GOLDEN_APPLE", "GOLDEN_APPLE").getType(), 16);
+        giveKitItem(p, gapple);
+        giveKitItem(p, new ItemStack(icon("ENDER_PEARL", "ENDER_PEARL").getType(), 16));
+        giveKitItem(p, new ItemStack(icon("TOTEM_OF_UNDYING", "TOTEM_OF_UNDYING", "GOLDEN_APPLE").getType(), 2));
+        giveKitItem(p, new ItemStack(icon("COOKED_BEEF", "COOKED_BEEF", "BREAD").getType(), 64));
     }
 
     private void heal(Player p) {
@@ -383,6 +469,15 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
             sender.sendMessage(PREFIX + ChatColor.GREEN + "已执行 save-all 保存世界。");
             return true;
         }
+        if (sub.equals("kit")) {
+            Player t = resolveTarget(sender, args, 1);
+            if (t != null) {
+                giveAdminKit(t);
+                sender.sendMessage(PREFIX + ChatColor.GREEN + "已发放管理员神装给 " + t.getName() + "。");
+                t.sendMessage(PREFIX + ChatColor.GOLD + "管理员神装已发放到背包。");
+            }
+            return true;
+        }
         if (sub.equals("whois")) {
             Player t = resolveTarget(sender, args, 1);
             if (t == null) {
@@ -435,6 +530,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         sender.sendMessage(ChatColor.GRAY + "/staff vanish" + ChatColor.DARK_GRAY + "  隐身开关");
         sender.sendMessage(ChatColor.GRAY + "/staff whois [玩家]" + ChatColor.DARK_GRAY + "  查看玩家信息");
         sender.sendMessage(ChatColor.GRAY + "/staff invsee <玩家>" + ChatColor.DARK_GRAY + "  查看并整理玩家背包");
+        sender.sendMessage(ChatColor.GRAY + "/staff kit [玩家]" + ChatColor.DARK_GRAY + "  发放管理员神装");
         sender.sendMessage(ChatColor.GRAY + "/staff day|night|sun|rain|thunder|save");
     }
 
@@ -442,7 +538,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> out = new ArrayList<String>();
         if (args.length == 1) {
-            String[] subs = new String[] {"menu", "heal", "feed", "fly", "god", "vanish", "whois", "invsee", "day", "night", "sun", "rain", "thunder", "save", "help"};
+            String[] subs = new String[] {"menu", "heal", "feed", "fly", "god", "vanish", "whois", "invsee", "day", "night", "sun", "rain", "thunder", "save", "kit", "help"};
             String pre = args[0].toLowerCase(Locale.ENGLISH);
             for (String s : subs) {
                 if (s.startsWith(pre)) {
@@ -452,7 +548,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         } else if (args.length == 2) {
             String sub = args[0].toLowerCase(Locale.ENGLISH);
             if (sub.equals("heal") || sub.equals("feed") || sub.equals("fly") || sub.equals("god")
-                    || sub.equals("whois") || sub.equals("invsee")) {
+                    || sub.equals("whois") || sub.equals("invsee") || sub.equals("kit")) {
                 String pre = args[1].toLowerCase(Locale.ENGLISH);
                 for (Player p : Bukkit.getOnlinePlayers()) {
                     if (p.getName().toLowerCase(Locale.ENGLISH).startsWith(pre)) {

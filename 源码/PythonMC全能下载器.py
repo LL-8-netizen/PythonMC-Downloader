@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.7.5.0"
+APP_VERSION = "1.8.2.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -9897,7 +9897,7 @@ class PythonMCApp:
         b.grid_rowconfigure(2, weight=1)
         tk.Label(b, text="PythonMC 内置服务器插件", font=(FONT_FAMILY, 10, "bold"), fg=C["text"],
                  bg=C["panel"], anchor="w").grid(row=0, column=0, sticky="ew")
-        tk.Label(b, text="交易 / PVP / 地形 / 管理员 / 管家 / 趣味 / 幸运方块 · 安装后重启服务端生效",
+        tk.Label(b, text="交易 / PVP / 地形 / 管理员 / 管家 / 趣味 / 幸运方块 / 功能菜单 · 安装后重启服务端生效",
                  font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left",
                  wraplength=580).grid(row=1, column=0, sticky="ew", pady=(1, 4))
 

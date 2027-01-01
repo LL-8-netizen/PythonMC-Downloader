@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PythonMC 全能下载器 v1.7.5.0 局域网共享服务器。
+"""PythonMC 全能下载器 v1.8.2.0 局域网共享服务器。
 
 功能：
 - 在启动器内一键开启局域网 HTTP 服务器（默认端口 1000，监听 0.0.0.0）；
@@ -32,7 +32,7 @@ from pathlib import Path
 from socketserver import ThreadingMixIn
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-LAN_VERSION = "1.7.5.0"
+LAN_VERSION = "1.8.2.0"
 DEFAULT_LAN_PORT = 1000
 SKIN_PACK_NAME = "PythonMC自定义皮肤.zip"
 CHUNK = 256 * 1024

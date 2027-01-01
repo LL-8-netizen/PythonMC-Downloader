@@ -1,6 +1,6 @@
 name: PythonMCLuckyBlock
 main: cn.pymc.luckyblock.PythonMCLuckyBlock
-version: 1.7.4
+version: 1.8.2
 api-version: 1.20
 author: PythonMC
 description: PythonMC 幸运方块 - 挖开随机触发奖励、烟花、弹飞或怪物惊喜

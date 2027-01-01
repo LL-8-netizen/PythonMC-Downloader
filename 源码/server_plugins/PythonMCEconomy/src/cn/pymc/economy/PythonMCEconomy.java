@@ -1,29 +1,33 @@
 package cn.pymc.economy;
 
 import java.io.File;
+import java.io.IOException;
 import java.text.DecimalFormat;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
@@ -31,27 +35,32 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
 
 /**
- * PythonMC 交易系统：金币余额、玩家转账、交易商店、出售物品。
+ * PythonMC 交易系统：金币、商店、玩家寄售拍卖行、系统珍品（附魔书 / 附魔物品 / 特殊道具）。
  */
 public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabCompleter, Listener {
 
     private static final String PREFIX = ChatColor.GOLD + "[交易] " + ChatColor.RESET;
+    private static final String CURRENCY = "金币";
+    private static final double SHOP_MULTIPLIER = 0.6;
+    private static final int AUCTION_PAGE_SIZE = 36;
+    private static final int MY_AUCTION_PAGE_SIZE = 45;
 
-    private final Map<UUID, Double> balances = new HashMap<UUID, Double>();
-    private final Map<Integer, ShopEntry> shopSlots = new LinkedHashMap<Integer, ShopEntry>();
-    private final DecimalFormat fmt = new DecimalFormat("0.##");
     private File dataFile;
+    private File auctionFile;
+    private final Map<UUID, Double> balances = new HashMap<UUID, Double>();
+    private final Map<Integer, ShopEntry> shopSlots = new HashMap<Integer, ShopEntry>();
+    private final List<AuctionListing> listings = new ArrayList<AuctionListing>();
+    private final List<ServerOffer> serverOffers = new ArrayList<ServerOffer>();
+    private final Map<UUID, PriceHolder> pricing = new HashMap<UUID, PriceHolder>();
+    private final DecimalFormat fmt = new DecimalFormat("#,##0.##");
 
+    // ------------------------------------------------------------------
+    // 数据结构
+    // ------------------------------------------------------------------
     private static class ShopEntry {
-        final Material material;
-        final double price;
-        final String name;
-
-        ShopEntry(Material material, double price, String name) {
-            this.material = material;
-            this.price = price;
-            this.name = name;
-        }
+        Material material;
+        double price;
+        String name;
     }
 
     private static class ShopHolder implements InventoryHolder {
@@ -67,437 +76,251 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
         }
     }
 
+    private static class HubHolder implements InventoryHolder {
+        private Inventory inventory;
+
+        void setInventory(Inventory inventory) {
+            this.inventory = inventory;
+        }
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
+
+    private static class AuctionHolder implements InventoryHolder {
+        private Inventory inventory;
+        String category = "all";
+        int page = 0;
+        List<AuctionOffer> offers = new ArrayList<AuctionOffer>();
+
+        void setInventory(Inventory inventory) {
+            this.inventory = inventory;
+        }
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
+
+    private static class MyAuctionHolder implements InventoryHolder {
+        private Inventory inventory;
+        int page = 0;
+        List<AuctionListing> items = new ArrayList<AuctionListing>();
+
+        void setInventory(Inventory inventory) {
+            this.inventory = inventory;
+        }
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
+
+    private static class PriceHolder implements InventoryHolder {
+        private Inventory inventory;
+        ItemStack item;
+        double price = 500.0;
+        boolean finished = false;
+        UUID owner;
+
+        void setInventory(Inventory inventory) {
+            this.inventory = inventory;
+        }
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
+
+    private static class AuctionListing {
+        String id;
+        UUID seller;
+        String sellerName;
+        ItemStack item;
+        double price;
+    }
+
+    private static class ServerOffer {
+        String id;
+        String category;
+        ItemStack item;
+        double price;
+        String label;
+    }
+
+    private static class AuctionOffer {
+        String id;
+        boolean server;
+        String sellerName;
+        UUID seller;
+        UUID listingSeller;
+        ItemStack item;
+        double price;
+        String label;
+        AuctionListing listing;
+    }
+
+    // ------------------------------------------------------------------
+    // 生命周期
+    // ------------------------------------------------------------------
     @Override
     public void onEnable() {
-        saveDefaultConfig();
+        dataFile = new File(getDataFolder(), "balances.yml");
+        auctionFile = new File(getDataFolder(), "auctions.yml");
         if (!getDataFolder().exists()) {
             getDataFolder().mkdirs();
         }
-        dataFile = new File(getDataFolder(), "balances.yml");
         loadBalances();
-        buildShop();
-        bind("money");
-        bind("pay");
-        bind("shop");
-        bind("sell");
-        bind("eco");
-        getServer().getPluginManager().registerEvents(this, this);
-        getLogger().info("交易系统已加载：/money /pay /shop /sell /eco");
-    }
-
-    private void bind(String name) {
-        if (getCommand(name) != null) {
-            getCommand(name).setExecutor(this);
-            getCommand(name).setTabCompleter(this);
+        loadAuctions();
+        setupShop();
+        buildServerOffers();
+        if (getCommand("shop") != null) {
+            getCommand("shop").setExecutor(this);
         }
+        if (getCommand("sell") != null) {
+            getCommand("sell").setExecutor(this);
+        }
+        if (getCommand("money") != null) {
+            getCommand("money").setExecutor(this);
+        }
+        if (getCommand("pay") != null) {
+            getCommand("pay").setExecutor(this);
+        }
+        if (getCommand("eco") != null) {
+            getCommand("eco").setExecutor(this);
+        }
+        if (getCommand("auction") != null) {
+            getCommand("auction").setExecutor(this);
+            getCommand("auction").setTabCompleter(this);
+        }
+        getServer().getPluginManager().registerEvents(this, this);
+        getLogger().info("交易系统已加载：/shop 交易中心，/ah 拍卖行");
     }
 
     @Override
     public void onDisable() {
         saveBalances();
+        saveAuctions();
     }
 
-    private double startBalance() {
-        return getConfig().getDouble("start-balance", 500.0);
-    }
-
-    private String currency() {
-        return getConfig().getString("currency", "金币");
-    }
-
-    private String money(double value) {
-        return fmt.format(value) + " " + currency();
-    }
-
+    // ------------------------------------------------------------------
+    // 余额存储
+    // ------------------------------------------------------------------
     private void loadBalances() {
         balances.clear();
-        if (dataFile == null || !dataFile.isFile()) {
+        if (!dataFile.exists()) {
             return;
         }
-        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(dataFile);
-        ConfigurationSection sec = yaml.getConfigurationSection("balances");
+        YamlConfiguration cfg = YamlConfiguration.loadConfiguration(dataFile);
+        ConfigurationSection sec = cfg.getConfigurationSection("balances");
         if (sec == null) {
             return;
         }
         for (String key : sec.getKeys(false)) {
             try {
-                balances.put(UUID.fromString(key), sec.getDouble(key, startBalance()));
+                balances.put(UUID.fromString(key), sec.getDouble(key));
             } catch (Exception ignored) {
             }
         }
     }
 
     private void saveBalances() {
-        if (dataFile == null) {
-            return;
+        YamlConfiguration cfg = new YamlConfiguration();
+        for (Map.Entry<UUID, Double> e : balances.entrySet()) {
+            cfg.set("balances." + e.getKey().toString(), e.getValue());
         }
         try {
-            if (!getDataFolder().exists()) {
-                getDataFolder().mkdirs();
-            }
-            YamlConfiguration yaml = new YamlConfiguration();
-            for (Map.Entry<UUID, Double> e : balances.entrySet()) {
-                yaml.set("balances." + e.getKey().toString(), e.getValue());
-            }
-            yaml.save(dataFile);
-        } catch (Exception ex) {
-            getLogger().warning("保存金币数据失败：" + ex.getMessage());
+            cfg.save(dataFile);
+        } catch (IOException ex) {
+            getLogger().warning("保存 balances.yml 失败: " + ex.getMessage());
         }
     }
 
     private double getBalance(UUID id) {
         Double v = balances.get(id);
-        if (v == null) {
-            v = startBalance();
-            balances.put(id, v);
-        }
-        return v;
+        return v == null ? 0.0 : v.doubleValue();
     }
 
     private void setBalance(UUID id, double value) {
-        balances.put(id, Math.max(0.0, value));
+        if (value < 0) {
+            value = 0;
+        }
+        balances.put(id, value);
     }
 
-    private void buildShop() {
-        shopSlots.clear();
-        String[] rows = new String[] {
-                "WHEAT:8:小麦", "BREAD:16:面包", "APPLE:12:苹果", "COOKED_BEEF:20:牛排",
-                "IRON_INGOT:35:铁锭", "GOLD_INGOT:45:金锭", "EMERALD:120:绿宝石",
-                "DIAMOND:180:钻石", "GOLDEN_APPLE:150:金苹果", "ENDER_PEARL:80:末影珍珠"
-        };
-        int[] slots = new int[] {10, 11, 12, 13, 14, 15, 16, 21, 22, 23};
-        for (int i = 0; i < rows.length && i < slots.length; i++) {
-            String[] parts = rows[i].split(":");
-            Material m = Material.matchMaterial(parts[0]);
-            if (m == null) {
-                continue;
-            }
-            double price;
-            try {
-                price = Double.parseDouble(parts[1]);
-            } catch (Exception e) {
-                continue;
-            }
-            shopSlots.put(slots[i], new ShopEntry(m, price, parts[2]));
-        }
-    }
-
-    private ItemStack makeShopItem(ShopEntry entry) {
-        ItemStack item = new ItemStack(entry.material, 1);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(ChatColor.YELLOW + entry.name);
-            List<String> lore = new ArrayList<String>();
-            lore.add(ChatColor.GRAY + "价格：" + ChatColor.GOLD + money(entry.price));
-            lore.add(ChatColor.GREEN + "左键购买 1 个（Shift 买 16 个）");
-            lore.add(ChatColor.AQUA + "右键出售 1 个");
-            meta.setLore(lore);
-            item.setItemMeta(meta);
-        }
-        return item;
-    }
-
-    private Inventory createShop() {
-        ShopHolder holder = new ShopHolder();
-        Inventory inv = Bukkit.createInventory(holder, 27, ChatColor.DARK_GREEN + "交易商店");
-        holder.setInventory(inv);
-        Material pane = Material.matchMaterial("GRAY_STAINED_GLASS_PANE");
-        if (pane == null) {
-            pane = Material.matchMaterial("STAINED_GLASS_PANE");
-        }
-        if (pane != null) {
-            ItemStack filler = new ItemStack(pane, 1);
-            ItemMeta fm = filler.getItemMeta();
-            if (fm != null) {
-                fm.setDisplayName(" ");
-                filler.setItemMeta(fm);
-            }
-            for (int i = 0; i < inv.getSize(); i++) {
-                inv.setItem(i, filler);
-            }
-        }
-        for (Map.Entry<Integer, ShopEntry> e : shopSlots.entrySet()) {
-            inv.setItem(e.getKey(), makeShopItem(e.getValue()));
-        }
-        return inv;
-    }
-
-    private int countMaterial(Player p, Material material) {
-        int count = 0;
-        for (int i = 0; i < 36; i++) {
-            ItemStack it = p.getInventory().getItem(i);
-            if (it != null && it.getType() == material) {
-                count += it.getAmount();
-            }
-        }
-        return count;
-    }
-
-    private void buy(Player p, ShopEntry entry, int qty) {
-        double cost = entry.price * qty;
-        double bal = getBalance(p.getUniqueId());
-        if (bal + 0.0001 < cost) {
-            p.sendMessage(PREFIX + ChatColor.RED + "余额不足，需要 " + money(cost) + "，当前 " + money(bal) + "。");
-            return;
-        }
-        ItemStack give = new ItemStack(entry.material, qty);
-        HashMap<Integer, ItemStack> left = p.getInventory().addItem(give);
-        if (!left.isEmpty()) {
-            for (ItemStack it : left.values()) {
-                p.getInventory().removeItem(it);
-            }
-            p.sendMessage(PREFIX + ChatColor.RED + "背包空间不足，无法购买。");
-            return;
-        }
-        setBalance(p.getUniqueId(), bal - cost);
-        p.sendMessage(PREFIX + ChatColor.GREEN + "购买 " + entry.name + " x" + qty + "，花费 " + money(cost) + "，余额 " + money(bal - cost) + "。");
-    }
-
-    private void sellFromInventory(Player p, ShopEntry entry, int qty) {
-        int have = countMaterial(p, entry.material);
-        int n = Math.min(qty, have);
-        if (n <= 0) {
-            p.sendMessage(PREFIX + ChatColor.RED + "背包里没有 " + entry.name + "。");
-            return;
-        }
-        p.getInventory().removeItem(new ItemStack(entry.material, n));
-        double gain = entry.price * n;
-        double bal = getBalance(p.getUniqueId()) + gain;
-        setBalance(p.getUniqueId(), bal);
-        p.sendMessage(PREFIX + ChatColor.GREEN + "出售 " + entry.name + " x" + n + "，获得 " + money(gain) + "，余额 " + money(bal) + "。");
-    }
-
-    @EventHandler
-    public void onClick(InventoryClickEvent e) {
-        Inventory top = e.getView().getTopInventory();
-        if (top == null || !(top.getHolder() instanceof ShopHolder)) {
-            return;
-        }
-        e.setCancelled(true);
-        if (!(e.getWhoClicked() instanceof Player)) {
-            return;
-        }
-        int raw = e.getRawSlot();
-        if (raw < 0 || raw >= top.getSize()) {
-            return;
-        }
-        ShopEntry entry = shopSlots.get(raw);
-        if (entry == null) {
-            return;
-        }
-        Player p = (Player) e.getWhoClicked();
-        if (e.isRightClick()) {
-            sellFromInventory(p, entry, 1);
-        } else {
-            buy(p, entry, e.isShiftClick() ? 16 : 1);
-        }
-    }
-
-    @EventHandler
-    public void onJoin(PlayerJoinEvent e) {
-        UUID id = e.getPlayer().getUniqueId();
-        if (!balances.containsKey(id)) {
-            double start = startBalance();
-            balances.put(id, start);
-            saveBalances();
-            e.getPlayer().sendMessage(PREFIX + ChatColor.GREEN + "欢迎！已发放初始资金 " + money(start) + "。");
-        }
-    }
-
-    @Override
-    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        String name = command.getName().toLowerCase();
-        if (name.equals("money")) {
-            return cmdMoney(sender, args);
-        }
-        if (name.equals("pay")) {
-            return cmdPay(sender, args);
-        }
-        if (name.equals("shop")) {
-            if (!(sender instanceof Player)) {
-                sender.sendMessage(PREFIX + "只有玩家可以打开交易商店。");
-                return true;
-            }
-            ((Player) sender).openInventory(createShop());
-            return true;
-        }
-        if (name.equals("sell")) {
-            return cmdSell(sender, args);
-        }
-        if (name.equals("eco")) {
-            return cmdEco(sender, args);
-        }
-        return false;
-    }
-
-    private boolean cmdMoney(CommandSender sender, String[] args) {
-        if (args.length >= 1) {
-            OfflineLookup lookup = findPlayer(args[0]);
-            if (lookup == null) {
-                sender.sendMessage(PREFIX + ChatColor.RED + "找不到玩家：" + args[0]);
-                return true;
-            }
-            sender.sendMessage(PREFIX + ChatColor.YELLOW + lookup.name + " 的余额：" + money(getBalance(lookup.uuid)));
-            return true;
-        }
-        if (!(sender instanceof Player)) {
-            sender.sendMessage(PREFIX + "用法：/money <玩家>");
-            return true;
-        }
-        Player p = (Player) sender;
-        p.sendMessage(PREFIX + ChatColor.YELLOW + "你的余额：" + money(getBalance(p.getUniqueId())));
-        return true;
-    }
-
-    private boolean cmdPay(CommandSender sender, String[] args) {
-        if (!(sender instanceof Player)) {
-            sender.sendMessage(PREFIX + "只有玩家可以使用 /pay。");
-            return true;
-        }
-        if (args.length < 2) {
-            sender.sendMessage(PREFIX + "用法：/pay <玩家> <金额>");
-            return true;
-        }
-        Player p = (Player) sender;
-        Player target = Bukkit.getPlayerExact(args[0]);
-        if (target == null) {
-            p.sendMessage(PREFIX + ChatColor.RED + "玩家 " + args[0] + " 不在线。");
-            return true;
-        }
-        if (target.getUniqueId().equals(p.getUniqueId())) {
-            p.sendMessage(PREFIX + ChatColor.RED + "不能给自己转账。");
-            return true;
-        }
-        double amount = parseAmount(args[1]);
-        if (amount <= 0) {
-            p.sendMessage(PREFIX + ChatColor.RED + "金额必须是大于 0 的数字。");
-            return true;
-        }
-        double bal = getBalance(p.getUniqueId());
+    private boolean take(UUID id, double amount) {
+        double bal = getBalance(id);
         if (bal + 0.0001 < amount) {
-            p.sendMessage(PREFIX + ChatColor.RED + "余额不足，当前 " + money(bal) + "。");
-            return true;
+            return false;
         }
-        setBalance(p.getUniqueId(), bal - amount);
-        double tbal = getBalance(target.getUniqueId()) + amount;
-        setBalance(target.getUniqueId(), tbal);
-        p.sendMessage(PREFIX + ChatColor.GREEN + "已转账给 " + target.getName() + "：" + money(amount) + "，余额 " + money(bal - amount) + "。");
-        target.sendMessage(PREFIX + ChatColor.GREEN + "收到来自 " + p.getName() + " 的转账：" + money(amount) + "，余额 " + money(tbal) + "。");
+        setBalance(id, bal - amount);
         return true;
     }
 
-    private boolean cmdSell(CommandSender sender, String[] args) {
-        if (!(sender instanceof Player)) {
-            sender.sendMessage(PREFIX + "只有玩家可以出售物品。");
-            return true;
+    private void add(UUID id, double amount) {
+        if (amount <= 0) {
+            return;
         }
-        Player p = (Player) sender;
-        if (args.length == 0) {
-            p.sendMessage(PREFIX + "用法：/sell hand [数量] 或 /sell all");
-            return true;
-        }
-        if (args[0].equalsIgnoreCase("all")) {
-            double total = 0.0;
-            int sold = 0;
-            for (int i = 0; i < 36; i++) {
-                ItemStack it = p.getInventory().getItem(i);
-                if (it == null) {
-                    continue;
-                }
-                double price = priceOf(it.getType());
-                if (price <= 0) {
-                    continue;
-                }
-                total += price * it.getAmount();
-                sold += it.getAmount();
-                p.getInventory().setItem(i, null);
-            }
-            if (sold <= 0) {
-                p.sendMessage(PREFIX + ChatColor.YELLOW + "背包里没有商店收购的物品。");
-                return true;
-            }
-            double bal = getBalance(p.getUniqueId()) + total;
-            setBalance(p.getUniqueId(), bal);
-            p.sendMessage(PREFIX + ChatColor.GREEN + "已出售 " + sold + " 件物品，获得 " + money(total) + "，余额 " + money(bal) + "。");
-            return true;
-        }
-        if (args[0].equalsIgnoreCase("hand")) {
-            ItemStack hand = p.getInventory().getItemInMainHand();
-            if (hand == null || hand.getType() == Material.AIR) {
-                p.sendMessage(PREFIX + ChatColor.RED + "你手里没有物品。");
-                return true;
-            }
-            double price = priceOf(hand.getType());
-            if (price <= 0) {
-                p.sendMessage(PREFIX + ChatColor.RED + "商店不收购 " + hand.getType().name() + "。");
-                return true;
-            }
-            int amount = hand.getAmount();
-            if (args.length >= 2) {
-                amount = parseInt(args[1], -1);
-                if (amount <= 0) {
-                    p.sendMessage(PREFIX + ChatColor.RED + "数量无效。");
-                    return true;
-                }
-                amount = Math.min(amount, hand.getAmount());
-            }
-            double gain = price * amount;
-            if (amount >= hand.getAmount()) {
-                p.getInventory().setItemInMainHand(null);
-            } else {
-                hand.setAmount(hand.getAmount() - amount);
-                p.getInventory().setItemInMainHand(hand);
-            }
-            double bal = getBalance(p.getUniqueId()) + gain;
-            setBalance(p.getUniqueId(), bal);
-            p.sendMessage(PREFIX + ChatColor.GREEN + "出售 " + amount + " 个物品，获得 " + money(gain) + "，余额 " + money(bal) + "。");
-            return true;
-        }
-        p.sendMessage(PREFIX + "用法：/sell hand [数量] 或 /sell all");
-        return true;
+        setBalance(id, getBalance(id) + amount);
     }
 
-    private boolean cmdEco(CommandSender sender, String[] args) {
-        if (!sender.hasPermission("pythonmc.economy.admin")) {
-            sender.sendMessage(PREFIX + ChatColor.RED + "你没有权限使用该命令。");
-            return true;
+    private String money(double value) {
+        return fmt.format(value) + " " + CURRENCY;
+    }
+
+    private double parseAmount(String raw) {
+        try {
+            return Double.parseDouble(raw.replace(",", "").trim());
+        } catch (Exception ex) {
+            return -1;
         }
-        if (args.length < 3) {
-            sender.sendMessage(PREFIX + "用法：/eco <give|take|set> <玩家> <金额>");
-            return true;
+    }
+
+    // ------------------------------------------------------------------
+    // 商店
+    // ------------------------------------------------------------------
+    private Material mat(String name, String fallback) {
+        Material m = Material.matchMaterial(name);
+        if (m == null) {
+            m = Material.matchMaterial(fallback);
         }
-        String op = args[0].toLowerCase();
-        if (!op.equals("give") && !op.equals("take") && !op.equals("set")) {
-            sender.sendMessage(PREFIX + "用法：/eco <give|take|set> <玩家> <金额>");
-            return true;
+        return m == null ? Material.PAPER : m;
+    }
+
+    private void setupShop() {
+        shopSlots.clear();
+        Object[][] entries = new Object[][] {
+            {"WHEAT", 8.0, "小麦"}, {"BREAD", 16.0, "面包"}, {"APPLE", 12.0, "苹果"},
+            {"COOKED_BEEF", 20.0, "牛排"}, {"COOKED_PORKCHOP", 18.0, "熟猪排"}, {"GOLDEN_APPLE", 150.0, "金苹果"},
+            {"CARROT", 6.0, "胡萝卜"}, {"POTATO", 6.0, "马铃薯"},
+            {"IRON_INGOT", 35.0, "铁锭"}, {"GOLD_INGOT", 45.0, "金锭"}, {"EMERALD", 120.0, "绿宝石"},
+            {"DIAMOND", 180.0, "钻石"}, {"COAL", 10.0, "煤炭"}, {"REDSTONE", 15.0, "红石粉"},
+            {"LAPIS_LAZULI", 20.0, "青金石"}, {"QUARTZ", 30.0, "下界石英"}, {"COPPER_INGOT", 25.0, "铜锭"},
+            {"AMETHYST_SHARD", 40.0, "紫水晶碎片"}, {"ENDER_PEARL", 80.0, "末影珍珠"},
+            {"BLAZE_ROD", 60.0, "烈焰棒"}, {"GUNPOWDER", 30.0, "火药"}, {"STRING", 12.0, "线"},
+            {"LEATHER", 25.0, "皮革"}, {"BONE", 15.0, "骨头"}, {"SLIME_BALL", 20.0, "粘液球"},
+            {"EXPERIENCE_BOTTLE", 90.0, "附魔之瓶"}, {"FIREWORK_ROCKET", 40.0, "烟花火箭"},
+            {"HAY_BLOCK", 70.0, "干草块"},
+        };
+        int[] slots = new int[] {10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25,
+                28, 29, 30, 31, 32, 33, 34, 37, 38, 39, 40, 41, 42, 43};
+        int n = Math.min(entries.length, slots.length);
+        for (int i = 0; i < n; i++) {
+            Material material = Material.matchMaterial((String) entries[i][0]);
+            if (material == null) {
+                continue;
+            }
+            ShopEntry entry = new ShopEntry();
+            entry.material = material;
+            entry.price = ((Double) entries[i][1]).doubleValue();
+            entry.name = (String) entries[i][2];
+            shopSlots.put(Integer.valueOf(slots[i]), entry);
         }
-        OfflineLookup target = findPlayer(args[1]);
-        if (target == null) {
-            sender.sendMessage(PREFIX + ChatColor.RED + "找不到玩家：" + args[1]);
-            return true;
-        }
-        double amount = parseAmount(args[2]);
-        if (amount < 0) {
-            sender.sendMessage(PREFIX + ChatColor.RED + "金额无效。");
-            return true;
-        }
-        double current = getBalance(target.uuid);
-        double next;
-        if (op.equals("give")) {
-            next = current + amount;
-        } else if (op.equals("take")) {
-            next = Math.max(0.0, current - amount);
-        } else {
-            next = amount;
-        }
-        setBalance(target.uuid, next);
-        saveBalances();
-        sender.sendMessage(PREFIX + ChatColor.GREEN + "已将 " + target.name + " 的余额设置为 " + money(next) + "。");
-        Player online = Bukkit.getPlayer(target.uuid);
-        if (online != null && !online.equals(sender)) {
-            online.sendMessage(PREFIX + ChatColor.YELLOW + "管理员调整了你的余额，当前：" + money(next));
-        }
-        return true;
     }
 
     private double priceOf(Material material) {
@@ -506,85 +329,1248 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
                 return e.price;
             }
         }
-        return 0.0;
+        return -1;
     }
 
-    private static double parseAmount(String raw) {
-        try {
-            double v = Double.parseDouble(raw);
-            return v >= 0 ? v : -1.0;
-        } catch (Exception e) {
-            return -1.0;
-        }
-    }
-
-    private static int parseInt(String raw, int fallback) {
-        try {
-            return Integer.parseInt(raw);
-        } catch (Exception e) {
-            return fallback;
-        }
-    }
-
-    private static class OfflineLookup {
-        final UUID uuid;
-        final String name;
-
-        OfflineLookup(UUID uuid, String name) {
-            this.uuid = uuid;
-            this.name = name;
-        }
-    }
-
-    private OfflineLookup findPlayer(String name) {
-        Player online = Bukkit.getPlayerExact(name);
-        if (online != null) {
-            return new OfflineLookup(online.getUniqueId(), online.getName());
-        }
-        for (Player p : Bukkit.getOnlinePlayers()) {
-            if (p.getName().equalsIgnoreCase(name)) {
-                return new OfflineLookup(p.getUniqueId(), p.getName());
+    private String shopNameOf(Material material) {
+        for (ShopEntry e : shopSlots.values()) {
+            if (e.material == material) {
+                return e.name;
             }
         }
-        org.bukkit.OfflinePlayer off = Bukkit.getOfflinePlayer(name);
-        if (off == null || (off.getName() == null && !off.hasPlayedBefore())) {
+        return material.name();
+    }
+
+    private ItemStack pane(Material material, String name) {
+        ItemStack item = new ItemStack(material, 1);
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(name);
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    private ItemStack button(Material material, String name, List<String> lore) {
+        ItemStack item = new ItemStack(material, 1);
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(name);
+            if (lore != null) {
+                meta.setLore(lore);
+            }
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    private List<String> lines(String... lines) {
+        return new ArrayList<String>(Arrays.asList(lines));
+    }
+
+    private ItemStack buildShopDisplay(ShopEntry entry) {
+        ItemStack item = new ItemStack(entry.material, 1);
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(ChatColor.YELLOW + entry.name);
+            meta.setLore(lines(
+                    ChatColor.GRAY + "买入价：" + ChatColor.GREEN + money(entry.price) + ChatColor.GRAY + " / 个",
+                    ChatColor.GRAY + "出售价：" + ChatColor.GOLD + money(entry.price * SHOP_MULTIPLIER) + ChatColor.GRAY + " / 个",
+                    "",
+                    ChatColor.GREEN + "左键 购买 1 个",
+                    ChatColor.GREEN + "Shift + 左键 购买 16 个",
+                    ChatColor.RED + "右键 出售 1 个",
+                    ChatColor.RED + "Shift + 右键 出售 16 个"));
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    private Inventory createHub(Player p) {
+        HubHolder holder = new HubHolder();
+        Inventory inv = Bukkit.createInventory(holder, 27, ChatColor.DARK_GREEN + "交易中心");
+        holder.setInventory(inv);
+        Material glass = mat("BLACK_STAINED_GLASS_PANE", "STAINED_GLASS_PANE");
+        for (int i = 0; i < inv.getSize(); i++) {
+            inv.setItem(i, pane(glass, " "));
+        }
+        inv.setItem(4, button(mat("GOLD_INGOT", "EMERALD"), ChatColor.GOLD + "我的余额：" + money(getBalance(p.getUniqueId())),
+                lines(ChatColor.GRAY + "玩家 " + p.getName(), ChatColor.GRAY + "使用 /pay <玩家> <金额> 可转账")));
+        inv.setItem(11, button(mat("EMERALD", "DIAMOND"), ChatColor.GREEN + "系统商店",
+                lines(ChatColor.GRAY + "买入 / 出售普通物品",
+                        ChatColor.GREEN + "左键购买，右键出售",
+                        ChatColor.YELLOW + "点击打开")));
+        inv.setItem(13, button(mat("GOLDEN_APPLE", "BOOK"), ChatColor.GOLD + "拍卖行",
+                lines(ChatColor.GRAY + "玩家寄售 + 系统珍品",
+                        ChatColor.LIGHT_PURPLE + "附魔书 / 附魔物品 / 特殊道具",
+                        ChatColor.GREEN + "可上架自己的物品，也可购买他人寄售",
+                        ChatColor.YELLOW + "点击打开")));
+        inv.setItem(15, button(mat("HOPPER", "CHEST"), ChatColor.AQUA + "快捷出售手持物品",
+                lines(ChatColor.GRAY + "把主手的一整组普通物品",
+                        ChatColor.GRAY + "按商店收购价出售",
+                        ChatColor.YELLOW + "点击出售")));
+        inv.setItem(22, button(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭",
+                lines(ChatColor.GRAY + "关闭交易中心")));
+        return inv;
+    }
+
+    private Inventory createShop(Player p) {
+        ShopHolder holder = new ShopHolder();
+        Inventory inv = Bukkit.createInventory(holder, 54, ChatColor.DARK_GREEN + "系统商店");
+        holder.setInventory(inv);
+        Material glass = mat("GRAY_STAINED_GLASS_PANE", "STAINED_GLASS_PANE");
+        for (int i = 0; i < inv.getSize(); i++) {
+            inv.setItem(i, pane(glass, " "));
+        }
+        for (Map.Entry<Integer, ShopEntry> e : shopSlots.entrySet()) {
+            inv.setItem(e.getKey().intValue(), buildShopDisplay(e.getValue()));
+        }
+        inv.setItem(4, button(mat("GOLD_INGOT", "EMERALD"), ChatColor.GOLD + "余额：" + money(getBalance(p.getUniqueId())),
+                lines(ChatColor.GRAY + "左键购买 / 右键出售，Shift 批量 16 个")));
+        inv.setItem(49, button(mat("ARROW", "COMPASS"), ChatColor.YELLOW + "返回交易中心",
+                lines(ChatColor.GRAY + "返回交易中心")));
+        inv.setItem(45, button(mat("BOOK", "PAPER"), ChatColor.GOLD + "去拍卖行",
+                lines(ChatColor.GRAY + "玩家寄售与系统珍品", ChatColor.YELLOW + "点击打开 /ah")));
+        return inv;
+    }
+
+    private void openHub(Player p) {
+        p.openInventory(createHub(p));
+    }
+
+    private void openShop(Player p) {
+        p.openInventory(createShop(p));
+    }
+
+    // ------------------------------------------------------------------
+    // 系统珍品（拍卖行常驻商品）
+    // ------------------------------------------------------------------
+    private Enchantment enchant(String key) {
+        try {
+            Enchantment e = Enchantment.getByKey(NamespacedKey.minecraft(key));
+            if (e != null) {
+                return e;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            String upper = key.toUpperCase().replace('-', '_');
+            return Enchantment.getByName(upper);
+        } catch (Throwable ignored) {
             return null;
         }
-        String n = off.getName() == null ? name : off.getName();
-        return new OfflineLookup(off.getUniqueId(), n);
+    }
+
+    private ItemStack buildServerItem(Material material, String displayName, String... keyLevels) {
+        ItemStack item = new ItemStack(material, 1);
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(displayName);
+            if (keyLevels != null) {
+                for (String pair : keyLevels) {
+                    if (pair == null) {
+                        continue;
+                    }
+                    String[] parts = pair.split(":");
+                    if (parts.length != 2) {
+                        continue;
+                    }
+                    Enchantment ench = enchant(parts[0]);
+                    if (ench == null) {
+                        continue;
+                    }
+                    int level = 1;
+                    try {
+                        level = Integer.parseInt(parts[1]);
+                    } catch (Exception ignored) {
+                    }
+                    meta.addEnchant(ench, level, true);
+                }
+            }
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    private void offerBook(String id, String displayName, double price, String... keyLevels) {
+        ServerOffer o = new ServerOffer();
+        o.id = id;
+        o.category = "book";
+        o.item = buildServerItem(mat("ENCHANTED_BOOK", "BOOK"), ChatColor.GOLD + displayName, keyLevels);
+        o.price = price;
+        o.label = displayName;
+        serverOffers.add(o);
+    }
+
+    private void offerEnchanted(String id, String displayName, double price, String material, String... keyLevels) {
+        ServerOffer o = new ServerOffer();
+        o.id = id;
+        o.category = "enchanted";
+        o.item = buildServerItem(mat(material, "DIAMOND_SWORD"), ChatColor.AQUA + displayName, keyLevels);
+        o.price = price;
+        o.label = displayName;
+        serverOffers.add(o);
+    }
+
+    private void offerSpecial(String id, String displayName, double price, String material, int amount) {
+        Material m = mat(material, "NETHER_STAR");
+        ItemStack item = buildServerItem(m, ChatColor.LIGHT_PURPLE + displayName);
+        item.setAmount(Math.max(1, Math.min(amount, item.getMaxStackSize())));
+        ServerOffer o = new ServerOffer();
+        o.id = id;
+        o.category = "special";
+        o.item = item;
+        o.price = price;
+        o.label = displayName;
+        serverOffers.add(o);
+    }
+
+    private void buildServerOffers() {
+        serverOffers.clear();
+        // 附魔书
+        offerBook("book_sharpness", "附魔书·锋利 V", 800, "sharpness:5");
+        offerBook("book_mending", "附魔书·经验修补", 1500, "mending:1");
+        offerBook("book_unbreaking", "附魔书·耐久 III", 600, "unbreaking:3");
+        offerBook("book_fortune", "附魔书·时运 III", 900, "fortune:3");
+        offerBook("book_silk_touch", "附魔书·精准采集", 700, "silk_touch:1");
+        offerBook("book_protection", "附魔书·保护 IV", 800, "protection:4");
+        offerBook("book_power", "附魔书·力量 V", 850, "power:5");
+        offerBook("book_infinity", "附魔书·无限", 1000, "infinity:1");
+        offerBook("book_looting", "附魔书·抢夺 III", 950, "looting:3");
+        offerBook("book_thorns", "附魔书·荆棘 III", 650, "thorns:3");
+        offerBook("book_efficiency", "附魔书·效率 V", 950, "efficiency:5");
+        offerBook("book_feather", "附魔书·摔落缓冲 IV", 600, "feather_falling:4");
+        offerBook("book_fire_aspect", "附魔书·火焰附加 II", 800, "fire_aspect:2");
+        offerBook("book_knockback", "附魔书·击退 II", 750, "knockback:2");
+        offerBook("book_legend_repair", "神级附魔书·修补耐久", 2200, "mending:1", "unbreaking:3");
+        offerBook("book_legend_warrior", "神级附魔书·战斗大师", 2600,
+                "sharpness:5", "looting:3", "fire_aspect:2");
+        // 附魔物品
+        offerEnchanted("ench_sword", "附魔钻石剑·王者之刃", 3500, "DIAMOND_SWORD",
+                "sharpness:5", "fire_aspect:2", "looting:3", "unbreaking:3", "mending:1");
+        offerEnchanted("ench_pickaxe", "附魔钻石镐·财富之镐", 4200, "DIAMOND_PICKAXE",
+                "efficiency:5", "fortune:3", "unbreaking:3", "mending:1");
+        offerEnchanted("ench_chestplate", "附魔钻石胸甲·守护者", 3800, "DIAMOND_CHESTPLATE",
+                "protection:4", "unbreaking:3", "thorns:3", "mending:1");
+        offerEnchanted("ench_bow", "附魔弓·无限之弓", 3200, "BOW",
+                "power:5", "infinity:1", "flame:1", "unbreaking:3");
+        offerEnchanted("ench_axe", "附魔钻石斧·开山斧", 3600, "DIAMOND_AXE",
+                "sharpness:5", "efficiency:5", "unbreaking:3");
+        offerEnchanted("ench_boots", "附魔钻石靴·疾风之靴", 3400, "DIAMOND_BOOTS",
+                "protection:4", "feather_falling:4", "depth_strider:3", "unbreaking:3");
+        // 特殊道具
+        offerSpecial("sp_totem", "不死图腾", 1200, "TOTEM_OF_UNDYING", 1);
+        offerSpecial("sp_elytra", "鞘翅", 2500, "ELYTRA", 1);
+        offerSpecial("sp_beacon", "信标", 5000, "BEACON", 1);
+        offerSpecial("sp_gapple", "附魔金苹果", 1800, "ENCHANTED_GOLDEN_APPLE", 1);
+        offerSpecial("sp_star", "下界之星", 3000, "NETHER_STAR", 1);
+        offerSpecial("sp_egg", "龙蛋", 8000, "DRAGON_EGG", 1);
+        offerSpecial("sp_bottle", "附魔之瓶 ×32", 1500, "EXPERIENCE_BOTTLE", 32);
+        offerSpecial("sp_shulker", "潜影盒", 1000, "SHULKER_BOX", 1);
+        offerSpecial("sp_pearl", "末影珍珠 ×16", 900, "ENDER_PEARL", 16);
+        offerSpecial("sp_nametag", "命名牌", 300, "NAME_TAG", 1);
+        offerSpecial("sp_saddle", "鞍", 500, "SADDLE", 1);
+        offerSpecial("sp_firework", "烟花火箭 ×64", 600, "FIREWORK_ROCKET", 64);
+        offerSpecial("sp_trident", "三叉戟", 3200, "TRIDENT", 1);
+        offerSpecial("sp_heart", "海洋之心", 1600, "HEART_OF_THE_SEA", 1);
+    }
+
+    // ------------------------------------------------------------------
+    // 拍卖行
+    // ------------------------------------------------------------------
+    private void loadAuctions() {
+        listings.clear();
+        if (!auctionFile.exists()) {
+            return;
+        }
+        YamlConfiguration cfg = YamlConfiguration.loadConfiguration(auctionFile);
+        List<?> raw = cfg.getList("listings");
+        if (raw == null) {
+            return;
+        }
+        for (Object obj : raw) {
+            if (!(obj instanceof Map)) {
+                continue;
+            }
+            Map<?, ?> m = (Map<?, ?>) obj;
+            try {
+                AuctionListing l = new AuctionListing();
+                l.id = String.valueOf(m.get("id"));
+                l.seller = UUID.fromString(String.valueOf(m.get("seller")));
+                l.sellerName = String.valueOf(m.get("sellerName"));
+                l.price = Double.parseDouble(String.valueOf(m.get("price")));
+                Object itemObj = m.get("item");
+                if (!(itemObj instanceof ItemStack)) {
+                    continue;
+                }
+                l.item = (ItemStack) itemObj;
+                l.item = l.item.clone();
+                listings.add(l);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void saveAuctions() {
+        YamlConfiguration cfg = new YamlConfiguration();
+        List<Map<String, Object>> raw = new ArrayList<Map<String, Object>>();
+        for (AuctionListing l : listings) {
+            Map<String, Object> m = new HashMap<String, Object>();
+            m.put("id", l.id);
+            m.put("seller", l.seller.toString());
+            m.put("sellerName", l.sellerName);
+            m.put("price", Double.valueOf(l.price));
+            m.put("item", l.item.clone());
+            raw.add(m);
+        }
+        cfg.set("listings", raw);
+        try {
+            cfg.save(auctionFile);
+        } catch (IOException ex) {
+            getLogger().warning("保存 auctions.yml 失败: " + ex.getMessage());
+        }
+    }
+
+    private boolean isPlainItem(ItemStack item) {
+        if (item == null || item.getType() == Material.AIR) {
+            return false;
+        }
+        ItemMeta meta = item.getItemMeta();
+        if (meta == null) {
+            return true;
+        }
+        return !meta.hasEnchants() && !meta.hasDisplayName() && !meta.hasLore();
+    }
+
+    private boolean isSpecialItem(ItemStack item) {
+        if (item == null) {
+            return false;
+        }
+        Material t = item.getType();
+        if (t == Material.TOTEM_OF_UNDYING || t == Material.ELYTRA || t == Material.BEACON
+                || t == Material.NETHER_STAR || t == Material.DRAGON_EGG
+                || t == Material.ENCHANTED_GOLDEN_APPLE || t == Material.SHULKER_BOX
+                || t == Material.EXPERIENCE_BOTTLE || t == Material.TRIDENT
+                || t == Material.HEART_OF_THE_SEA || t == Material.SADDLE
+                || t == Material.NAME_TAG) {
+            return true;
+        }
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null && meta.hasDisplayName()) {
+            String name = ChatColor.stripColor(meta.getDisplayName());
+            if (name != null && (name.contains("特殊") || name.contains("珍品")
+                    || name.contains("神秘") || name.contains("宝藏"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String listingCategory(ItemStack item) {
+        if (item.getType() == Material.ENCHANTED_BOOK) {
+            return "book";
+        }
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null && meta.hasEnchants()) {
+            return "enchanted";
+        }
+        if (isSpecialItem(item)) {
+            return "special";
+        }
+        return "special";
+    }
+
+    private boolean categoryMatches(AuctionListing l, String category) {
+        return "all".equals(category) || listingCategory(l.item).equals(category);
+    }
+
+    private List<AuctionOffer> collectOffers(String category) {
+        List<AuctionOffer> out = new ArrayList<AuctionOffer>();
+        for (ServerOffer s : serverOffers) {
+            if ("all".equals(category) || s.category.equals(category)) {
+                AuctionOffer o = new AuctionOffer();
+                o.id = s.id;
+                o.server = true;
+                o.sellerName = "系统珍品";
+                o.label = s.label;
+                o.item = s.item.clone();
+                o.price = s.price;
+                out.add(o);
+            }
+        }
+        for (AuctionListing l : listings) {
+            if (!categoryMatches(l, category)) {
+                continue;
+            }
+            AuctionOffer o = new AuctionOffer();
+            o.id = l.id;
+            o.server = false;
+            o.sellerName = l.sellerName;
+            o.seller = l.seller;
+            o.listingSeller = l.seller;
+            o.label = l.sellerName;
+            o.item = l.item.clone();
+            o.price = l.price;
+            o.listing = l;
+            out.add(o);
+        }
+        return out;
+    }
+
+    private ItemStack renderOffer(AuctionOffer offer) {
+        ItemStack display = offer.item.clone();
+        ItemMeta meta = display.getItemMeta();
+        List<String> lore = new ArrayList<String>();
+        if (meta != null && meta.hasLore() && meta.getLore() != null) {
+            lore.addAll(meta.getLore());
+        }
+        lore.add("");
+        lore.add(ChatColor.GOLD + "售价：" + ChatColor.YELLOW + money(offer.price));
+        if (offer.server) {
+            lore.add(ChatColor.LIGHT_PURPLE + "卖家：系统珍品");
+            lore.add(ChatColor.GREEN + "左键购买");
+        } else {
+            lore.add(ChatColor.GRAY + "卖家：" + ChatColor.WHITE + offer.sellerName);
+            lore.add(ChatColor.GREEN + "左键购买");
+        }
+        if (meta != null) {
+            meta.setLore(lore);
+            display.setItemMeta(meta);
+        }
+        return display;
+    }
+
+    private int maxPage(int total, int size) {
+        if (total <= 0) {
+            return 0;
+        }
+        return (total - 1) / size;
+    }
+
+    private Inventory createAuction(String category, int page, Player p) {
+        List<AuctionOffer> all = collectOffers(category);
+        int maxPage = maxPage(all.size(), AUCTION_PAGE_SIZE);
+        if (page < 0) {
+            page = 0;
+        }
+        if (page > maxPage) {
+            page = maxPage;
+        }
+        AuctionHolder holder = new AuctionHolder();
+        Inventory inv = Bukkit.createInventory(holder, 54, ChatColor.DARK_GREEN + "拍卖行");
+        holder.setInventory(inv);
+        holder.category = category;
+        holder.page = page;
+        Material glass = mat("GRAY_STAINED_GLASS_PANE", "STAINED_GLASS_PANE");
+        for (int i = 0; i < inv.getSize(); i++) {
+            inv.setItem(i, pane(glass, " "));
+        }
+        inv.setItem(0, categoryButton("all", category, mat("NETHER_STAR", "COMPASS"), ChatColor.GOLD + "全部商品"));
+        inv.setItem(1, categoryButton("book", category, mat("ENCHANTED_BOOK", "BOOK"), ChatColor.LIGHT_PURPLE + "附魔书"));
+        inv.setItem(2, categoryButton("enchanted", category, mat("DIAMOND_SWORD", "IRON_SWORD"), ChatColor.AQUA + "附魔物品"));
+        inv.setItem(3, categoryButton("special", category, mat("TOTEM_OF_UNDYING", "GOLDEN_APPLE"), ChatColor.YELLOW + "特殊道具"));
+        inv.setItem(4, button(mat("GOLD_INGOT", "EMERALD"), ChatColor.GOLD + "我的余额：" + money(getBalance(p.getUniqueId())),
+                lines(ChatColor.GRAY + "购买会从余额中扣除" + CURRENCY)));
+        inv.setItem(8, button(mat("EMERALD", "DIAMOND"), ChatColor.GREEN + "上架手持物品",
+                lines(ChatColor.GRAY + "把手里的 1 个物品寄售到拍卖行",
+                        ChatColor.GRAY + "点击后选择价格并确认上架",
+                        ChatColor.YELLOW + "点击定价上架")));
+        int start = page * AUCTION_PAGE_SIZE;
+        for (int i = 0; i < AUCTION_PAGE_SIZE; i++) {
+            int idx = start + i;
+            if (idx >= all.size()) {
+                break;
+            }
+            AuctionOffer offer = all.get(idx);
+            holder.offers.add(offer);
+            inv.setItem(9 + i, renderOffer(offer));
+        }
+        if (all.isEmpty()) {
+            inv.setItem(22, button(mat("PAPER", "BOOK"), ChatColor.YELLOW + "这个分类暂时没有商品",
+                    lines(ChatColor.GRAY + "可以点击上方「上架手持物品」寄售")));
+        }
+        if (page > 0) {
+            inv.setItem(45, button(mat("ARROW", "STICK"), ChatColor.YELLOW + "上一页",
+                    lines(ChatColor.GRAY + "第 " + page + " / " + (maxPage + 1) + " 页")));
+        }
+        inv.setItem(49, button(mat("PAPER", "BOOK"), ChatColor.WHITE + "第 " + (page + 1) + " / " + (maxPage + 1) + " 页",
+                lines(ChatColor.GRAY + "本页 " + holder.offers.size() + " 件商品，共 " + all.size() + " 件")));
+        inv.setItem(47, button(mat("CHEST", "BOOK"), ChatColor.GOLD + "我的上架",
+                lines(ChatColor.GRAY + "查看已寄售的物品", ChatColor.GRAY + "可下架并取回", ChatColor.YELLOW + "点击打开")));
+        inv.setItem(51, button(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回交易中心",
+                lines(ChatColor.GRAY + "返回交易中心")));
+        if (page < maxPage) {
+            inv.setItem(53, button(mat("ARROW", "STICK"), ChatColor.YELLOW + "下一页",
+                    lines(ChatColor.GRAY + "第 " + (page + 2) + " / " + (maxPage + 1) + " 页")));
+        }
+        return inv;
+    }
+
+    private ItemStack categoryButton(String id, String current, Material material, String name) {
+        List<String> lore = new ArrayList<String>();
+        lore.add(ChatColor.GRAY + "点击查看该分类商品");
+        if (id.equals(current)) {
+            lore.add(ChatColor.GREEN + "当前分类");
+        }
+        return button(material, name, lore);
+    }
+
+    private void openAuction(Player p, String category, int page) {
+        p.openInventory(createAuction(category, page, p));
+    }
+
+    private Inventory createMyAuction(int page, Player p) {
+        List<AuctionListing> mine = new ArrayList<AuctionListing>();
+        for (AuctionListing l : listings) {
+            if (l.seller.equals(p.getUniqueId())) {
+                mine.add(l);
+            }
+        }
+        int maxPage = maxPage(mine.size(), MY_AUCTION_PAGE_SIZE);
+        if (page < 0) {
+            page = 0;
+        }
+        if (page > maxPage) {
+            page = maxPage;
+        }
+        MyAuctionHolder holder = new MyAuctionHolder();
+        Inventory inv = Bukkit.createInventory(holder, 54, ChatColor.DARK_GREEN + "我的拍卖行上架");
+        holder.setInventory(inv);
+        holder.page = page;
+        Material glass = mat("GRAY_STAINED_GLASS_PANE", "STAINED_GLASS_PANE");
+        for (int i = 0; i < inv.getSize(); i++) {
+            inv.setItem(i, pane(glass, " "));
+        }
+        int start = page * MY_AUCTION_PAGE_SIZE;
+        for (int i = 0; i < MY_AUCTION_PAGE_SIZE; i++) {
+            int idx = start + i;
+            if (idx >= mine.size()) {
+                break;
+            }
+            AuctionListing l = mine.get(idx);
+            holder.items.add(l);
+            ItemStack display = l.item.clone();
+            ItemMeta meta = display.getItemMeta();
+            if (meta != null) {
+                List<String> lore = new ArrayList<String>();
+                if (meta.hasLore() && meta.getLore() != null) {
+                    lore.addAll(meta.getLore());
+                }
+                lore.add("");
+                lore.add(ChatColor.GOLD + "售价：" + ChatColor.YELLOW + money(l.price));
+                lore.add(ChatColor.GRAY + "编号：" + l.id);
+                lore.add(ChatColor.RED + "左键下架并取回物品");
+                meta.setLore(lore);
+                display.setItemMeta(meta);
+            }
+            inv.setItem(i, display);
+        }
+        if (mine.isEmpty()) {
+            inv.setItem(22, button(mat("PAPER", "BOOK"), ChatColor.YELLOW + "你还没有上架任何物品",
+                    lines(ChatColor.GRAY + "前往拍卖行点击「上架手持物品」")));
+        }
+        if (page > 0) {
+            inv.setItem(45, button(mat("ARROW", "STICK"), ChatColor.YELLOW + "上一页",
+                    lines(ChatColor.GRAY + "第 " + page + " / " + (maxPage + 1) + " 页")));
+        }
+        inv.setItem(49, button(mat("PAPER", "BOOK"), ChatColor.WHITE + "第 " + (page + 1) + " / " + (maxPage + 1) + " 页",
+                lines(ChatColor.GRAY + "共上架 " + mine.size() + " 件物品")));
+        inv.setItem(51, button(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回拍卖行",
+                lines(ChatColor.GRAY + "返回拍卖行全部商品")));
+        if (page < maxPage) {
+            inv.setItem(53, button(mat("ARROW", "STICK"), ChatColor.YELLOW + "下一页",
+                    lines(ChatColor.GRAY + "第 " + (page + 2) + " / " + (maxPage + 1) + " 页")));
+        }
+        return inv;
+    }
+
+    private void openMyAuction(Player p, int page) {
+        p.openInventory(createMyAuction(page, p));
+    }
+
+    private void giveItem(Player p, ItemStack item) {
+        if (item == null || item.getType() == Material.AIR) {
+            return;
+        }
+        HashMap<Integer, ItemStack> left = p.getInventory().addItem(item.clone());
+        for (ItemStack it : left.values()) {
+            p.getWorld().dropItemNaturally(p.getLocation(), it);
+        }
+    }
+
+    private void startSellGui(Player p) {
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        if (hand == null || hand.getType() == Material.AIR) {
+            p.sendMessage(PREFIX + ChatColor.RED + "请先把要上架的物品拿在主手。");
+            return;
+        }
+        ItemStack toSell = hand.clone();
+        toSell.setAmount(1);
+        if (hand.getAmount() <= 1) {
+            p.getInventory().setItemInMainHand(null);
+        } else {
+            hand.setAmount(hand.getAmount() - 1);
+            p.getInventory().setItemInMainHand(hand);
+        }
+        PriceHolder holder = new PriceHolder();
+        holder.item = toSell;
+        holder.owner = p.getUniqueId();
+        holder.price = 500.0;
+        Inventory inv = Bukkit.createInventory(holder, 45, ChatColor.DARK_GREEN + "拍卖行定价");
+        holder.setInventory(inv);
+        pricing.put(p.getUniqueId(), holder);
+        renderPriceGui(holder, inv);
+        p.openInventory(inv);
+    }
+
+    private void renderPriceGui(PriceHolder holder, Inventory inv) {
+        Material glass = mat("GRAY_STAINED_GLASS_PANE", "STAINED_GLASS_PANE");
+        for (int i = 0; i < inv.getSize(); i++) {
+            inv.setItem(i, pane(glass, " "));
+        }
+        ItemStack preview = holder.item.clone();
+        ItemMeta pm = preview.getItemMeta();
+        if (pm != null) {
+            List<String> lore = new ArrayList<String>();
+            if (pm.hasLore() && pm.getLore() != null) {
+                lore.addAll(pm.getLore());
+            }
+            lore.add("");
+            lore.add(ChatColor.GRAY + "寄售数量：1 个");
+            pm.setLore(lore);
+            preview.setItemMeta(pm);
+        }
+        inv.setItem(4, preview);
+        inv.setItem(10, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-1000", null));
+        inv.setItem(11, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-100", null));
+        inv.setItem(12, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-10", null));
+        inv.setItem(13, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-1", null));
+        inv.setItem(14, button(mat("GOLD_INGOT", "EMERALD"), ChatColor.GOLD + "寄售价格：" + money(holder.price),
+                lines(ChatColor.GRAY + "使用两侧按钮调整价格",
+                        ChatColor.GRAY + "价格范围 1 ~ 1,000,000",
+                        ChatColor.YELLOW + "确认后点击下方「确认上架」")));
+        inv.setItem(15, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+1", null));
+        inv.setItem(16, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+10", null));
+        inv.setItem(17, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+100", null));
+        inv.setItem(19, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+1000", null));
+        inv.setItem(21, button(mat("PAPER", "BOOK"), ChatColor.YELLOW + "重置为 500",
+                lines(ChatColor.GRAY + "把价格重置为默认 500")));
+        inv.setItem(23, button(mat("EMERALD_BLOCK", "EMERALD"), ChatColor.GREEN + "确认上架",
+                lines(ChatColor.GOLD + "寄售价格：" + money(holder.price),
+                        ChatColor.GRAY + "上架后其他玩家可在拍卖行购买")));
+        inv.setItem(25, button(mat("BARRIER", "LAVA_BUCKET"), ChatColor.RED + "取消寄售",
+                lines(ChatColor.GRAY + "取消并把物品退回背包")));
+    }
+
+    private void adjustPrice(PriceHolder holder, double delta) {
+        double next = holder.price + delta;
+        if (next < 1) {
+            next = 1;
+        }
+        if (next > 1000000) {
+            next = 1000000;
+        }
+        holder.price = next;
+        renderPriceGui(holder, holder.getInventory());
+    }
+
+    private void confirmListing(Player p, PriceHolder holder) {
+        if (holder.finished) {
+            return;
+        }
+        holder.finished = true;
+        pricing.remove(p.getUniqueId());
+        AuctionListing l = new AuctionListing();
+        l.id = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        l.seller = p.getUniqueId();
+        l.sellerName = p.getName();
+        l.item = holder.item.clone();
+        l.item.setAmount(1);
+        l.price = holder.price;
+        listings.add(l);
+        saveAuctions();
+        p.closeInventory();
+        p.sendMessage(PREFIX + ChatColor.GREEN + "已上架 " + ChatColor.YELLOW + itemName(l.item)
+                + ChatColor.GREEN + "，寄售价格 " + ChatColor.GOLD + money(l.price) + ChatColor.GREEN + "。");
+        openAuction(p, "all", 0);
+    }
+
+    private void cancelListingPrompt(Player p, PriceHolder holder) {
+        if (holder.finished) {
+            return;
+        }
+        holder.finished = true;
+        pricing.remove(p.getUniqueId());
+        giveItem(p, holder.item);
+        p.closeInventory();
+        p.sendMessage(PREFIX + ChatColor.YELLOW + "已取消寄售，物品已退回背包。");
+    }
+
+    private String itemName(ItemStack item) {
+        if (item == null) {
+            return "物品";
+        }
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null && meta.hasDisplayName()) {
+            return ChatColor.stripColor(meta.getDisplayName());
+        }
+        return item.getType().name();
+    }
+
+    private void buyOffer(Player p, AuctionOffer offer, String category, int page) {
+        double price = offer.price;
+        double bal = getBalance(p.getUniqueId());
+        if (bal + 0.0001 < price) {
+            p.sendMessage(PREFIX + ChatColor.RED + "余额不足！需要 " + money(price) + "，当前余额 " + money(bal) + "。");
+            return;
+        }
+        if (offer.server) {
+            if (!take(p.getUniqueId(), price)) {
+                return;
+            }
+            saveBalances();
+            giveItem(p, offer.item.clone());
+            p.sendMessage(PREFIX + ChatColor.GREEN + "已购买 " + ChatColor.YELLOW + itemName(offer.item)
+                    + ChatColor.GREEN + "，花费 " + ChatColor.GOLD + money(price) + ChatColor.GREEN + "。");
+            p.playSound(p.getLocation(), "entity.player.levelup", 1.0f, 1.4f);
+            p.closeInventory();
+            openAuction(p, category, page);
+            return;
+        }
+        AuctionListing l = offer.listing;
+        if (l == null) {
+            p.closeInventory();
+            openAuction(p, category, page);
+            return;
+        }
+        if (l.seller.equals(p.getUniqueId())) {
+            p.sendMessage(PREFIX + ChatColor.RED + "不能购买自己寄售的物品，可在「我的上架」中下架取回。");
+            return;
+        }
+        if (!listings.contains(l)) {
+            p.sendMessage(PREFIX + ChatColor.RED + "该商品已被买走或下架。");
+            p.closeInventory();
+            openAuction(p, category, page);
+            return;
+        }
+        listings.remove(l);
+        take(p.getUniqueId(), price);
+        add(l.seller, price);
+        saveBalances();
+        saveAuctions();
+        giveItem(p, l.item.clone());
+        p.sendMessage(PREFIX + ChatColor.GREEN + "已从 " + ChatColor.YELLOW + l.sellerName + ChatColor.GREEN
+                + " 处购买 " + ChatColor.YELLOW + itemName(l.item) + ChatColor.GREEN + "，花费 "
+                + ChatColor.GOLD + money(price) + ChatColor.GREEN + "。");
+        p.playSound(p.getLocation(), "entity.player.levelup", 1.0f, 1.4f);
+        Player seller = Bukkit.getPlayer(l.seller);
+        if (seller != null && seller.isOnline()) {
+            seller.sendMessage(PREFIX + ChatColor.GREEN + "你寄售的 " + ChatColor.YELLOW + itemName(l.item)
+                    + ChatColor.GREEN + " 已被 " + p.getName() + " 买走，收入 " + ChatColor.GOLD + money(price) + ChatColor.GREEN + "。");
+            seller.playSound(seller.getLocation(), "entity.experience_orb.pickup", 1.0f, 1.2f);
+        }
+        p.closeInventory();
+        openAuction(p, category, page);
+    }
+
+    private void cancelMyListing(Player p, AuctionListing l) {
+        if (!listings.remove(l)) {
+            return;
+        }
+        saveAuctions();
+        giveItem(p, l.item.clone());
+        p.sendMessage(PREFIX + ChatColor.YELLOW + "已下架 " + ChatColor.YELLOW + itemName(l.item)
+                + ChatColor.YELLOW + "，物品已退回背包。");
+    }
+
+    // ------------------------------------------------------------------
+    // 出售
+    // ------------------------------------------------------------------
+    private int countPlainMaterial(Player p, Material material) {
+        int count = 0;
+        ItemStack[] contents = p.getInventory().getStorageContents();
+        for (int i = 0; i < contents.length; i++) {
+            ItemStack it = contents[i];
+            if (it != null && it.getType() == material && isPlainItem(it)) {
+                count += it.getAmount();
+            }
+        }
+        return count;
+    }
+
+    private void sellHand(Player p, int requested) {
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        if (hand == null || hand.getType() == Material.AIR) {
+            p.sendMessage(PREFIX + ChatColor.RED + "你手里没有物品。");
+            return;
+        }
+        double price = priceOf(hand.getType());
+        if (price <= 0) {
+            p.sendMessage(PREFIX + ChatColor.RED + "系统商店不收购 " + shopNameOf(hand.getType()) + "。");
+            return;
+        }
+        if (!isPlainItem(hand)) {
+            p.sendMessage(PREFIX + ChatColor.RED + "附魔、改名或带描述的物品不会低价卖给系统商店，请用 /ah 上架拍卖行。");
+            return;
+        }
+        int amount = requested <= 0 ? hand.getAmount() : Math.min(requested, hand.getAmount());
+        double total = price * SHOP_MULTIPLIER * amount;
+        if (hand.getAmount() <= amount) {
+            p.getInventory().setItemInMainHand(null);
+        } else {
+            hand.setAmount(hand.getAmount() - amount);
+            p.getInventory().setItemInMainHand(hand);
+        }
+        add(p.getUniqueId(), total);
+        saveBalances();
+        p.sendMessage(PREFIX + ChatColor.GREEN + "已出售 " + amount + " 个 " + shopNameOf(hand.getType())
+                + "，获得 " + ChatColor.GOLD + money(total) + ChatColor.GREEN + "。");
+    }
+
+    private void sellAll(Player p) {
+        int soldCount = 0;
+        double total = 0;
+        for (int i = 0; i < p.getInventory().getStorageContents().length; i++) {
+            ItemStack it = p.getInventory().getStorageContents()[i];
+            if (it == null || it.getType() == Material.AIR || !isPlainItem(it)) {
+                continue;
+            }
+            double price = priceOf(it.getType());
+            if (price <= 0) {
+                continue;
+            }
+            int amount = it.getAmount();
+            total += price * SHOP_MULTIPLIER * amount;
+            soldCount += amount;
+            p.getInventory().setItem(i, null);
+        }
+        if (soldCount <= 0) {
+            p.sendMessage(PREFIX + ChatColor.YELLOW + "背包里没有系统商店收购的普通物品。");
+            return;
+        }
+        add(p.getUniqueId(), total);
+        saveBalances();
+        p.sendMessage(PREFIX + ChatColor.GREEN + "已出售 " + soldCount + " 件物品，获得 " + ChatColor.GOLD + money(total) + ChatColor.GREEN + "。");
+    }
+
+    private void quickSellHand(Player p) {
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        if (hand == null || hand.getType() == Material.AIR) {
+            p.sendMessage(PREFIX + ChatColor.RED + "主手没有物品，请先把要出售的物品拿在主手。");
+            return;
+        }
+        double price = priceOf(hand.getType());
+        if (price <= 0) {
+            p.sendMessage(PREFIX + ChatColor.RED + "系统商店不收购 " + shopNameOf(hand.getType()) + "。");
+            return;
+        }
+        if (!isPlainItem(hand)) {
+            p.sendMessage(PREFIX + ChatColor.RED + "附魔、改名或带描述的物品不能快捷出售，请用 /ah 上架拍卖行。");
+            return;
+        }
+        int amount = hand.getAmount();
+        double total = price * SHOP_MULTIPLIER * amount;
+        p.getInventory().setItemInMainHand(null);
+        add(p.getUniqueId(), total);
+        saveBalances();
+        p.sendMessage(PREFIX + ChatColor.GREEN + "已出售 " + amount + " 个 " + shopNameOf(hand.getType())
+                + "，获得 " + ChatColor.GOLD + money(total) + ChatColor.GREEN + "。");
+    }
+
+    // ------------------------------------------------------------------
+    // 命令
+    // ------------------------------------------------------------------
+    @Override
+    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        String cmd = command.getName().toLowerCase();
+        if (cmd.equals("money")) {
+            cmdMoney(sender, args);
+            return true;
+        }
+        if (cmd.equals("pay")) {
+            cmdPay(sender, args);
+            return true;
+        }
+        if (cmd.equals("eco")) {
+            cmdEco(sender, args);
+            return true;
+        }
+        if (cmd.equals("sell")) {
+            cmdSell(sender, args);
+            return true;
+        }
+        if (cmd.equals("shop")) {
+            if (!(sender instanceof Player)) {
+                sender.sendMessage(PREFIX + "该命令只能在游戏内使用。");
+                return true;
+            }
+            openHub((Player) sender);
+            return true;
+        }
+        if (cmd.equals("auction")) {
+            if (!(sender instanceof Player)) {
+                sender.sendMessage(PREFIX + "该命令只能在游戏内使用。");
+                return true;
+            }
+            Player p = (Player) sender;
+            if (args.length >= 1 && args[0].equalsIgnoreCase("sell")) {
+                startSellGui(p);
+                return true;
+            }
+            if (args.length >= 1 && args[0].equalsIgnoreCase("my")) {
+                openMyAuction(p, 0);
+                return true;
+            }
+            openAuction(p, "all", 0);
+            return true;
+        }
+        return false;
+    }
+
+    private void cmdMoney(CommandSender sender, String[] args) {
+        if (args.length == 0) {
+            if (!(sender instanceof Player)) {
+                sender.sendMessage(PREFIX + "控制台请使用 /money <玩家>。");
+                return;
+            }
+            Player p = (Player) sender;
+            sender.sendMessage(PREFIX + ChatColor.GREEN + "你的余额：" + ChatColor.GOLD + money(getBalance(p.getUniqueId())));
+            return;
+        }
+        if (!sender.hasPermission("pythonmc.economy.admin") && !(sender instanceof org.bukkit.command.ConsoleCommandSender)) {
+            sender.sendMessage(PREFIX + ChatColor.RED + "你没有权限查看其他玩家的余额。");
+            return;
+        }
+        UUID target = findPlayerId(args[0]);
+        if (target == null) {
+            sender.sendMessage(PREFIX + ChatColor.RED + "找不到玩家：" + args[0]);
+            return;
+        }
+        sender.sendMessage(PREFIX + ChatColor.GREEN + args[0] + " 的余额：" + ChatColor.GOLD + money(getBalance(target)));
+    }
+
+    private UUID findPlayerId(String name) {
+        Player online = Bukkit.getPlayerExact(name);
+        if (online != null) {
+            return online.getUniqueId();
+        }
+        for (Map.Entry<UUID, Double> e : balances.entrySet()) {
+            // 离线玩家余额表不保存名字，这里仅能查在线玩家
+        }
+        return null;
+    }
+
+    private void cmdPay(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player)) {
+            sender.sendMessage(PREFIX + "只有玩家可以转账。");
+            return;
+        }
+        if (args.length < 2) {
+            sender.sendMessage(PREFIX + ChatColor.YELLOW + "用法：/pay <玩家> <金额>");
+            return;
+        }
+        Player p = (Player) sender;
+        Player target = Bukkit.getPlayerExact(args[0]);
+        if (target == null) {
+            sender.sendMessage(PREFIX + ChatColor.RED + "玩家不在线：" + args[0]);
+            return;
+        }
+        if (target.getUniqueId().equals(p.getUniqueId())) {
+            sender.sendMessage(PREFIX + ChatColor.RED + "不能给自己转账。");
+            return;
+        }
+        double amount = parseAmount(args[1]);
+        if (amount <= 0) {
+            sender.sendMessage(PREFIX + ChatColor.RED + "金额必须是大于 0 的数字。");
+            return;
+        }
+        if (!take(p.getUniqueId(), amount)) {
+            sender.sendMessage(PREFIX + ChatColor.RED + "余额不足，当前余额 " + money(getBalance(p.getUniqueId())) + "。");
+            return;
+        }
+        add(target.getUniqueId(), amount);
+        saveBalances();
+        p.sendMessage(PREFIX + ChatColor.GREEN + "已转账给 " + target.getName() + " " + ChatColor.GOLD + money(amount) + ChatColor.GREEN + "。");
+        target.sendMessage(PREFIX + ChatColor.GREEN + "收到 " + p.getName() + " 的转账 " + ChatColor.GOLD + money(amount) + ChatColor.GREEN + "。");
+    }
+
+    private void cmdEco(CommandSender sender, String[] args) {
+        if (!(sender instanceof org.bukkit.command.ConsoleCommandSender) && !sender.hasPermission("pythonmc.economy.admin")) {
+            sender.sendMessage(PREFIX + ChatColor.RED + "你没有权限使用该命令。");
+            return;
+        }
+        if (args.length < 3) {
+            sender.sendMessage(PREFIX + ChatColor.YELLOW + "用法：/eco <give|take|set> <玩家> <金额>");
+            return;
+        }
+        String action = args[0].toLowerCase();
+        Player target = Bukkit.getPlayerExact(args[1]);
+        if (target == null) {
+            sender.sendMessage(PREFIX + ChatColor.RED + "玩家不在线：" + args[1]);
+            return;
+        }
+        double amount = parseAmount(args[2]);
+        if (amount < 0) {
+            sender.sendMessage(PREFIX + ChatColor.RED + "金额必须是不小于 0 的数字。");
+            return;
+        }
+        if (action.equals("give")) {
+            add(target.getUniqueId(), amount);
+        } else if (action.equals("take")) {
+            setBalance(target.getUniqueId(), Math.max(0, getBalance(target.getUniqueId()) - amount));
+        } else if (action.equals("set")) {
+            setBalance(target.getUniqueId(), amount);
+        } else {
+            sender.sendMessage(PREFIX + ChatColor.RED + "未知操作：" + action);
+            return;
+        }
+        saveBalances();
+        sender.sendMessage(PREFIX + ChatColor.GREEN + "已将 " + target.getName() + " 的余额调整为 " + money(getBalance(target.getUniqueId())) + "。");
+        if (!(sender instanceof Player) || !((Player) sender).getUniqueId().equals(target.getUniqueId())) {
+            target.sendMessage(PREFIX + ChatColor.GREEN + "管理员已将你的余额调整为 " + ChatColor.GOLD + money(getBalance(target.getUniqueId())) + ChatColor.GREEN + "。");
+        }
+    }
+
+    private void cmdSell(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player)) {
+            sender.sendMessage(PREFIX + "该命令只能在游戏内使用。");
+            return;
+        }
+        Player p = (Player) sender;
+        if (args.length == 0) {
+            sender.sendMessage(PREFIX + ChatColor.YELLOW + "用法：/sell hand [数量] | /sell all");
+            return;
+        }
+        if (args[0].equalsIgnoreCase("hand")) {
+            int amount = 0;
+            if (args.length >= 2) {
+                try {
+                    amount = Integer.parseInt(args[1]);
+                } catch (Exception ex) {
+                    sender.sendMessage(PREFIX + ChatColor.RED + "数量必须是数字。");
+                    return;
+                }
+            }
+            sellHand(p, amount);
+            return;
+        }
+        if (args[0].equalsIgnoreCase("all")) {
+            sellAll(p);
+            return;
+        }
+        sender.sendMessage(PREFIX + ChatColor.YELLOW + "用法：/sell hand [数量] | /sell all");
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        String name = command.getName().toLowerCase();
         List<String> out = new ArrayList<String>();
-        if (name.equals("pay") && args.length == 1) {
-            for (Player p : Bukkit.getOnlinePlayers()) {
-                if (p.getName().toLowerCase().startsWith(args[0].toLowerCase())) {
-                    out.add(p.getName());
-                }
+        if (command.getName().equalsIgnoreCase("auction")) {
+            if (args.length == 1) {
+                out.add("sell");
+                out.add("my");
             }
-        } else if (name.equals("money") && args.length == 1) {
-            for (Player p : Bukkit.getOnlinePlayers()) {
-                if (p.getName().toLowerCase().startsWith(args[0].toLowerCase())) {
-                    out.add(p.getName());
-                }
+        } else if (command.getName().equalsIgnoreCase("sell")) {
+            if (args.length == 1) {
+                out.add("hand");
+                out.add("all");
             }
-        } else if (name.equals("eco") && args.length == 1) {
-            out.add("give");
-            out.add("take");
-            out.add("set");
-        } else if (name.equals("eco") && args.length == 2) {
-            for (Player p : Bukkit.getOnlinePlayers()) {
-                if (p.getName().toLowerCase().startsWith(args[1].toLowerCase())) {
-                    out.add(p.getName());
-                }
-            }
-        } else if (name.equals("sell") && args.length == 1) {
-            out.add("hand");
-            out.add("all");
         }
-        Collections.sort(out);
         return out;
+    }
+
+    // ------------------------------------------------------------------
+    // 界面事件
+    // ------------------------------------------------------------------
+    @EventHandler
+    public void onInventoryClick(InventoryClickEvent e) {
+        Inventory top = e.getView().getTopInventory();
+        if (top == null || top.getHolder() == null) {
+            return;
+        }
+        Object holder = top.getHolder();
+        if (!(holder instanceof HubHolder) && !(holder instanceof ShopHolder)
+                && !(holder instanceof AuctionHolder) && !(holder instanceof MyAuctionHolder)
+                && !(holder instanceof PriceHolder)) {
+            return;
+        }
+        e.setCancelled(true);
+        if (!(e.getWhoClicked() instanceof Player)) {
+            return;
+        }
+        Player p = (Player) e.getWhoClicked();
+        int raw = e.getRawSlot();
+        boolean clickedTop = raw >= 0 && raw < top.getSize();
+        boolean right = e.isRightClick();
+        boolean shift = e.isShiftClick();
+        if (holder instanceof HubHolder) {
+            if (!clickedTop) {
+                return;
+            }
+            if (raw == 11) {
+                openShop(p);
+            } else if (raw == 13) {
+                openAuction(p, "all", 0);
+            } else if (raw == 15) {
+                quickSellHand(p);
+                openHub(p);
+            } else if (raw == 22) {
+                p.closeInventory();
+            }
+            return;
+        }
+        if (holder instanceof ShopHolder) {
+            if (!clickedTop) {
+                return;
+            }
+            if (raw == 49) {
+                openHub(p);
+                return;
+            }
+            if (raw == 45) {
+                openAuction(p, "all", 0);
+                return;
+            }
+            ShopEntry entry = shopSlots.get(Integer.valueOf(raw));
+            if (entry == null) {
+                return;
+            }
+            int amount = shift ? 16 : 1;
+            if (right) {
+                sellToShop(p, entry, amount);
+            } else {
+                buyFromShop(p, entry, amount);
+            }
+            openShop(p);
+            return;
+        }
+        if (holder instanceof AuctionHolder) {
+            if (!clickedTop) {
+                return;
+            }
+            AuctionHolder h = (AuctionHolder) holder;
+            if (raw == 0) {
+                openAuction(p, "all", 0);
+            } else if (raw == 1) {
+                openAuction(p, "book", 0);
+            } else if (raw == 2) {
+                openAuction(p, "enchanted", 0);
+            } else if (raw == 3) {
+                openAuction(p, "special", 0);
+            } else if (raw == 8) {
+                startSellGui(p);
+            } else if (raw == 45) {
+                openAuction(p, h.category, h.page - 1);
+            } else if (raw == 53) {
+                openAuction(p, h.category, h.page + 1);
+            } else if (raw == 47) {
+                openMyAuction(p, 0);
+            } else if (raw == 51) {
+                openHub(p);
+            } else if (raw >= 9 && raw <= 44) {
+                int idx = raw - 9;
+                if (idx < h.offers.size()) {
+                    buyOffer(p, h.offers.get(idx), h.category, h.page);
+                }
+            }
+            return;
+        }
+        if (holder instanceof MyAuctionHolder) {
+            if (!clickedTop) {
+                return;
+            }
+            MyAuctionHolder h = (MyAuctionHolder) holder;
+            if (raw == 45) {
+                openMyAuction(p, h.page - 1);
+            } else if (raw == 53) {
+                openMyAuction(p, h.page + 1);
+            } else if (raw == 51) {
+                openAuction(p, "all", 0);
+            } else if (raw >= 0 && raw <= 44) {
+                int idx = raw;
+                if (idx < h.items.size()) {
+                    cancelMyListing(p, h.items.get(idx));
+                    openMyAuction(p, h.page);
+                }
+            }
+            return;
+        }
+        if (holder instanceof PriceHolder) {
+            PriceHolder h = (PriceHolder) holder;
+            if (!clickedTop) {
+                return;
+            }
+            if (raw == 10) {
+                adjustPrice(h, -1000);
+            } else if (raw == 11) {
+                adjustPrice(h, -100);
+            } else if (raw == 12) {
+                adjustPrice(h, -10);
+            } else if (raw == 13) {
+                adjustPrice(h, -1);
+            } else if (raw == 15) {
+                adjustPrice(h, 1);
+            } else if (raw == 16) {
+                adjustPrice(h, 10);
+            } else if (raw == 17) {
+                adjustPrice(h, 100);
+            } else if (raw == 19) {
+                adjustPrice(h, 1000);
+            } else if (raw == 21) {
+                h.price = 500.0;
+                renderPriceGui(h, h.getInventory());
+            } else if (raw == 23) {
+                confirmListing(p, h);
+            } else if (raw == 25) {
+                cancelListingPrompt(p, h);
+            }
+        }
+    }
+
+    @EventHandler
+    public void onInventoryClose(InventoryCloseEvent e) {
+        if (!(e.getInventory().getHolder() instanceof PriceHolder)) {
+            return;
+        }
+        PriceHolder h = (PriceHolder) e.getInventory().getHolder();
+        if (h.finished) {
+            return;
+        }
+        h.finished = true;
+        if (h.owner != null) {
+            pricing.remove(h.owner);
+        }
+        if (e.getPlayer() instanceof Player) {
+            Player p = (Player) e.getPlayer();
+            giveItem(p, h.item);
+            p.sendMessage(PREFIX + ChatColor.YELLOW + "已关闭定价界面，物品已退回背包。");
+        }
+    }
+
+    private void buyFromShop(Player p, ShopEntry entry, int amount) {
+        double total = entry.price * amount;
+        if (!take(p.getUniqueId(), total)) {
+            p.sendMessage(PREFIX + ChatColor.RED + "余额不足！购买 " + amount + " 个 " + entry.name
+                    + " 需要 " + money(total) + "。");
+            return;
+        }
+        saveBalances();
+        giveItem(p, new ItemStack(entry.material, amount));
+        p.sendMessage(PREFIX + ChatColor.GREEN + "已购买 " + amount + " 个 " + entry.name + "，花费 "
+                + ChatColor.GOLD + money(total) + ChatColor.GREEN + "。");
+    }
+
+    private void sellToShop(Player p, ShopEntry entry, int amount) {
+        int have = countPlainMaterial(p, entry.material);
+        if (have <= 0) {
+            p.sendMessage(PREFIX + ChatColor.RED + "背包里没有可出售的普通 " + entry.name + "。");
+            return;
+        }
+        int sellCount = Math.min(have, amount);
+        p.getInventory().removeItem(new ItemStack(entry.material, sellCount));
+        double total = entry.price * SHOP_MULTIPLIER * sellCount;
+        add(p.getUniqueId(), total);
+        saveBalances();
+        p.sendMessage(PREFIX + ChatColor.GREEN + "已出售 " + sellCount + " 个 " + entry.name + "，获得 "
+                + ChatColor.GOLD + money(total) + ChatColor.GREEN + "。");
     }
 }
