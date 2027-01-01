@@ -1,6 +1,6 @@
 name: PythonMCTerrain
 main: cn.pymc.terrain.PythonMCTerrain
-version: 1.8.2
+version: 1.8.5
 api-version: 1.20
 author: PythonMC
 description: PythonMC 快速地形 - 管理员快速放置平台、墙、立方体、球体、柱子和树

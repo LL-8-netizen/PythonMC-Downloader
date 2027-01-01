@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PythonMC 全能下载器 v1.8.2.0 服务器插件管理。
+"""PythonMC 全能下载器 v1.8.5.0 服务器插件管理。
 
 功能：
   * 内置 8 个 PythonMC 服务器插件（交易、PVP、快速地形、管理员工具箱、服务器管家、趣味玩法、幸运方块、功能菜单）
@@ -29,8 +29,8 @@ try:
 except Exception:  # pragma: no cover
     requests = None  # type: ignore
 
-APP_VERSION_PLUGIN = "1.8.2.0"
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.8.2.0"
+APP_VERSION_PLUGIN = "1.8.5.0"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.8.5.0"
 MODRINTH_API = "https://api.modrinth.com/v2"
 PLUGIN_LOADERS = ["paper", "spigot", "bukkit", "purpur", "folia"]
 DISABLED_SUFFIX = ".disabled"
@@ -80,7 +80,7 @@ def bump_feature_version(version: str, feature_count: int = 1) -> str:
 BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     {
         "id": "economy", "jar": "PythonMCEconomy.jar", "name": "PythonMC 交易系统", "category": "经济",
-        "desc": "金币经济系统、交易中心、系统商店买卖、玩家寄售拍卖行与系统珍品（附魔书、附魔物品、特殊道具）。",
+        "desc": "统一功能菜单内的交易中心（54 格）：分类系统商店 4 类 56 种商品、玩家寄售拍卖行、我的上架、快捷出售、附魔书 / 附魔物品 / 特殊道具专区，全部点击完成。",
         "commands": ["/money", "/pay", "/shop", "/sell", "/ah", "/eco"],
     },
     {
@@ -95,17 +95,17 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     },
     {
         "id": "adminkit", "jar": "PythonMCAdminKit.jar", "name": "PythonMC 管理员工具箱", "category": "管理",
-        "desc": "管理员菜单：一键领取管理员神装（神盔神甲、神剑神弓神镐、补给），治疗、飞行、无敌、隐身、游戏模式、天气时间、保存世界。",
+        "desc": "统一功能菜单内的管理员面板（54 格）：管理员神装一键领取、治疗饱食、飞行、无敌、隐身、游戏模式、清空背包、清除药水、昼夜天气、保存世界、回出生点，全部点击完成。",
         "commands": ["/staff", "/adminkit"],
     },
     {
         "id": "serverguard", "jar": "PythonMCServerGuard.jar", "name": "PythonMC 服务器管家", "category": "管理",
-        "desc": "智能管家：服主面板、添加/移除管理员、维护模式、公告、TPS/内存/实体诊断、掉落物自动清理、自动保存、提示广播与新玩家引导。",
+        "desc": "统一功能菜单内的服主面板（54 格）：管理员管理（在线/托管含离线分页）、智能诊断面板、公告中心 8 条预设一键广播、维护模式、清理、保存、一键优化、自动清理/自动保存/智能监控开关，全部点击完成。",
         "commands": ["/serverguard", "/sg"],
     },
     {
         "id": "funbox", "jar": "PythonMCFunBox.jar", "name": "PythonMC 趣味玩法盒", "category": "趣味",
-        "desc": "16 种普通玩家可用的好玩功能：随机传送、烟花秀、戴帽子、抛硬币、掷骰子、粒子拖尾、弹跳起飞、魔法雪球、幸运盲盒、超级英雄、缓降跳跳乐、音符盒、彩虹烟花、幽灵恶作剧、无害雷电、彩带派对。",
+        "desc": "统一功能菜单内的有趣功能（54 格）：16 种普通玩家玩法——随机传送、烟花秀、戴帽子、抛硬币、掷骰子、粒子拖尾、弹跳起飞、魔法雪球、幸运盲盒、超级英雄、缓降跳跳乐、音符盒、彩虹烟花、幽灵恶作剧、无害雷电、彩带派对，全部点击即可体验。",
         "commands": ["/fun", "/funbox"],
     },
     {
@@ -115,7 +115,7 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     },
     {
         "id": "menu", "jar": "PythonMCMenu.jar", "name": "PythonMC 功能菜单", "category": "菜单",
-        "desc": "统一功能菜单：按 /b 或右键「功能菜单」物品打开，内含交易系统、有趣功能、管理员面板、服主面板四类入口；Q 丢弃或 F 换手也可打开。",
+        "desc": "统一功能菜单（54 格）：加入服务器自动放入背包，右键、Q 丢弃或 F 交换副手即可打开；内含交易系统、有趣功能、管理员面板、服主面板四大入口，所有子功能无需输入命令。",
         "commands": ["/b", "/menu", "/pymc"],
     },
 ]

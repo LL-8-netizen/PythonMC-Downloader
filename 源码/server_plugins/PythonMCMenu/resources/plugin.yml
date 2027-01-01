@@ -1,6 +1,6 @@
 name: PythonMCMenu
 main: cn.pymc.menu.PythonMCMenu
-version: 1.8.2
+version: 1.8.5
 api-version: 1.20
 author: PythonMC
 description: PythonMC 统一功能菜单 - /b 打开交易系统、有趣功能、管理员面板、服主面板

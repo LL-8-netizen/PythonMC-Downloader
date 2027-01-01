@@ -124,22 +124,25 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
 
     private void buildGuiActions() {
         guiActions.clear();
-        guiActions.put(10, "heal");
-        guiActions.put(11, "fly");
-        guiActions.put(12, "god");
-        guiActions.put(13, "gamemode");
-        guiActions.put(14, "vanish");
-        guiActions.put(15, "clear");
-        guiActions.put(16, "time");
-        guiActions.put(17, "kit");
-        guiActions.put(19, "weather");
-        guiActions.put(20, "save");
-        guiActions.put(21, "close");
+        guiActions.put(19, "kit");
+        guiActions.put(21, "heal");
+        guiActions.put(23, "fly");
+        guiActions.put(25, "god");
+        guiActions.put(28, "vanish");
+        guiActions.put(30, "gamemode");
+        guiActions.put(32, "clear");
+        guiActions.put(34, "clearfx");
+        guiActions.put(37, "time");
+        guiActions.put(39, "weather");
+        guiActions.put(41, "save");
+        guiActions.put(43, "spawn");
+        guiActions.put(45, "mainmenu");
+        guiActions.put(49, "close");
     }
 
-    private Inventory createGui() {
+    private Inventory createGui(Player p) {
         StaffHolder holder = new StaffHolder();
-        Inventory inv = Bukkit.createInventory(holder, 27, ChatColor.DARK_RED + "管理员工具箱");
+        Inventory inv = Bukkit.createInventory(holder, 54, ChatColor.DARK_RED + "管理员面板");
         holder.setInventory(inv);
         Material glass = Material.matchMaterial("GRAY_STAINED_GLASS_PANE");
         if (glass == null) {
@@ -156,17 +159,50 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
                 inv.setItem(i, pane);
             }
         }
-        inv.setItem(10, button(icon("GOLDEN_APPLE", "GOLDEN_APPLE"), ChatColor.GREEN + "治疗与饱食", ChatColor.GRAY + "回满生命值、饥饿值和饱和度"));
-        inv.setItem(11, button(icon("FEATHER", "FEATHER"), ChatColor.AQUA + "切换飞行", ChatColor.GRAY + "开启 / 关闭飞行模式"));
-        inv.setItem(12, button(icon("DIAMOND_CHESTPLATE", "DIAMOND_CHESTPLATE", "IRON_CHESTPLATE"), ChatColor.GOLD + "切换无敌", ChatColor.GRAY + "开启 / 关闭无敌状态"));
-        inv.setItem(13, button(icon("COMPASS", "COMPASS"), ChatColor.YELLOW + "切换游戏模式", ChatColor.GRAY + "生存 → 创造 → 冒险 → 旁观"));
-        inv.setItem(14, button(icon("EYE_OF_ENDER", "EYE_OF_ENDER", "ENDER_EYE", "SLIME_BALL"), ChatColor.LIGHT_PURPLE + "切换隐身", ChatColor.GRAY + "对其他玩家隐藏自己"));
-        inv.setItem(15, button(icon("LAVA_BUCKET", "LAVA_BUCKET", "BUCKET"), ChatColor.RED + "清理背包", ChatColor.GRAY + "清空自己的整个背包"));
-        inv.setItem(16, button(icon("CLOCK", "CLOCK", "WATCH"), ChatColor.GOLD + "切换白天 / 夜晚", ChatColor.GRAY + "快速调整世界时间"));
-        inv.setItem(17, button(icon("NETHERITE_CHESTPLATE", "NETHERITE_CHESTPLATE", "DIAMOND_CHESTPLATE"), ChatColor.RED + "" + ChatColor.BOLD + "管理员神装", ChatColor.GRAY + "领取一整套管理员专属神装", ChatColor.GRAY + "神剑 / 神弓 / 神镐 / 全套附魔盔甲 / 补给"));
-        inv.setItem(19, button(icon("WATER_BUCKET", "WATER_BUCKET", "BUCKET"), ChatColor.BLUE + "切换晴天 / 雨天", ChatColor.GRAY + "快速调整世界天气"));
-        inv.setItem(20, button(icon("BOOK", "BOOK"), ChatColor.GREEN + "保存世界", ChatColor.GRAY + "执行 save-all 保存全部世界"));
-        inv.setItem(21, button(icon("BARRIER", "BARRIER"), ChatColor.DARK_GRAY + "关闭菜单", ChatColor.GRAY + "关闭管理员工具箱"));
+        boolean vanishedNow = vanished.contains(p.getUniqueId());
+        inv.setItem(4, button(icon("PAPER", "BOOK"), ChatColor.GOLD + "" + ChatColor.BOLD + "管理员：" + p.getName(),
+                ChatColor.GRAY + "生命：" + ChatColor.GREEN + String.format("%.0f", p.getHealth()) + "/" + String.format("%.0f", p.getMaxHealth()),
+                ChatColor.GRAY + "饥饿：" + ChatColor.GREEN + p.getFoodLevel() + "/20",
+                ChatColor.GRAY + "游戏模式：" + ChatColor.YELLOW + p.getGameMode().name(),
+                ChatColor.GRAY + "飞行：" + (p.getAllowFlight() ? ChatColor.GREEN + "开启" : ChatColor.RED + "关闭")
+                        + ChatColor.GRAY + "  无敌：" + (p.isInvulnerable() ? ChatColor.GREEN + "开启" : ChatColor.RED + "关闭")
+                        + ChatColor.GRAY + "  隐身：" + (vanishedNow ? ChatColor.GREEN + "开启" : ChatColor.RED + "关闭")));
+        inv.setItem(19, button(icon("NETHERITE_CHESTPLATE", "NETHERITE_CHESTPLATE", "DIAMOND_CHESTPLATE"),
+                ChatColor.RED + "" + ChatColor.BOLD + "管理员神装",
+                ChatColor.GRAY + "一键领取整套管理员专属神装",
+                ChatColor.GRAY + "神盔 / 神甲 / 神腿 / 神靴 · 神剑 / 神弓 / 神镐",
+                ChatColor.GRAY + "金苹果 / 末影珍珠 / 不死图腾 / 补给",
+                ChatColor.YELLOW + "点击领取"));
+        inv.setItem(21, button(icon("GOLDEN_APPLE", "GOLDEN_APPLE"), ChatColor.GREEN + "治疗与饱食",
+                ChatColor.GRAY + "回满生命值、饥饿值和饱和度", ChatColor.GRAY + "并清除身上的火焰", ChatColor.YELLOW + "点击治疗"));
+        inv.setItem(23, button(icon("FEATHER", "FEATHER"), ChatColor.AQUA + "切换飞行",
+                ChatColor.GRAY + "当前：" + (p.getAllowFlight() ? ChatColor.GREEN + "开启" : ChatColor.RED + "关闭"),
+                ChatColor.GRAY + "点击开启 / 关闭飞行模式"));
+        inv.setItem(25, button(icon("DIAMOND_CHESTPLATE", "DIAMOND_CHESTPLATE", "IRON_CHESTPLATE"), ChatColor.GOLD + "切换无敌",
+                ChatColor.GRAY + "当前：" + (p.isInvulnerable() ? ChatColor.GREEN + "开启" : ChatColor.RED + "关闭"),
+                ChatColor.GRAY + "点击开启 / 关闭无敌状态"));
+        inv.setItem(28, button(icon("EYE_OF_ENDER", "EYE_OF_ENDER", "ENDER_EYE", "SLIME_BALL"), ChatColor.LIGHT_PURPLE + "切换隐身",
+                ChatColor.GRAY + "当前：" + (vanishedNow ? ChatColor.GREEN + "开启" : ChatColor.RED + "关闭"),
+                ChatColor.GRAY + "对其他玩家隐藏自己"));
+        inv.setItem(30, button(icon("COMPASS", "COMPASS"), ChatColor.YELLOW + "切换游戏模式",
+                ChatColor.GRAY + "当前：" + p.getGameMode().name(),
+                ChatColor.GRAY + "生存 → 创造 → 冒险 → 旁观"));
+        inv.setItem(32, button(icon("LAVA_BUCKET", "LAVA_BUCKET", "BUCKET"), ChatColor.RED + "清理背包",
+                ChatColor.GRAY + "清空自己的整个背包", ChatColor.YELLOW + "点击清空"));
+        inv.setItem(34, button(icon("MILK_BUCKET", "MILK_BUCKET", "BUCKET"), ChatColor.YELLOW + "清除药水效果",
+                ChatColor.GRAY + "清除自己身上所有的状态效果", ChatColor.YELLOW + "点击清除"));
+        inv.setItem(37, button(icon("CLOCK", "CLOCK", "WATCH"), ChatColor.GOLD + "切换白天 / 夜晚",
+                ChatColor.GRAY + "快速调整世界时间", ChatColor.YELLOW + "点击切换"));
+        inv.setItem(39, button(icon("WATER_BUCKET", "WATER_BUCKET", "BUCKET"), ChatColor.BLUE + "切换晴天 / 雨天",
+                ChatColor.GRAY + "快速调整世界天气", ChatColor.YELLOW + "点击切换"));
+        inv.setItem(41, button(icon("BOOK", "BOOK"), ChatColor.GREEN + "保存世界",
+                ChatColor.GRAY + "执行 save-all 保存全部世界", ChatColor.YELLOW + "点击保存"));
+        inv.setItem(43, button(icon("COMPASS", "MAP"), ChatColor.AQUA + "回到世界出生点",
+                ChatColor.GRAY + "立刻传送到当前世界的出生点", ChatColor.YELLOW + "点击传送"));
+        inv.setItem(45, button(icon("BOOK", "PAPER"), ChatColor.YELLOW + "返回主菜单",
+                ChatColor.GRAY + "返回 PythonMC 功能菜单"));
+        inv.setItem(49, button(icon("BARRIER", "BARRIER"), ChatColor.DARK_GRAY + "关闭菜单",
+                ChatColor.GRAY + "关闭管理员面板"));
         return inv;
     }
 
@@ -191,8 +227,14 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         Player p = (Player) e.getWhoClicked();
         if (action.equals("close")) {
             p.closeInventory();
+        } else if (action.equals("mainmenu")) {
+            p.closeInventory();
+            if (!Bukkit.dispatchCommand(p, "b")) {
+                p.closeInventory();
+            }
         } else {
             runAction(p, action, p);
+            p.openInventory(createGui(p));
         }
     }
 
@@ -236,6 +278,11 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         } else if (action.equals("clear")) {
             target.getInventory().clear();
             actor.sendMessage(PREFIX + ChatColor.GREEN + "已清空 " + target.getName() + " 的背包。");
+        } else if (action.equals("clearfx")) {
+            for (org.bukkit.potion.PotionEffect eff : new ArrayList<org.bukkit.potion.PotionEffect>(target.getActivePotionEffects())) {
+                target.removePotionEffect(eff.getType());
+            }
+            actor.sendMessage(PREFIX + ChatColor.GREEN + "已清除 " + target.getName() + " 身上的全部药水效果。");
         } else if (action.equals("time")) {
             World w = target.getWorld();
             long time = w.getTime() % 24000L;
@@ -255,6 +302,10 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         } else if (action.equals("save")) {
             Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all");
             actor.sendMessage(PREFIX + ChatColor.GREEN + "已执行 save-all 保存世界。");
+        } else if (action.equals("spawn")) {
+            Location loc = target.getWorld().getSpawnLocation();
+            target.teleport(loc);
+            actor.sendMessage(PREFIX + ChatColor.GREEN + "已回到世界出生点。");
         } else if (action.equals("kit")) {
             giveAdminKit(target);
             actor.sendMessage(PREFIX + ChatColor.GREEN + "已发放管理员神装给 " + target.getName() + "。");
@@ -394,7 +445,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
                 sendHelp(sender);
                 return true;
             }
-            ((Player) sender).openInventory(createGui());
+            ((Player) sender).openInventory(createGui((Player) sender));
             return true;
         }
         String sub = args[0].toLowerCase(Locale.ENGLISH);

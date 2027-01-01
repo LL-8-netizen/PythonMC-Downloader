@@ -43,12 +43,13 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
     private static final String CURRENCY = "金币";
     private static final double SHOP_MULTIPLIER = 0.6;
     private static final int AUCTION_PAGE_SIZE = 36;
+    private static final int SHOP_PAGE_SIZE = 36;
     private static final int MY_AUCTION_PAGE_SIZE = 45;
 
     private File dataFile;
     private File auctionFile;
     private final Map<UUID, Double> balances = new HashMap<UUID, Double>();
-    private final Map<Integer, ShopEntry> shopSlots = new HashMap<Integer, ShopEntry>();
+    private final List<ShopEntry> shopEntries = new ArrayList<ShopEntry>();
     private final List<AuctionListing> listings = new ArrayList<AuctionListing>();
     private final List<ServerOffer> serverOffers = new ArrayList<ServerOffer>();
     private final Map<UUID, PriceHolder> pricing = new HashMap<UUID, PriceHolder>();
@@ -61,10 +62,14 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
         Material material;
         double price;
         String name;
+        String category;
     }
 
     private static class ShopHolder implements InventoryHolder {
         private Inventory inventory;
+        String category = "all";
+        int page = 0;
+        final Map<Integer, ShopEntry> slots = new HashMap<Integer, ShopEntry>();
 
         void setInventory(Inventory inventory) {
             this.inventory = inventory;
@@ -293,24 +298,43 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
     }
 
     private void setupShop() {
-        shopSlots.clear();
-        Object[][] entries = new Object[][] {
-            {"WHEAT", 8.0, "小麦"}, {"BREAD", 16.0, "面包"}, {"APPLE", 12.0, "苹果"},
-            {"COOKED_BEEF", 20.0, "牛排"}, {"COOKED_PORKCHOP", 18.0, "熟猪排"}, {"GOLDEN_APPLE", 150.0, "金苹果"},
-            {"CARROT", 6.0, "胡萝卜"}, {"POTATO", 6.0, "马铃薯"},
-            {"IRON_INGOT", 35.0, "铁锭"}, {"GOLD_INGOT", 45.0, "金锭"}, {"EMERALD", 120.0, "绿宝石"},
-            {"DIAMOND", 180.0, "钻石"}, {"COAL", 10.0, "煤炭"}, {"REDSTONE", 15.0, "红石粉"},
-            {"LAPIS_LAZULI", 20.0, "青金石"}, {"QUARTZ", 30.0, "下界石英"}, {"COPPER_INGOT", 25.0, "铜锭"},
-            {"AMETHYST_SHARD", 40.0, "紫水晶碎片"}, {"ENDER_PEARL", 80.0, "末影珍珠"},
-            {"BLAZE_ROD", 60.0, "烈焰棒"}, {"GUNPOWDER", 30.0, "火药"}, {"STRING", 12.0, "线"},
-            {"LEATHER", 25.0, "皮革"}, {"BONE", 15.0, "骨头"}, {"SLIME_BALL", 20.0, "粘液球"},
-            {"EXPERIENCE_BOTTLE", 90.0, "附魔之瓶"}, {"FIREWORK_ROCKET", 40.0, "烟花火箭"},
-            {"HAY_BLOCK", 70.0, "干草块"},
-        };
-        int[] slots = new int[] {10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25,
-                28, 29, 30, 31, 32, 33, 34, 37, 38, 39, 40, 41, 42, 43};
-        int n = Math.min(entries.length, slots.length);
-        for (int i = 0; i < n; i++) {
+        shopEntries.clear();
+        // 食物
+        addShopEntries("food", new Object[][] {
+            {"APPLE", 12.0, "苹果"}, {"BREAD", 16.0, "面包"}, {"COOKED_BEEF", 20.0, "牛排"},
+            {"COOKED_PORKCHOP", 18.0, "熟猪排"}, {"COOKED_CHICKEN", 16.0, "熟鸡肉"},
+            {"GOLDEN_APPLE", 150.0, "金苹果"}, {"CARROT", 6.0, "胡萝卜"}, {"POTATO", 6.0, "马铃薯"},
+            {"BEETROOT", 6.0, "甜菜根"}, {"MELON_SLICE", 5.0, "西瓜片"}, {"SWEET_BERRIES", 5.0, "甜浆果"},
+            {"CAKE", 60.0, "蛋糕"}, {"COOKIE", 8.0, "曲奇"}, {"PUMPKIN_PIE", 20.0, "南瓜派"},
+        });
+        // 矿物
+        addShopEntries("ore", new Object[][] {
+            {"COAL", 10.0, "煤炭"}, {"IRON_INGOT", 35.0, "铁锭"}, {"GOLD_INGOT", 45.0, "金锭"},
+            {"COPPER_INGOT", 25.0, "铜锭"}, {"DIAMOND", 180.0, "钻石"}, {"EMERALD", 120.0, "绿宝石"},
+            {"LAPIS_LAZULI", 20.0, "青金石"}, {"REDSTONE", 15.0, "红石粉"}, {"QUARTZ", 30.0, "下界石英"},
+            {"AMETHYST_SHARD", 40.0, "紫水晶碎片"}, {"COAL_BLOCK", 90.0, "煤炭块"}, {"IRON_BLOCK", 315.0, "铁块"},
+            {"GOLD_BLOCK", 405.0, "金块"}, {"DIAMOND_BLOCK", 1620.0, "钻石块"},
+        });
+        // 材料
+        addShopEntries("material", new Object[][] {
+            {"WHEAT", 8.0, "小麦"}, {"SUGAR_CANE", 10.0, "甘蔗"}, {"STRING", 12.0, "线"},
+            {"LEATHER", 25.0, "皮革"}, {"BONE", 15.0, "骨头"}, {"GUNPOWDER", 30.0, "火药"},
+            {"BLAZE_ROD", 60.0, "烈焰棒"}, {"SLIME_BALL", 20.0, "粘液球"}, {"ENDER_PEARL", 80.0, "末影珍珠"},
+            {"EXPERIENCE_BOTTLE", 90.0, "附魔之瓶"}, {"HAY_BLOCK", 70.0, "干草块"}, {"CLAY_BALL", 8.0, "粘土球"},
+            {"FLINT", 12.0, "燧石"}, {"FEATHER", 8.0, "羽毛"},
+        });
+        // 杂项
+        addShopEntries("misc", new Object[][] {
+            {"FIREWORK_ROCKET", 40.0, "烟花火箭"}, {"TORCH", 5.0, "火把"}, {"OAK_PLANKS", 6.0, "橡木木板"},
+            {"GLASS", 8.0, "玻璃"}, {"OAK_LOG", 10.0, "橡木原木"}, {"STONE", 4.0, "石头"},
+            {"BRICKS", 12.0, "红砖块"}, {"CHEST", 30.0, "箱子"}, {"HOPPER", 180.0, "漏斗"},
+            {"OBSIDIAN", 120.0, "黑曜石"}, {"END_STONE", 20.0, "末地石"}, {"NETHER_BRICK", 15.0, "下界砖"},
+            {"BOOK", 25.0, "书"}, {"NAME_TAG", 150.0, "命名牌"},
+        });
+    }
+
+    private void addShopEntries(String category, Object[][] entries) {
+        for (int i = 0; i < entries.length; i++) {
             Material material = Material.matchMaterial((String) entries[i][0]);
             if (material == null) {
                 continue;
@@ -319,12 +343,23 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             entry.material = material;
             entry.price = ((Double) entries[i][1]).doubleValue();
             entry.name = (String) entries[i][2];
-            shopSlots.put(Integer.valueOf(slots[i]), entry);
+            entry.category = category;
+            shopEntries.add(entry);
         }
     }
 
+    private List<ShopEntry> shopEntriesFor(String category) {
+        List<ShopEntry> out = new ArrayList<ShopEntry>();
+        for (ShopEntry e : shopEntries) {
+            if ("all".equals(category) || e.category.equals(category)) {
+                out.add(e);
+            }
+        }
+        return out;
+    }
+
     private double priceOf(Material material) {
-        for (ShopEntry e : shopSlots.values()) {
+        for (ShopEntry e : shopEntries) {
             if (e.material == material) {
                 return e.price;
             }
@@ -333,7 +368,7 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
     }
 
     private String shopNameOf(Material material) {
-        for (ShopEntry e : shopSlots.values()) {
+        for (ShopEntry e : shopEntries) {
             if (e.material == material) {
                 return e.name;
             }
@@ -386,51 +421,112 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
         return item;
     }
 
+    private void openMainMenu(Player p) {
+        if (!Bukkit.dispatchCommand(p, "b")) {
+            p.closeInventory();
+        }
+    }
+
     private Inventory createHub(Player p) {
         HubHolder holder = new HubHolder();
-        Inventory inv = Bukkit.createInventory(holder, 27, ChatColor.DARK_GREEN + "交易中心");
+        Inventory inv = Bukkit.createInventory(holder, 54, ChatColor.DARK_GREEN + "交易中心");
         holder.setInventory(inv);
         Material glass = mat("BLACK_STAINED_GLASS_PANE", "STAINED_GLASS_PANE");
         for (int i = 0; i < inv.getSize(); i++) {
             inv.setItem(i, pane(glass, " "));
         }
         inv.setItem(4, button(mat("GOLD_INGOT", "EMERALD"), ChatColor.GOLD + "我的余额：" + money(getBalance(p.getUniqueId())),
-                lines(ChatColor.GRAY + "玩家 " + p.getName(), ChatColor.GRAY + "使用 /pay <玩家> <金额> 可转账")));
-        inv.setItem(11, button(mat("EMERALD", "DIAMOND"), ChatColor.GREEN + "系统商店",
-                lines(ChatColor.GRAY + "买入 / 出售普通物品",
-                        ChatColor.GREEN + "左键购买，右键出售",
+                lines(ChatColor.GRAY + "玩家 " + p.getName(),
+                        ChatColor.GRAY + "系统商店、拍卖行、我的上架、快捷出售都在这里",
+                        ChatColor.YELLOW + "点击下方图标即可进入")));
+        inv.setItem(19, button(mat("EMERALD", "DIAMOND"), ChatColor.GREEN + "" + ChatColor.BOLD + "系统商店",
+                lines(ChatColor.GRAY + "56 种商品，分 4 个分类",
+                        ChatColor.GREEN + "左键购买，右键出售，Shift 批量 16 个",
                         ChatColor.YELLOW + "点击打开")));
-        inv.setItem(13, button(mat("GOLDEN_APPLE", "BOOK"), ChatColor.GOLD + "拍卖行",
+        inv.setItem(21, button(mat("GOLDEN_APPLE", "BOOK"), ChatColor.GOLD + "" + ChatColor.BOLD + "拍卖行",
                 lines(ChatColor.GRAY + "玩家寄售 + 系统珍品",
                         ChatColor.LIGHT_PURPLE + "附魔书 / 附魔物品 / 特殊道具",
                         ChatColor.GREEN + "可上架自己的物品，也可购买他人寄售",
                         ChatColor.YELLOW + "点击打开")));
-        inv.setItem(15, button(mat("HOPPER", "CHEST"), ChatColor.AQUA + "快捷出售手持物品",
+        inv.setItem(23, button(mat("CHEST", "BOOK"), ChatColor.YELLOW + "" + ChatColor.BOLD + "我的上架",
+                lines(ChatColor.GRAY + "查看自己寄售的全部物品",
+                        ChatColor.GRAY + "点击物品即可下架并取回",
+                        ChatColor.YELLOW + "点击打开")));
+        inv.setItem(25, button(mat("HOPPER", "CHEST"), ChatColor.AQUA + "" + ChatColor.BOLD + "快捷出售手持物品",
                 lines(ChatColor.GRAY + "把主手的一整组普通物品",
-                        ChatColor.GRAY + "按商店收购价出售",
+                        ChatColor.GRAY + "按商店收购价直接出售",
                         ChatColor.YELLOW + "点击出售")));
-        inv.setItem(22, button(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭",
+        inv.setItem(29, button(mat("ENCHANTED_BOOK", "BOOK"), ChatColor.LIGHT_PURPLE + "附魔书专区",
+                lines(ChatColor.GRAY + "直接查看拍卖行的附魔书分类",
+                        ChatColor.GRAY + "锋利 V、经验修补、时运 III 等",
+                        ChatColor.YELLOW + "点击打开")));
+        inv.setItem(31, button(mat("DIAMOND_SWORD", "IRON_SWORD"), ChatColor.AQUA + "附魔物品专区",
+                lines(ChatColor.GRAY + "直接查看拍卖行的附魔物品分类",
+                        ChatColor.GRAY + "附魔钻石剑、镐、胸甲、弓、斧、靴",
+                        ChatColor.YELLOW + "点击打开")));
+        inv.setItem(33, button(mat("TOTEM_OF_UNDYING", "GOLDEN_APPLE"), ChatColor.YELLOW + "特殊道具专区",
+                lines(ChatColor.GRAY + "直接查看拍卖行的特殊道具分类",
+                        ChatColor.GRAY + "不死图腾、鞘翅、信标、下界之星等",
+                        ChatColor.YELLOW + "点击打开")));
+        inv.setItem(35, button(mat("EMERALD", "DIAMOND"), ChatColor.GREEN + "上架手持物品",
+                lines(ChatColor.GRAY + "把主手的 1 个物品寄售到拍卖行",
+                        ChatColor.GRAY + "点击后选择价格并确认上架",
+                        ChatColor.YELLOW + "点击开始上架")));
+        inv.setItem(45, button(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回主菜单",
+                lines(ChatColor.GRAY + "返回 PythonMC 功能菜单")));
+        inv.setItem(49, button(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭交易中心",
                 lines(ChatColor.GRAY + "关闭交易中心")));
         return inv;
     }
 
-    private Inventory createShop(Player p) {
+    private Inventory createShop(Player p, String category, int page) {
+        List<ShopEntry> all = shopEntriesFor(category);
+        int maxPage = maxPage(all.size(), SHOP_PAGE_SIZE);
+        if (page < 0) {
+            page = 0;
+        }
+        if (page > maxPage) {
+            page = maxPage;
+        }
         ShopHolder holder = new ShopHolder();
         Inventory inv = Bukkit.createInventory(holder, 54, ChatColor.DARK_GREEN + "系统商店");
         holder.setInventory(inv);
+        holder.category = category;
+        holder.page = page;
         Material glass = mat("GRAY_STAINED_GLASS_PANE", "STAINED_GLASS_PANE");
         for (int i = 0; i < inv.getSize(); i++) {
             inv.setItem(i, pane(glass, " "));
         }
-        for (Map.Entry<Integer, ShopEntry> e : shopSlots.entrySet()) {
-            inv.setItem(e.getKey().intValue(), buildShopDisplay(e.getValue()));
+        inv.setItem(0, categoryButton("all", category, mat("COMPASS", "BOOK"), ChatColor.GOLD + "全部商品"));
+        inv.setItem(1, categoryButton("food", category, mat("APPLE", "BREAD"), ChatColor.GREEN + "食物"));
+        inv.setItem(2, categoryButton("ore", category, mat("DIAMOND", "EMERALD"), ChatColor.AQUA + "矿物"));
+        inv.setItem(3, categoryButton("material", category, mat("WHEAT", "IRON_INGOT"), ChatColor.YELLOW + "材料"));
+        inv.setItem(4, categoryButton("misc", category, mat("CHEST", "BOOK"), ChatColor.LIGHT_PURPLE + "杂项"));
+        inv.setItem(8, button(mat("GOLD_INGOT", "EMERALD"), ChatColor.GOLD + "余额：" + money(getBalance(p.getUniqueId())),
+                lines(ChatColor.GRAY + "左键购买 / 右键出售", ChatColor.GRAY + "按住 Shift 一次买卖 16 个")));
+        int start = page * SHOP_PAGE_SIZE;
+        for (int i = 0; i < SHOP_PAGE_SIZE; i++) {
+            int idx = start + i;
+            if (idx >= all.size()) {
+                break;
+            }
+            ShopEntry entry = all.get(idx);
+            int slot = 9 + i;
+            holder.slots.put(Integer.valueOf(slot), entry);
+            inv.setItem(slot, buildShopDisplay(entry));
         }
-        inv.setItem(4, button(mat("GOLD_INGOT", "EMERALD"), ChatColor.GOLD + "余额：" + money(getBalance(p.getUniqueId())),
-                lines(ChatColor.GRAY + "左键购买 / 右键出售，Shift 批量 16 个")));
-        inv.setItem(49, button(mat("ARROW", "COMPASS"), ChatColor.YELLOW + "返回交易中心",
+        if (page > 0) {
+            inv.setItem(45, button(mat("ARROW", "STICK"), ChatColor.YELLOW + "上一页",
+                    lines(ChatColor.GRAY + "第 " + page + " / " + (maxPage + 1) + " 页")));
+        }
+        inv.setItem(49, button(mat("PAPER", "BOOK"), ChatColor.WHITE + "第 " + (page + 1) + " / " + (maxPage + 1) + " 页",
+                lines(ChatColor.GRAY + "本分类共 " + all.size() + " 种商品")));
+        inv.setItem(51, button(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回交易中心",
                 lines(ChatColor.GRAY + "返回交易中心")));
-        inv.setItem(45, button(mat("BOOK", "PAPER"), ChatColor.GOLD + "去拍卖行",
-                lines(ChatColor.GRAY + "玩家寄售与系统珍品", ChatColor.YELLOW + "点击打开 /ah")));
+        if (page < maxPage) {
+            inv.setItem(53, button(mat("ARROW", "STICK"), ChatColor.YELLOW + "下一页",
+                    lines(ChatColor.GRAY + "第 " + (page + 2) + " / " + (maxPage + 1) + " 页")));
+        }
         return inv;
     }
 
@@ -438,8 +534,12 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
         p.openInventory(createHub(p));
     }
 
+    private void openShop(Player p, String category, int page) {
+        p.openInventory(createShop(p, category, page));
+    }
+
     private void openShop(Player p) {
-        p.openInventory(createShop(p));
+        openShop(p, "all", 0);
     }
 
     // ------------------------------------------------------------------
@@ -770,11 +870,10 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
         inv.setItem(2, categoryButton("enchanted", category, mat("DIAMOND_SWORD", "IRON_SWORD"), ChatColor.AQUA + "附魔物品"));
         inv.setItem(3, categoryButton("special", category, mat("TOTEM_OF_UNDYING", "GOLDEN_APPLE"), ChatColor.YELLOW + "特殊道具"));
         inv.setItem(4, button(mat("GOLD_INGOT", "EMERALD"), ChatColor.GOLD + "我的余额：" + money(getBalance(p.getUniqueId())),
-                lines(ChatColor.GRAY + "购买会从余额中扣除" + CURRENCY)));
-        inv.setItem(8, button(mat("EMERALD", "DIAMOND"), ChatColor.GREEN + "上架手持物品",
-                lines(ChatColor.GRAY + "把手里的 1 个物品寄售到拍卖行",
-                        ChatColor.GRAY + "点击后选择价格并确认上架",
-                        ChatColor.YELLOW + "点击定价上架")));
+                lines(ChatColor.GRAY + "购买会从余额中扣除" + CURRENCY,
+                        ChatColor.GRAY + "卖家寄售的物品购买后金币自动入账")));
+        inv.setItem(8, button(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回主菜单",
+                lines(ChatColor.GRAY + "返回 PythonMC 功能菜单")));
         int start = page * AUCTION_PAGE_SIZE;
         for (int i = 0; i < AUCTION_PAGE_SIZE; i++) {
             int idx = start + i;
@@ -787,18 +886,22 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
         }
         if (all.isEmpty()) {
             inv.setItem(22, button(mat("PAPER", "BOOK"), ChatColor.YELLOW + "这个分类暂时没有商品",
-                    lines(ChatColor.GRAY + "可以点击上方「上架手持物品」寄售")));
+                    lines(ChatColor.GRAY + "可以点击下方「上架手持物品」寄售")));
         }
         if (page > 0) {
             inv.setItem(45, button(mat("ARROW", "STICK"), ChatColor.YELLOW + "上一页",
                     lines(ChatColor.GRAY + "第 " + page + " / " + (maxPage + 1) + " 页")));
         }
-        inv.setItem(49, button(mat("PAPER", "BOOK"), ChatColor.WHITE + "第 " + (page + 1) + " / " + (maxPage + 1) + " 页",
-                lines(ChatColor.GRAY + "本页 " + holder.offers.size() + " 件商品，共 " + all.size() + " 件")));
+        inv.setItem(46, button(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回交易中心",
+                lines(ChatColor.GRAY + "返回交易中心")));
         inv.setItem(47, button(mat("CHEST", "BOOK"), ChatColor.GOLD + "我的上架",
                 lines(ChatColor.GRAY + "查看已寄售的物品", ChatColor.GRAY + "可下架并取回", ChatColor.YELLOW + "点击打开")));
-        inv.setItem(51, button(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回交易中心",
-                lines(ChatColor.GRAY + "返回交易中心")));
+        inv.setItem(49, button(mat("PAPER", "BOOK"), ChatColor.WHITE + "第 " + (page + 1) + " / " + (maxPage + 1) + " 页",
+                lines(ChatColor.GRAY + "本页 " + holder.offers.size() + " 件商品，共 " + all.size() + " 件")));
+        inv.setItem(51, button(mat("EMERALD", "DIAMOND"), ChatColor.GREEN + "上架手持物品",
+                lines(ChatColor.GRAY + "把手里的 1 个物品寄售到拍卖行",
+                        ChatColor.GRAY + "点击后选择价格并确认上架",
+                        ChatColor.YELLOW + "点击定价上架")));
         if (page < maxPage) {
             inv.setItem(53, button(mat("ARROW", "STICK"), ChatColor.YELLOW + "下一页",
                     lines(ChatColor.GRAY + "第 " + (page + 2) + " / " + (maxPage + 1) + " 页")));
@@ -873,6 +976,8 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             inv.setItem(45, button(mat("ARROW", "STICK"), ChatColor.YELLOW + "上一页",
                     lines(ChatColor.GRAY + "第 " + page + " / " + (maxPage + 1) + " 页")));
         }
+        inv.setItem(46, button(mat("EMERALD", "DIAMOND"), ChatColor.YELLOW + "返回交易中心",
+                lines(ChatColor.GRAY + "返回交易中心")));
         inv.setItem(49, button(mat("PAPER", "BOOK"), ChatColor.WHITE + "第 " + (page + 1) + " / " + (maxPage + 1) + " 页",
                 lines(ChatColor.GRAY + "共上架 " + mine.size() + " 件物品")));
         inv.setItem(51, button(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回拍卖行",
@@ -916,7 +1021,7 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
         holder.item = toSell;
         holder.owner = p.getUniqueId();
         holder.price = 500.0;
-        Inventory inv = Bukkit.createInventory(holder, 45, ChatColor.DARK_GREEN + "拍卖行定价");
+        Inventory inv = Bukkit.createInventory(holder, 54, ChatColor.DARK_GREEN + "拍卖行寄售定价");
         holder.setInventory(inv);
         pricing.put(p.getUniqueId(), holder);
         renderPriceGui(holder, inv);
@@ -937,29 +1042,65 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             }
             lore.add("");
             lore.add(ChatColor.GRAY + "寄售数量：1 个");
+            lore.add(ChatColor.GRAY + "当前定价：" + ChatColor.GOLD + money(holder.price));
             pm.setLore(lore);
             preview.setItemMeta(pm);
         }
         inv.setItem(4, preview);
-        inv.setItem(10, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-1000", null));
-        inv.setItem(11, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-100", null));
-        inv.setItem(12, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-10", null));
-        inv.setItem(13, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-1", null));
-        inv.setItem(14, button(mat("GOLD_INGOT", "EMERALD"), ChatColor.GOLD + "寄售价格：" + money(holder.price),
-                lines(ChatColor.GRAY + "使用两侧按钮调整价格",
+        // 第一排：微调价格
+        inv.setItem(9, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-1000", null));
+        inv.setItem(10, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-100", null));
+        inv.setItem(11, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-10", null));
+        inv.setItem(12, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-1", null));
+        inv.setItem(13, button(mat("GOLD_INGOT", "EMERALD"), ChatColor.GOLD + "寄售价格：" + money(holder.price),
+                lines(ChatColor.GRAY + "点击下方快捷定价或两侧按钮调价",
                         ChatColor.GRAY + "价格范围 1 ~ 1,000,000",
                         ChatColor.YELLOW + "确认后点击下方「确认上架」")));
-        inv.setItem(15, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+1", null));
-        inv.setItem(16, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+10", null));
-        inv.setItem(17, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+100", null));
-        inv.setItem(19, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+1000", null));
-        inv.setItem(21, button(mat("PAPER", "BOOK"), ChatColor.YELLOW + "重置为 500",
+        inv.setItem(14, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+1", null));
+        inv.setItem(15, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+10", null));
+        inv.setItem(16, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+100", null));
+        inv.setItem(17, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+1000", null));
+        // 第二排：快捷定价
+        inv.setItem(18, pricePresetButton(100.0, holder.price));
+        inv.setItem(19, pricePresetButton(500.0, holder.price));
+        inv.setItem(20, pricePresetButton(1000.0, holder.price));
+        inv.setItem(21, pricePresetButton(5000.0, holder.price));
+        inv.setItem(22, pricePresetButton(10000.0, holder.price));
+        inv.setItem(23, pricePresetButton(50000.0, holder.price));
+        inv.setItem(24, pricePresetButton(100000.0, holder.price));
+        inv.setItem(25, pricePresetButton(500000.0, holder.price));
+        inv.setItem(26, pricePresetButton(1000000.0, holder.price));
+        // 第三排：大额调整与其他操作
+        inv.setItem(28, button(mat("RED_STAINED_GLASS_PANE", "REDSTONE_BLOCK"), ChatColor.RED + "-10000",
+                lines(ChatColor.GRAY + "一次减少 10000")));
+        inv.setItem(30, button(mat("PAPER", "BOOK"), ChatColor.YELLOW + "重置为 500",
                 lines(ChatColor.GRAY + "把价格重置为默认 500")));
-        inv.setItem(23, button(mat("EMERALD_BLOCK", "EMERALD"), ChatColor.GREEN + "确认上架",
+        inv.setItem(32, button(mat("LIME_STAINED_GLASS_PANE", "EMERALD_BLOCK"), ChatColor.GREEN + "+10000",
+                lines(ChatColor.GRAY + "一次增加 10000")));
+        inv.setItem(34, button(mat("CHEST", "BOOK"), ChatColor.YELLOW + "返回交易中心",
+                lines(ChatColor.GRAY + "取消寄售并返回交易中心")));
+        inv.setItem(38, button(mat("BARRIER", "LAVA_BUCKET"), ChatColor.RED + "取消寄售",
+                lines(ChatColor.GRAY + "取消并把物品退回背包")));
+        inv.setItem(42, button(mat("EMERALD_BLOCK", "EMERALD"), ChatColor.GREEN + "" + ChatColor.BOLD + "确认上架",
                 lines(ChatColor.GOLD + "寄售价格：" + money(holder.price),
                         ChatColor.GRAY + "上架后其他玩家可在拍卖行购买")));
-        inv.setItem(25, button(mat("BARRIER", "LAVA_BUCKET"), ChatColor.RED + "取消寄售",
-                lines(ChatColor.GRAY + "取消并把物品退回背包")));
+    }
+
+    private ItemStack pricePresetButton(double preset, double current) {
+        List<String> lore = new ArrayList<String>();
+        lore.add(ChatColor.GRAY + "点击直接把价格设为该金额");
+        if (Math.abs(preset - current) < 0.001) {
+            lore.add(ChatColor.GREEN + "当前价格");
+        }
+        Material material = mat("GOLD_NUGGET", "GOLD_INGOT");
+        if (preset >= 100000.0) {
+            material = mat("DIAMOND", "EMERALD");
+        } else if (preset >= 10000.0) {
+            material = mat("EMERALD", "DIAMOND");
+        } else if (preset >= 1000.0) {
+            material = mat("GOLD_INGOT", "GOLD_NUGGET");
+        }
+        return button(material, ChatColor.YELLOW + "快捷定价：" + money(preset), lore);
     }
 
     private void adjustPrice(PriceHolder holder, double delta) {
@@ -1110,7 +1251,7 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             return;
         }
         if (!isPlainItem(hand)) {
-            p.sendMessage(PREFIX + ChatColor.RED + "附魔、改名或带描述的物品不会低价卖给系统商店，请用 /ah 上架拍卖行。");
+            p.sendMessage(PREFIX + ChatColor.RED + "附魔、改名或带描述的物品不会低价卖给系统商店，请从功能菜单进入拍卖行上架。");
             return;
         }
         int amount = requested <= 0 ? hand.getAmount() : Math.min(requested, hand.getAmount());
@@ -1165,7 +1306,7 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             return;
         }
         if (!isPlainItem(hand)) {
-            p.sendMessage(PREFIX + ChatColor.RED + "附魔、改名或带描述的物品不能快捷出售，请用 /ah 上架拍卖行。");
+            p.sendMessage(PREFIX + ChatColor.RED + "附魔、改名或带描述的物品不能快捷出售，请从功能菜单进入拍卖行上架。");
             return;
         }
         int amount = hand.getAmount();
@@ -1406,14 +1547,27 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             if (!clickedTop) {
                 return;
             }
-            if (raw == 11) {
-                openShop(p);
-            } else if (raw == 13) {
+            if (raw == 19) {
+                openShop(p, "all", 0);
+            } else if (raw == 21) {
                 openAuction(p, "all", 0);
-            } else if (raw == 15) {
+            } else if (raw == 23) {
+                openMyAuction(p, 0);
+            } else if (raw == 25) {
                 quickSellHand(p);
                 openHub(p);
-            } else if (raw == 22) {
+            } else if (raw == 29) {
+                openAuction(p, "book", 0);
+            } else if (raw == 31) {
+                openAuction(p, "enchanted", 0);
+            } else if (raw == 33) {
+                openAuction(p, "special", 0);
+            } else if (raw == 35) {
+                startSellGui(p);
+            } else if (raw == 45) {
+                p.closeInventory();
+                openMainMenu(p);
+            } else if (raw == 49) {
                 p.closeInventory();
             }
             return;
@@ -1422,15 +1576,33 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             if (!clickedTop) {
                 return;
             }
-            if (raw == 49) {
+            ShopHolder h = (ShopHolder) holder;
+            if (raw == 0) {
+                openShop(p, "all", 0);
+                return;
+            } else if (raw == 1) {
+                openShop(p, "food", 0);
+                return;
+            } else if (raw == 2) {
+                openShop(p, "ore", 0);
+                return;
+            } else if (raw == 3) {
+                openShop(p, "material", 0);
+                return;
+            } else if (raw == 4) {
+                openShop(p, "misc", 0);
+                return;
+            } else if (raw == 51) {
                 openHub(p);
                 return;
-            }
-            if (raw == 45) {
-                openAuction(p, "all", 0);
+            } else if (raw == 45) {
+                openShop(p, h.category, h.page - 1);
+                return;
+            } else if (raw == 53) {
+                openShop(p, h.category, h.page + 1);
                 return;
             }
-            ShopEntry entry = shopSlots.get(Integer.valueOf(raw));
+            ShopEntry entry = h.slots.get(Integer.valueOf(raw));
             if (entry == null) {
                 return;
             }
@@ -1440,7 +1612,7 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             } else {
                 buyFromShop(p, entry, amount);
             }
-            openShop(p);
+            openShop(p, h.category, h.page);
             return;
         }
         if (holder instanceof AuctionHolder) {
@@ -1457,15 +1629,18 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             } else if (raw == 3) {
                 openAuction(p, "special", 0);
             } else if (raw == 8) {
-                startSellGui(p);
+                p.closeInventory();
+                openMainMenu(p);
             } else if (raw == 45) {
                 openAuction(p, h.category, h.page - 1);
             } else if (raw == 53) {
                 openAuction(p, h.category, h.page + 1);
+            } else if (raw == 46) {
+                openHub(p);
             } else if (raw == 47) {
                 openMyAuction(p, 0);
             } else if (raw == 51) {
-                openHub(p);
+                startSellGui(p);
             } else if (raw >= 9 && raw <= 44) {
                 int idx = raw - 9;
                 if (idx < h.offers.size()) {
@@ -1483,6 +1658,8 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
                 openMyAuction(p, h.page - 1);
             } else if (raw == 53) {
                 openMyAuction(p, h.page + 1);
+            } else if (raw == 46) {
+                openHub(p);
             } else if (raw == 51) {
                 openAuction(p, "all", 0);
             } else if (raw >= 0 && raw <= 44) {
@@ -1499,29 +1676,44 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
             if (!clickedTop) {
                 return;
             }
-            if (raw == 10) {
+            if (raw == 9) {
                 adjustPrice(h, -1000);
-            } else if (raw == 11) {
+            } else if (raw == 10) {
                 adjustPrice(h, -100);
-            } else if (raw == 12) {
+            } else if (raw == 11) {
                 adjustPrice(h, -10);
-            } else if (raw == 13) {
+            } else if (raw == 12) {
                 adjustPrice(h, -1);
-            } else if (raw == 15) {
+            } else if (raw == 14) {
                 adjustPrice(h, 1);
-            } else if (raw == 16) {
+            } else if (raw == 15) {
                 adjustPrice(h, 10);
-            } else if (raw == 17) {
+            } else if (raw == 16) {
                 adjustPrice(h, 100);
-            } else if (raw == 19) {
+            } else if (raw == 17) {
                 adjustPrice(h, 1000);
-            } else if (raw == 21) {
+            } else if (raw >= 18 && raw <= 26) {
+                double[] presets = new double[] {100.0, 500.0, 1000.0, 5000.0, 10000.0,
+                        50000.0, 100000.0, 500000.0, 1000000.0};
+                int idx = raw - 18;
+                if (idx >= 0 && idx < presets.length) {
+                    h.price = presets[idx];
+                    renderPriceGui(h, h.getInventory());
+                }
+            } else if (raw == 28) {
+                adjustPrice(h, -10000);
+            } else if (raw == 30) {
                 h.price = 500.0;
                 renderPriceGui(h, h.getInventory());
-            } else if (raw == 23) {
-                confirmListing(p, h);
-            } else if (raw == 25) {
+            } else if (raw == 32) {
+                adjustPrice(h, 10000);
+            } else if (raw == 34) {
                 cancelListingPrompt(p, h);
+                openHub(p);
+            } else if (raw == 38) {
+                cancelListingPrompt(p, h);
+            } else if (raw == 42) {
+                confirmListing(p, h);
             }
         }
     }

@@ -258,55 +258,87 @@ public class PythonMCFunBox extends JavaPlugin implements CommandExecutor, Liste
     // ------------------------------------------------------------------
     private Inventory createMenu(Player p) {
         FunHolder holder = new FunHolder();
-        Inventory inv = Bukkit.createInventory(holder, 45, TITLE);
+        Inventory inv = Bukkit.createInventory(holder, 54, TITLE);
         holder.setInventory(inv);
         for (int i = 0; i < inv.getSize(); i++) {
             inv.setItem(i, glass(" "));
         }
-        inv.setItem(4, button(mat("NETHER_STAR", "COMPASS"), ChatColor.LIGHT_PURPLE + "趣味玩法盒",
-                ChatColor.GRAY + "玩家 " + p.getName() + "，普通玩家可自由使用",
-                ChatColor.GRAY + "共 16 种好玩功能，点击图标即可体验"));
+        inv.setItem(4, button(mat("NETHER_STAR", "COMPASS"), ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "趣味玩法盒 · " + p.getName(),
+                ChatColor.GRAY + "普通玩家可自由使用，全部点击图标即可体验",
+                ChatColor.GRAY + "共 16 种好玩功能，无需输入任何命令",
+                ChatColor.GRAY + "粒子拖尾：" + (trailPlayers.contains(p.getUniqueId()) ? ChatColor.GREEN + "已开启" : ChatColor.RED + "未开启")));
+        // 第一排
         inv.setItem(10, button(mat("ENDER_PEARL", "COMPASS"), ChatColor.AQUA + "随机传送",
-                ChatColor.GRAY + "传送到附近一个安全的随机位置"));
-        inv.setItem(11, button(mat("FIREWORK_ROCKET", "FIREWORK_CHARGE"), ChatColor.RED + "烟花秀",
-                ChatColor.GRAY + "在头顶放 3 发绚丽的烟花"));
-        inv.setItem(12, button(mat("LEATHER_HELMET", "IRON_HELMET"), ChatColor.YELLOW + "戴帽子",
-                ChatColor.GRAY + "把主手物品戴到头上"));
-        inv.setItem(13, button(mat("GOLD_NUGGET", "GOLD_INGOT"), ChatColor.GOLD + "抛硬币",
-                ChatColor.GRAY + "随机抛出正面或反面"));
-        inv.setItem(14, button(mat("BONE", "QUARTZ"), ChatColor.WHITE + "掷骰子",
-                ChatColor.GRAY + "掷出 1 ~ 6 的随机点数"));
-        inv.setItem(15, button(mat("BLAZE_POWDER", "GLOWSTONE_DUST"),
+                ChatColor.GRAY + "传送到附近一个安全的随机位置",
+                ChatColor.YELLOW + "点击立刻传送"));
+        inv.setItem(12, button(mat("FIREWORK_ROCKET", "FIREWORK_CHARGE"), ChatColor.RED + "烟花秀",
+                ChatColor.GRAY + "在头顶放 3 发绚丽的烟花",
+                ChatColor.YELLOW + "点击燃放"));
+        inv.setItem(14, button(mat("LEATHER_HELMET", "IRON_HELMET"), ChatColor.YELLOW + "戴帽子",
+                ChatColor.GRAY + "把主手物品戴到头上",
+                ChatColor.YELLOW + "点击佩戴"));
+        inv.setItem(16, button(mat("GOLD_NUGGET", "GOLD_INGOT"), ChatColor.GOLD + "抛硬币",
+                ChatColor.GRAY + "随机抛出正面或反面",
+                ChatColor.YELLOW + "点击抛硬币"));
+        // 第二排
+        inv.setItem(19, button(mat("BONE", "QUARTZ"), ChatColor.WHITE + "掷骰子",
+                ChatColor.GRAY + "掷出 1 ~ 6 的随机点数",
+                ChatColor.YELLOW + "点击掷骰子"));
+        inv.setItem(21, button(mat("BLAZE_POWDER", "GLOWSTONE_DUST"),
                 trailPlayers.contains(p.getUniqueId()) ? ChatColor.GREEN + "粒子拖尾（已开启）" : ChatColor.AQUA + "粒子拖尾",
-                ChatColor.GRAY + "开关身周的粒子拖尾特效"));
-        inv.setItem(16, button(mat("SLIME_BALL", "SLIME_BLOCK"), ChatColor.GREEN + "弹跳起飞",
-                ChatColor.GRAY + "高高弹起，感受弹簧床的快乐"));
-        inv.setItem(19, button(mat("SNOWBALL", "PAPER"), ChatColor.AQUA + "魔法雪球",
-                ChatColor.GRAY + "获得 8 个魔法雪球，砸中会绽放烟花"));
-        inv.setItem(20, button(mat("CHEST", "BOOK"), ChatColor.GOLD + "幸运盲盒",
-                ChatColor.GRAY + "免费开盲盒，随机获得奖励"));
-        inv.setItem(21, button(mat("GOLDEN_APPLE", "APPLE"), ChatColor.GOLD + "超级英雄",
-                ChatColor.GRAY + "获得 30 秒英雄增益：速度、跳跃、再生、抗性"));
-        inv.setItem(22, button(mat("FEATHER", "SUGAR"), ChatColor.AQUA + "缓降跳跳乐",
-                ChatColor.GRAY + "缓降 + 跳跃提升，弹到空中慢慢飘落"));
-        inv.setItem(23, button(mat("NOTE_BLOCK", "JUKEBOX"), ChatColor.YELLOW + "音符盒旋律",
-                ChatColor.GRAY + "播放一段欢快的音符盒旋律"));
-        inv.setItem(24, button(mat("FIREWORK_STAR", "FIREWORK_CHARGE"), ChatColor.LIGHT_PURPLE + "彩虹烟花",
-                ChatColor.GRAY + "一口气放出 5 发彩虹烟花"));
-        inv.setItem(25, button(mat("CARVED_PUMPKIN", "PUMPKIN"), ChatColor.DARK_GRAY + "幽灵恶作剧",
-                ChatColor.GRAY + "吓一吓附近 8 格内的玩家（无害）"));
-        inv.setItem(28, button(mat("LIGHTNING_ROD", "FLINT"), ChatColor.YELLOW + "无害雷电",
-                ChatColor.GRAY + "在面前 6 格放出只带闪光和音效的雷电"));
-        inv.setItem(29, button(mat("CAKE", "CLOCK"), ChatColor.LIGHT_PURPLE + "彩带派对",
-                ChatColor.GRAY + "给附近的玩家来一场彩带派对"));
-        inv.setItem(40, button(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭",
-                ChatColor.GRAY + "关闭趣味菜单"));
+                ChatColor.GRAY + "开关身周的粒子拖尾特效",
+                ChatColor.YELLOW + "点击切换"));
+        inv.setItem(23, button(mat("SLIME_BALL", "SLIME_BLOCK"), ChatColor.GREEN + "弹跳起飞",
+                ChatColor.GRAY + "高高弹起，感受弹簧床的快乐",
+                ChatColor.YELLOW + "点击起飞"));
+        inv.setItem(25, button(mat("SNOWBALL", "PAPER"), ChatColor.AQUA + "魔法雪球",
+                ChatColor.GRAY + "获得 8 个魔法雪球，砸中会绽放烟花",
+                ChatColor.YELLOW + "点击领取"));
+        // 第三排
+        inv.setItem(28, button(mat("CHEST", "BOOK"), ChatColor.GOLD + "幸运盲盒",
+                ChatColor.GRAY + "免费开盲盒，随机获得奖励",
+                ChatColor.GRAY + "冷却 60 秒",
+                ChatColor.YELLOW + "点击开盲盒"));
+        inv.setItem(30, button(mat("GOLDEN_APPLE", "APPLE"), ChatColor.GOLD + "超级英雄",
+                ChatColor.GRAY + "获得 30 秒英雄增益：速度、跳跃、再生、抗性",
+                ChatColor.YELLOW + "点击变身"));
+        inv.setItem(32, button(mat("FEATHER", "SUGAR"), ChatColor.AQUA + "缓降跳跳乐",
+                ChatColor.GRAY + "缓降 + 跳跃提升，弹到空中慢慢飘落",
+                ChatColor.YELLOW + "点击开始"));
+        inv.setItem(34, button(mat("NOTE_BLOCK", "JUKEBOX"), ChatColor.YELLOW + "音符盒旋律",
+                ChatColor.GRAY + "播放一段欢快的音符盒旋律",
+                ChatColor.YELLOW + "点击播放"));
+        // 第四排
+        inv.setItem(37, button(mat("FIREWORK_STAR", "FIREWORK_CHARGE"), ChatColor.LIGHT_PURPLE + "彩虹烟花",
+                ChatColor.GRAY + "一口气放出 5 发彩虹烟花",
+                ChatColor.YELLOW + "点击燃放"));
+        inv.setItem(39, button(mat("CARVED_PUMPKIN", "PUMPKIN"), ChatColor.DARK_GRAY + "幽灵恶作剧",
+                ChatColor.GRAY + "吓一吓附近 8 格内的玩家（无害）",
+                ChatColor.YELLOW + "点击恶作剧"));
+        inv.setItem(41, button(mat("LIGHTNING_ROD", "FLINT"), ChatColor.YELLOW + "无害雷电",
+                ChatColor.GRAY + "在面前 6 格放出只带闪光和音效的雷电",
+                ChatColor.YELLOW + "点击释放"));
+        inv.setItem(43, button(mat("CAKE", "CLOCK"), ChatColor.LIGHT_PURPLE + "彩带派对",
+                ChatColor.GRAY + "给附近的玩家来一场彩带派对",
+                ChatColor.YELLOW + "点击开派对"));
+        // 底部
+        inv.setItem(45, button(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回主菜单",
+                ChatColor.GRAY + "返回 PythonMC 功能菜单"));
+        inv.setItem(49, button(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭",
+                ChatColor.GRAY + "关闭趣味玩法菜单"));
         return inv;
     }
 
     private void openMenu(Player p) {
         p.openInventory(createMenu(p));
     }
+
+    private void openMainMenu(Player p) {
+        if (!Bukkit.dispatchCommand(p, "b")) {
+            p.closeInventory();
+        }
+    }
+
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
@@ -681,42 +713,46 @@ public class PythonMCFunBox extends JavaPlugin implements CommandExecutor, Liste
         }
         if (raw == 10) {
             randomTeleport(p);
-        } else if (raw == 11) {
-            fireworkShow(p);
         } else if (raw == 12) {
-            hat(p);
-        } else if (raw == 13) {
-            coinFlip(p);
+            fireworkShow(p);
         } else if (raw == 14) {
+            hat(p);
+        } else if (raw == 16) {
+            coinFlip(p);
+        } else if (raw == 19) {
             diceRoll(p);
-        } else if (raw == 15) {
+        } else if (raw == 21) {
             toggleTrail(p);
             openMenu(p);
-        } else if (raw == 16) {
+        } else if (raw == 23) {
             bounce(p);
-        } else if (raw == 19) {
+        } else if (raw == 25) {
             magicSnowball(p);
             openMenu(p);
-        } else if (raw == 20) {
-            luckyBox(p);
-        } else if (raw == 21) {
-            superHero(p);
-        } else if (raw == 22) {
-            slowFallBounce(p);
-        } else if (raw == 23) {
-            noteMelody(p);
-        } else if (raw == 24) {
-            rainbowFireworks(p);
-        } else if (raw == 25) {
-            ghostPrank(p);
         } else if (raw == 28) {
+            luckyBox(p);
+        } else if (raw == 30) {
+            superHero(p);
+        } else if (raw == 32) {
+            slowFallBounce(p);
+        } else if (raw == 34) {
+            noteMelody(p);
+        } else if (raw == 37) {
+            rainbowFireworks(p);
+        } else if (raw == 39) {
+            ghostPrank(p);
+        } else if (raw == 41) {
             harmlessLightning(p);
-        } else if (raw == 29) {
+        } else if (raw == 43) {
             confettiParty(p);
-        } else if (raw == 40) {
+        } else if (raw == 45) {
+            p.closeInventory();
+            openMainMenu(p);
+        } else if (raw == 49) {
             p.closeInventory();
         }
     }
+
 
     @EventHandler
     public void onProjectileLaunch(ProjectileLaunchEvent e) {

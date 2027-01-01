@@ -88,6 +88,8 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
     private static class AdminHolder implements InventoryHolder {
         private Inventory inventory;
         final Map<Integer, UUID> targets = new HashMap<Integer, UUID>();
+        String mode = "online";
+        int page = 0;
 
         void setInventory(Inventory inventory) {
             this.inventory = inventory;
@@ -98,6 +100,44 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
             return inventory;
         }
     }
+
+    private static class DiagHolder implements InventoryHolder {
+        private Inventory inventory;
+
+        void setInventory(Inventory inventory) {
+            this.inventory = inventory;
+        }
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
+
+    private static class AnnounceHolder implements InventoryHolder {
+        private Inventory inventory;
+
+        void setInventory(Inventory inventory) {
+            this.inventory = inventory;
+        }
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
+
+    private static final int[] ANNOUNCE_SLOTS = new int[] {10, 12, 14, 16, 19, 21, 23, 25};
+    private static final String[][] ANNOUNCE_PRESETS = new String[][] {
+            {"&a[服务器公告] &f欢迎来到本服务器，祝大家游戏愉快！", "SERVER", "欢迎公告"},
+            {"&e[活动公告] &f今晚 20:00 开启集体冒险活动，欢迎参加！", "FIREWORK_STAR", "活动预告"},
+            {"&6[活动公告] &f服务器即将举行建筑大赛，敬请期待！", "BRICKS", "建筑大赛"},
+            {"&c[维护提醒] &f服务器稍后将进行短暂维护，请提前保存进度。", "REDSTONE_TORCH", "维护提醒"},
+            {"&b[维护完成] &f服务器维护已完成，大家可以继续游玩啦！", "LIME_DYE", "维护完成"},
+            {"&d[新人福利] &f新玩家可在功能菜单的交易中心领取礼包，祝你好运！", "CHEST", "新人福利"},
+            {"&a[和平提醒] &f请文明游戏，禁止恶意刷屏和破坏他人建筑。", "BOOK", "文明游戏"},
+            {"&e[感谢公告] &f感谢大家的支持，服主会继续优化服务器体验！", "GOLD_INGOT", "感谢支持"}
+    };
 
     // ------------------------------------------------------------------
     // 生命周期
@@ -207,12 +247,19 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
     private void buildOwnerActions() {
         ownerActions.clear();
         ownerActions.put(10, "admins");
-        ownerActions.put(11, "maintenance");
-        ownerActions.put(12, "clean");
-        ownerActions.put(13, "save");
-        ownerActions.put(14, "smart");
-        ownerActions.put(15, "reload");
-        ownerActions.put(22, "close");
+        ownerActions.put(12, "diag");
+        ownerActions.put(14, "announce");
+        ownerActions.put(16, "maintenance");
+        ownerActions.put(19, "clean");
+        ownerActions.put(21, "save");
+        ownerActions.put(23, "optimize");
+        ownerActions.put(25, "reload");
+        ownerActions.put(28, "toggle-clean");
+        ownerActions.put(30, "toggle-save");
+        ownerActions.put(32, "toggle-smart");
+        ownerActions.put(34, "refresh");
+        ownerActions.put(45, "mainmenu");
+        ownerActions.put(49, "close");
     }
 
     // ------------------------------------------------------------------
@@ -510,7 +557,7 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
                 int drops = countDroppedItems();
                 String warn = "检测到服务器 TPS 偏低（" + String.format(Locale.ENGLISH, "%.1f", tps)
                         + "），实体 " + entities + " 个，掉落物 " + drops
-                        + " 个。已发送诊断报告，可使用 /sg smart 查看原因与建议。";
+                        + " 个。请打开服主面板点击「智能诊断」查看原因与建议。";
                 notifyAdmins(ChatColor.RED + warn);
                 getLogger().warning("智能管家：" + warn);
             }
@@ -560,12 +607,12 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
         Player p = e.getPlayer();
         if (managedAdmins.contains(p.getUniqueId())) {
             applyManagedAttachment(p);
-            p.sendMessage(PREFIX + ChatColor.GREEN + "你已被服主设为服务器管理员，可使用 /b 打开管理员面板，或输入 /staff。");
+            p.sendMessage(PREFIX + ChatColor.GREEN + "你已被服主设为服务器管理员，打开功能菜单（按 B 键）即可使用管理员面板。");
         }
         if (!p.hasPlayedBefore()) {
             Bukkit.broadcastMessage(ChatColor.GREEN + "欢迎新玩家 " + ChatColor.GOLD + p.getName()
-                    + ChatColor.GREEN + " 加入服务器！按 " + ChatColor.AQUA + "/b" + ChatColor.GREEN + " 打开功能菜单：交易系统、有趣玩法、管理员面板、服主面板都在里面。");
-            p.sendMessage(PREFIX + ChatColor.YELLOW + "输入 /b 打开功能菜单，/fun 玩趣味功能，/shop 打开交易中心，/ah 打开拍卖行。");
+                    + ChatColor.GREEN + " 加入服务器！打开背包里的「功能菜单」即可使用交易系统、有趣玩法、管理员面板和服主面板。");
+            p.sendMessage(PREFIX + ChatColor.YELLOW + "已将「功能菜单」放进你的背包，右键即可打开全部功能，无需输入命令。");
         }
         if (maintenance && (isAdmin(p) || p.isOp())) {
             p.sendMessage(PREFIX + ChatColor.YELLOW + "当前服务器处于维护模式，普通玩家暂时无法加入。");
@@ -634,90 +681,324 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
         }
     }
 
+    private static void addWrappedLore(List<String> lore, String text, int width) {
+        String plain = ChatColor.stripColor(ChatColor.translateAlternateColorCodes('&', text));
+        if (plain == null) {
+            plain = "";
+        }
+        if (plain.isEmpty()) {
+            lore.add(ChatColor.GRAY + " ");
+            return;
+        }
+        for (int i = 0; i < plain.length(); i += width) {
+            lore.add(ChatColor.GRAY + plain.substring(i, Math.min(plain.length(), i + width)));
+        }
+    }
+
+    private static ItemStack buttonList(ItemStack item, String name, List<String> lore) {
+        return button(item, name, lore.toArray(new String[lore.size()]));
+    }
+
     private Inventory createOwnerPanel(Player p) {
         OwnerHolder holder = new OwnerHolder();
-        Inventory inv = Bukkit.createInventory(holder, 27, OWNER_TITLE);
+        Inventory inv = Bukkit.createInventory(holder, 54, OWNER_TITLE);
         holder.setInventory(inv);
         fillGlass(inv, "GRAY_STAINED_GLASS_PANE");
         double tps = currentTps();
-        inv.setItem(4, button("BOOK", ChatColor.GOLD + "服主面板 · " + p.getName(),
-                ChatColor.GRAY + "服务器状态：TPS " + String.format(Locale.ENGLISH, "%.1f", tps)
-                        + "，在线 " + Bukkit.getOnlinePlayers().size() + " 人",
-                ChatColor.GRAY + "维护模式：" + (maintenance ? ChatColor.RED + "开启" : ChatColor.GREEN + "关闭"),
-                ChatColor.GRAY + "托管管理员：" + managedAdmins.size() + " 人",
-                ChatColor.GRAY + "开服时间：" + uptimeText()));
-        inv.setItem(10, button("NETHER_STAR", ChatColor.RED + "管理员管理",
-                ChatColor.GRAY + "查看在线玩家并添加 / 移除管理员",
-                ChatColor.GREEN + "点击打开管理员管理面板"));
-        inv.setItem(11, button("REDSTONE_TORCH", ChatColor.GOLD + "切换维护模式",
+        boolean smartOn = smartEnabled();
+        boolean autoClean = getConfig().getBoolean("smart.auto-clean-drops", true);
+        boolean autoSave = getConfig().getBoolean("smart.auto-save", true);
+        List<String> status = new ArrayList<String>();
+        status.add(ChatColor.GRAY + "TPS：" + ChatColor.WHITE + String.format(Locale.ENGLISH, "%.1f", tps)
+                + ChatColor.GRAY + "  在线：" + ChatColor.WHITE + Bukkit.getOnlinePlayers().size() + "/" + Bukkit.getMaxPlayers() + " 人");
+        status.add(ChatColor.GRAY + "运行时间：" + ChatColor.WHITE + uptimeText());
+        status.add(ChatColor.GRAY + "内存：" + ChatColor.WHITE + memoryText()
+                + ChatColor.GRAY + "  实体：" + ChatColor.WHITE + countAllEntities());
+        status.add(ChatColor.GRAY + "掉落物：" + ChatColor.WHITE + countDroppedItems()
+                + ChatColor.GRAY + "  已加载区块：" + ChatColor.WHITE + loadedChunks());
+        status.add(ChatColor.GRAY + "维护模式：" + (maintenance ? ChatColor.RED + "开启" : ChatColor.GREEN + "关闭")
+                + ChatColor.GRAY + "  托管管理员：" + ChatColor.WHITE + managedAdmins.size() + " 人");
+        status.add(ChatColor.GRAY + "智能监控：" + (smartOn ? ChatColor.GREEN + "已开启" : ChatColor.RED + "已关闭")
+                + ChatColor.GRAY + "  自动清理：" + (autoClean ? ChatColor.GREEN + "开" : ChatColor.RED + "关")
+                + ChatColor.GRAY + "  自动保存：" + (autoSave ? ChatColor.GREEN + "开" : ChatColor.RED + "关"));
+        inv.setItem(4, buttonList(icon("BOOK", "BOOK"), ChatColor.GOLD + "" + ChatColor.BOLD + "服务器总览 · 服主：" + p.getName(), status));
+
+        inv.setItem(10, button(icon("NETHER_STAR", "NETHER_STAR"), ChatColor.GOLD + "管理员管理",
+                ChatColor.GRAY + "查看在线玩家和托管管理员名单",
+                ChatColor.GRAY + "点击头像即可设为管理员或移除权限",
+                ChatColor.GRAY + "离线托管管理员也能在这里移除",
+                ChatColor.YELLOW + "点击打开管理员管理"));
+        inv.setItem(12, button(icon("COMPASS", "COMPASS"), ChatColor.AQUA + "智能诊断",
+                ChatColor.GRAY + "分析 TPS、内存、实体、掉落物和区块",
+                ChatColor.GRAY + "自动给出原因与一键处理按钮",
+                ChatColor.YELLOW + "点击打开诊断面板"));
+        inv.setItem(14, button(icon("BELL", "BELL", "NOTE_BLOCK", "PAPER"), ChatColor.LIGHT_PURPLE + "全服公告",
+                ChatColor.GRAY + "打开公告中心，里面有 8 条常用公告",
+                ChatColor.GRAY + "点击任意一条即可立即全服广播",
+                ChatColor.YELLOW + "点击打开公告中心"));
+        inv.setItem(16, button(icon("REDSTONE_TORCH", "REDSTONE_TORCH", "REDSTONE"), ChatColor.GOLD + "切换维护模式",
                 ChatColor.GRAY + "当前：" + (maintenance ? ChatColor.RED + "开启" : ChatColor.GREEN + "关闭"),
                 ChatColor.GRAY + "开启后普通玩家暂时无法加入服务器",
                 ChatColor.YELLOW + "点击切换"));
-        inv.setItem(12, button("LAVA_BUCKET", ChatColor.RED + "清理掉落物",
+        inv.setItem(19, button(icon("LAVA_BUCKET", "LAVA_BUCKET", "BUCKET"), ChatColor.RED + "清理掉落物",
                 ChatColor.GRAY + "清理全部世界地上的掉落物",
-                ChatColor.YELLOW + "点击清理"));
-        inv.setItem(13, button("BOOK", ChatColor.GREEN + "保存世界",
+                ChatColor.GRAY + "当前掉落物：" + countDroppedItems() + " 个",
+                ChatColor.YELLOW + "点击立即清理"));
+        inv.setItem(21, button(icon("BOOK", "BOOK"), ChatColor.GREEN + "保存世界",
                 ChatColor.GRAY + "执行 save-all 保存全部世界",
-                ChatColor.YELLOW + "点击保存"));
-        inv.setItem(14, button("COMPASS", ChatColor.AQUA + "智能诊断",
-                ChatColor.GRAY + "服务器管家分析 TPS、内存、实体、掉落物",
-                ChatColor.GRAY + "并给出具体的原因与处理建议",
-                ChatColor.YELLOW + "点击诊断"));
-        inv.setItem(15, button("PAPER", ChatColor.YELLOW + "重载配置",
+                ChatColor.YELLOW + "点击立即保存"));
+        inv.setItem(23, button(icon("DIAMOND_PICKAXE", "DIAMOND_PICKAXE", "IRON_PICKAXE"), ChatColor.GOLD + "" + ChatColor.BOLD + "一键优化",
+                ChatColor.GRAY + "同时清理掉落物并保存全部世界",
+                ChatColor.GRAY + "结果会通知服主与所有管理员",
+                ChatColor.YELLOW + "点击一键优化"));
+        inv.setItem(25, button(icon("PAPER", "PAPER", "BOOK"), ChatColor.YELLOW + "重载配置",
                 ChatColor.GRAY + "重新读取 config.yml 的提示与管家设置",
                 ChatColor.YELLOW + "点击重载"));
-        inv.setItem(16, button("BELL", ChatColor.LIGHT_PURPLE + "全服公告",
-                ChatColor.GRAY + "在聊天栏输入命令发送公告：",
-                ChatColor.YELLOW + "/sg announce <公告内容>"));
-        inv.setItem(22, button("BARRIER", ChatColor.DARK_GRAY + "关闭面板",
+        inv.setItem(28, button(icon("HOPPER", "HOPPER", "CHEST"), ChatColor.AQUA + "自动清理掉落物",
+                ChatColor.GRAY + "当前：" + (autoClean ? ChatColor.GREEN + "已开启" : ChatColor.RED + "已关闭"),
+                ChatColor.GRAY + "开启后地面掉落物达到阈值自动清理",
+                ChatColor.YELLOW + "点击切换开关"));
+        inv.setItem(30, button(icon("CLOCK", "CLOCK", "WATCH"), ChatColor.AQUA + "自动保存世界",
+                ChatColor.GRAY + "当前：" + (autoSave ? ChatColor.GREEN + "已开启" : ChatColor.RED + "已关闭"),
+                ChatColor.GRAY + "开启后管家会定时自动保存世界",
+                ChatColor.YELLOW + "点击切换开关"));
+        inv.setItem(32, button(icon("GLOWSTONE", "GLOWSTONE", "GLOWSTONE_DUST"), ChatColor.AQUA + "智能监控总开关",
+                ChatColor.GRAY + "当前：" + (smartOn ? ChatColor.GREEN + "已开启" : ChatColor.RED + "已关闭"),
+                ChatColor.GRAY + "关闭后自动清理、自动保存和 TPS 监控都会暂停",
+                ChatColor.YELLOW + "点击切换开关"));
+        inv.setItem(34, button(icon("SUNFLOWER", "SUNFLOWER", "YELLOW_FLOWER"), ChatColor.WHITE + "刷新面板",
+                ChatColor.GRAY + "重新读取服务器最新状态",
+                ChatColor.YELLOW + "点击刷新"));
+        inv.setItem(45, button(icon("BOOK", "PAPER"), ChatColor.YELLOW + "返回主菜单",
+                ChatColor.GRAY + "返回 PythonMC 功能菜单"));
+        inv.setItem(49, button(icon("BARRIER", "BARRIER"), ChatColor.DARK_GRAY + "关闭面板",
                 ChatColor.GRAY + "关闭服主面板"));
         return inv;
     }
 
-    private Inventory createAdminPanel(Player viewer) {
+    private Inventory createDiagPanel(Player p) {
+        DiagHolder holder = new DiagHolder();
+        Inventory inv = Bukkit.createInventory(holder, 54, ChatColor.DARK_AQUA + "智能诊断");
+        holder.setInventory(inv);
+        fillGlass(inv, "GRAY_STAINED_GLASS_PANE");
+        double tps = currentTps();
+        int entities = countAllEntities();
+        int drops = countDroppedItems();
+        int chunks = loadedChunks();
+        double memRatio = memoryRatio();
+        boolean healthy = tps >= 19.0 && drops < 100 && entities < 2000 && memRatio < 0.85;
+        boolean warning = tps >= 14.0 && drops < 150 && entities < 3000 && memRatio < 0.9;
+        ChatColor conclusionColor = healthy ? ChatColor.GREEN : (warning ? ChatColor.YELLOW : ChatColor.RED);
+        String conclusion = healthy ? "服务器状态：非常健康" : (warning ? "服务器状态：良好，建议留意" : "服务器状态：需要优化");
+        inv.setItem(4, button(icon("COMPASS", "COMPASS"), conclusionColor + "" + ChatColor.BOLD + conclusion,
+                ChatColor.GRAY + "TPS：" + ChatColor.WHITE + String.format(Locale.ENGLISH, "%.1f", tps)
+                        + ChatColor.GRAY + "  在线：" + ChatColor.WHITE + Bukkit.getOnlinePlayers().size() + " 人",
+                ChatColor.GRAY + "内存：" + ChatColor.WHITE + memoryText()
+                        + ChatColor.GRAY + "  掉落物：" + ChatColor.WHITE + drops + " 个",
+                ChatColor.GRAY + "下方是指标卡片与处理建议，所有按钮均可直接点击"));
+
+        inv.setItem(9, button(icon("CLOCK", "CLOCK", "WATCH"), ChatColor.GOLD + "TPS 指标",
+                ChatColor.GRAY + "当前 TPS：" + ChatColor.WHITE + String.format(Locale.ENGLISH, "%.1f", tps) + " / 20.0",
+                ChatColor.GRAY + "状态：" + (tps >= 19.0 ? ChatColor.GREEN + "流畅" : (tps >= 14.0 ? ChatColor.YELLOW + "略低" : ChatColor.RED + "过低"))));
+        inv.setItem(11, button(icon("PAPER", "PAPER", "BOOK"), ChatColor.GOLD + "内存占用",
+                ChatColor.GRAY + "已用内存：" + ChatColor.WHITE + memoryText(),
+                ChatColor.GRAY + "占用比例：" + ChatColor.WHITE + String.format(Locale.ENGLISH, "%.0f%%", memRatio * 100.0),
+                ChatColor.GRAY + "状态：" + (memRatio >= 0.85 ? ChatColor.RED + "偏高" : ChatColor.GREEN + "正常")));
+        inv.setItem(13, button(icon("BONE", "BONE", "STICK"), ChatColor.GOLD + "实体总数",
+                ChatColor.GRAY + "全部世界实体：" + ChatColor.WHITE + entities + " 个",
+                ChatColor.GRAY + "状态：" + (entities >= 2000 ? ChatColor.YELLOW + "偏高" : ChatColor.GREEN + "正常")));
+        inv.setItem(15, button(icon("LAVA_BUCKET", "LAVA_BUCKET", "BUCKET"), ChatColor.GOLD + "地面掉落物",
+                ChatColor.GRAY + "地上掉落物：" + ChatColor.WHITE + drops + " 个",
+                ChatColor.GRAY + "状态：" + (drops >= 100 ? ChatColor.YELLOW + "较多" : ChatColor.GREEN + "正常")));
+        inv.setItem(17, button(icon("MAP", "MAP", "PAPER"), ChatColor.GOLD + "已加载区块",
+                ChatColor.GRAY + "当前已加载：" + ChatColor.WHITE + chunks + " 个区块",
+                ChatColor.GRAY + "视距越大，加载区块越多"));
+
+        List<String> advice = diagnoseAdvice();
+        int[] adviceSlots = new int[] {20, 22, 24, 26};
+        for (int i = 0; i < adviceSlots.length; i++) {
+            if (i < advice.size()) {
+                List<String> lore = new ArrayList<String>();
+                addWrappedLore(lore, advice.get(i), 19);
+                lore.add(ChatColor.YELLOW + "可按下方按钮快速处理");
+                inv.setItem(adviceSlots[i], buttonList(icon("PAPER", "PAPER", "BOOK"),
+                        ChatColor.GOLD + "处理建议 #" + (i + 1), lore));
+            } else {
+                inv.setItem(adviceSlots[i], button(icon("LIME_DYE", "LIME_DYE", "INK_SACK"),
+                        ChatColor.GREEN + "无需处理",
+                        ChatColor.GRAY + "这项状态正常，保持观察即可"));
+            }
+        }
+        inv.setItem(29, button(icon("DIAMOND_PICKAXE", "DIAMOND_PICKAXE", "IRON_PICKAXE"), ChatColor.GOLD + "" + ChatColor.BOLD + "一键优化",
+                ChatColor.GRAY + "清理全部掉落物并保存世界",
+                ChatColor.YELLOW + "点击一键优化"));
+        inv.setItem(31, button(icon("LAVA_BUCKET", "LAVA_BUCKET", "BUCKET"), ChatColor.RED + "清理掉落物",
+                ChatColor.GRAY + "立即清理全部世界地上的掉落物",
+                ChatColor.YELLOW + "点击清理"));
+        inv.setItem(33, button(icon("BOOK", "BOOK"), ChatColor.GREEN + "保存世界",
+                ChatColor.GRAY + "立即执行 save-all 保存世界",
+                ChatColor.YELLOW + "点击保存"));
+        inv.setItem(35, button(icon("COMPASS", "COMPASS"), ChatColor.AQUA + "刷新诊断",
+                ChatColor.GRAY + "重新检测服务器各项指标",
+                ChatColor.YELLOW + "点击刷新"));
+        inv.setItem(45, button(icon("BOOK", "PAPER"), ChatColor.YELLOW + "返回服主面板",
+                ChatColor.GRAY + "返回服主面板"));
+        inv.setItem(49, button(icon("PAPER", "PAPER"), ChatColor.YELLOW + "返回主菜单",
+                ChatColor.GRAY + "返回 PythonMC 功能菜单"));
+        inv.setItem(53, button(icon("BARRIER", "BARRIER"), ChatColor.DARK_GRAY + "关闭",
+                ChatColor.GRAY + "关闭智能诊断"));
+        return inv;
+    }
+
+    private Inventory createAnnouncePanel() {
+        AnnounceHolder holder = new AnnounceHolder();
+        Inventory inv = Bukkit.createInventory(holder, 54, ChatColor.DARK_PURPLE + "公告中心");
+        holder.setInventory(inv);
+        fillGlass(inv, "GRAY_STAINED_GLASS_PANE");
+        inv.setItem(4, button(icon("BELL", "BELL", "NOTE_BLOCK", "PAPER"), ChatColor.GOLD + "" + ChatColor.BOLD + "全服公告中心",
+                ChatColor.GRAY + "点击下面任意一条预设公告即可立即全服广播",
+                ChatColor.GRAY + "共 8 条常用公告，全部点击即可发送",
+                ChatColor.GRAY + "没有复杂的命令，服主快速发公告"));
+        for (int i = 0; i < ANNOUNCE_SLOTS.length && i < ANNOUNCE_PRESETS.length; i++) {
+            String[] preset = ANNOUNCE_PRESETS[i];
+            List<String> lore = new ArrayList<String>();
+            lore.add(ChatColor.GRAY + "广播内容：");
+            addWrappedLore(lore, preset[0], 19);
+            lore.add(ChatColor.YELLOW + "点击立即全服广播");
+            inv.setItem(ANNOUNCE_SLOTS[i], buttonList(icon("PAPER", preset[1], "PAPER"),
+                    ChatColor.GOLD + "公告 #" + (i + 1) + " · " + preset[2], lore));
+        }
+        inv.setItem(45, button(icon("BOOK", "PAPER"), ChatColor.YELLOW + "返回服主面板",
+                ChatColor.GRAY + "返回服主面板"));
+        inv.setItem(49, button(icon("PAPER", "PAPER"), ChatColor.YELLOW + "返回主菜单",
+                ChatColor.GRAY + "返回 PythonMC 功能菜单"));
+        inv.setItem(53, button(icon("BARRIER", "BARRIER"), ChatColor.DARK_GRAY + "关闭",
+                ChatColor.GRAY + "关闭公告中心"));
+        return inv;
+    }
+
+    private Inventory createAdminPanel(Player viewer, String mode, int page) {
+        if (!"managed".equals(mode)) {
+            mode = "online";
+        }
         AdminHolder holder = new AdminHolder();
         Inventory inv = Bukkit.createInventory(holder, 54, ADMIN_TITLE);
         holder.setInventory(inv);
+        holder.mode = mode;
         fillGlass(inv, "GRAY_STAINED_GLASS_PANE");
-        int slot = 0;
-        for (Player target : Bukkit.getOnlinePlayers()) {
-            if (slot >= 45) {
+        List<UUID> ids = new ArrayList<UUID>();
+        if ("managed".equals(mode)) {
+            for (UUID id : managedNames.keySet()) {
+                if (managedAdmins.contains(id)) {
+                    ids.add(id);
+                }
+            }
+        } else {
+            for (Player online : Bukkit.getOnlinePlayers()) {
+                ids.add(online.getUniqueId());
+            }
+        }
+        int pageSize = 36;
+        int maxPage = Math.max(0, (ids.size() - 1) / pageSize);
+        if (page < 0) {
+            page = 0;
+        }
+        if (page > maxPage) {
+            page = maxPage;
+        }
+        holder.page = page;
+        inv.setItem(0, button(icon("PLAYER_HEAD", "PLAYER_HEAD", "SKULL_ITEM"),
+                ("online".equals(mode) ? ChatColor.GREEN + "▶ 在线玩家" : ChatColor.GRAY + "在线玩家"),
+                ChatColor.GRAY + "在线 " + Bukkit.getOnlinePlayers().size() + " 人",
+                ChatColor.GRAY + "点击头像设为管理员 / 移除管理员",
+                "online".equals(mode) ? ChatColor.GREEN + "当前正在查看" : ChatColor.YELLOW + "点击切换"));
+        inv.setItem(1, button(icon("NAME_TAG", "NAME_TAG", "PAPER"),
+                ("managed".equals(mode) ? ChatColor.GREEN + "▶ 托管管理员" : ChatColor.GRAY + "托管管理员"),
+                ChatColor.GRAY + "共 " + managedAdmins.size() + " 人（含离线）",
+                ChatColor.GRAY + "点击管理名单，离线也能移除",
+                "managed".equals(mode) ? ChatColor.GREEN + "当前正在查看" : ChatColor.YELLOW + "点击切换"));
+        inv.setItem(4, button(icon("NETHER_STAR", "NETHER_STAR", "PAPER"), ChatColor.GOLD + "" + ChatColor.BOLD + "管理员管理",
+                ChatColor.GRAY + "在线玩家：" + Bukkit.getOnlinePlayers().size() + " 人",
+                ChatColor.GRAY + "托管管理员：" + managedAdmins.size() + " 人",
+                ChatColor.GRAY + "点击玩家头像即可设为管理员或移除管理员"));
+        int start = page * pageSize;
+        int shown = 0;
+        for (int i = 0; i < pageSize; i++) {
+            int idx = start + i;
+            if (idx >= ids.size()) {
                 break;
             }
-            boolean owner = isOwner(target);
-            boolean managed = managedAdmins.contains(target.getUniqueId());
-            boolean op = target.isOp();
+            int slot = 9 + i;
+            UUID id = ids.get(idx);
+            Player target = Bukkit.getPlayer(id);
+            boolean online = target != null && target.isOnline();
+            String name = online ? target.getName() : managedNames.get(id);
+            if (name == null || name.isEmpty()) {
+                name = id.toString().substring(0, 8) + "…";
+            }
+            boolean owner = online && isOwner(target);
+            boolean managed = managedAdmins.contains(id);
+            boolean op = online && target.isOp();
             String status;
             String hint;
+            ChatColor nameColor;
             if (owner) {
                 status = ChatColor.GOLD + "服主（开服者）";
                 hint = ChatColor.GRAY + "服主身份不能在这里修改";
-            } else if (managed) {
-                status = ChatColor.GREEN + "托管管理员";
-                hint = ChatColor.RED + "点击移除管理员权限";
-            } else if (op || target.hasPermission("pythonmc.admin")) {
-                status = ChatColor.YELLOW + "OP / 管理员";
-                hint = ChatColor.RED + "点击移除管理员权限";
+                nameColor = ChatColor.GOLD;
+            } else if (online) {
+                if (managed) {
+                    status = ChatColor.GREEN + "托管管理员（在线）";
+                    hint = ChatColor.RED + "点击移除管理员权限";
+                    nameColor = ChatColor.GREEN;
+                } else if (op || target.hasPermission("pythonmc.admin")) {
+                    status = ChatColor.YELLOW + "OP / 管理员";
+                    hint = ChatColor.RED + "点击移除管理员权限";
+                    nameColor = ChatColor.YELLOW;
+                } else {
+                    status = ChatColor.GRAY + "普通玩家";
+                    hint = ChatColor.GREEN + "点击设为管理员";
+                    nameColor = ChatColor.WHITE;
+                }
             } else {
-                status = ChatColor.GRAY + "普通玩家";
-                hint = ChatColor.GREEN + "点击设为管理员";
+                if (managed) {
+                    status = ChatColor.YELLOW + "托管管理员（离线）";
+                    hint = ChatColor.RED + "点击从托管名单移除";
+                    nameColor = ChatColor.YELLOW;
+                } else {
+                    status = ChatColor.GRAY + "离线玩家";
+                    hint = ChatColor.GRAY + "点击刷新列表";
+                    nameColor = ChatColor.GRAY;
+                }
             }
             ItemStack head = new ItemStack(icon("PLAYER_HEAD", "PLAYER_HEAD", "SKULL_ITEM").getType(), 1);
-            inv.setItem(slot, button(head, (owner ? ChatColor.GOLD : managed ? ChatColor.GREEN : ChatColor.WHITE) + target.getName(),
+            inv.setItem(slot, button(head, nameColor + name,
                     ChatColor.GRAY + "身份：" + status,
-                    ChatColor.GRAY + "UUID：" + target.getUniqueId().toString().substring(0, 8) + "…",
+                    ChatColor.GRAY + "UUID：" + id.toString().substring(0, 8) + "…",
                     hint));
-            holder.targets.put(Integer.valueOf(slot), target.getUniqueId());
-            slot++;
+            holder.targets.put(Integer.valueOf(slot), id);
+            shown++;
         }
-        inv.setItem(45, button("BOOK", ChatColor.YELLOW + "返回服主面板",
+        if (shown == 0) {
+            inv.setItem(22, button("PAPER",
+                    "managed".equals(mode) ? ChatColor.GREEN + "暂无托管管理员" : ChatColor.GREEN + "当前没有在线玩家",
+                    ChatColor.GRAY + "切换上方标签可查看另一类名单"));
+        }
+        if (page > 0) {
+            inv.setItem(45, button(icon("ARROW", "ARROW", "STICK"), ChatColor.YELLOW + "上一页",
+                    ChatColor.GRAY + "前往第 " + page + " / " + (maxPage + 1) + " 页"));
+        }
+        inv.setItem(47, button(icon("PAPER", "PAPER", "BOOK"), ChatColor.YELLOW + "返回主菜单",
+                ChatColor.GRAY + "返回 PythonMC 功能菜单"));
+        inv.setItem(49, button(icon("PAPER", "PAPER"), ChatColor.WHITE + "第 " + (page + 1) + " / " + (maxPage + 1) + " 页",
+                ChatColor.GRAY + "当前列表：" + ("managed".equals(mode) ? "托管管理员" : "在线玩家"),
+                ChatColor.GRAY + "本页 " + shown + " 人，共 " + ids.size() + " 人"));
+        inv.setItem(51, button(icon("BOOK", "BOOK"), ChatColor.YELLOW + "返回服主面板",
                 ChatColor.GRAY + "返回服主面板"));
-        inv.setItem(49, button("PAPER", ChatColor.WHITE + "在线玩家 " + Bukkit.getOnlinePlayers().size() + " 人",
-                ChatColor.GRAY + "托管管理员 " + managedAdmins.size() + " 人",
-                ChatColor.GRAY + "点击玩家头像即可设为管理员或移除管理员"));
-        inv.setItem(53, button("CLOCK", ChatColor.AQUA + "刷新列表",
-                ChatColor.GRAY + "刷新在线玩家与身份状态",
-                ChatColor.YELLOW + "点击刷新"));
+        if (page < maxPage) {
+            inv.setItem(53, button(icon("ARROW", "ARROW", "STICK"), ChatColor.YELLOW + "下一页",
+                    ChatColor.GRAY + "前往第 " + (page + 2) + " / " + (maxPage + 1) + " 页"));
+        }
         return inv;
     }
 
@@ -726,7 +1007,51 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
     }
 
     private void openAdminPanel(Player p) {
-        p.openInventory(createAdminPanel(p));
+        openAdminPanel(p, "online", 0);
+    }
+
+    private void openAdminPanel(Player p, String mode, int page) {
+        p.openInventory(createAdminPanel(p, mode, page));
+    }
+
+    private void openDiagPanel(Player p) {
+        p.openInventory(createDiagPanel(p));
+    }
+
+    private void openAnnouncePanel(Player p) {
+        p.openInventory(createAnnouncePanel());
+    }
+
+    private void openMainMenu(Player p) {
+        p.closeInventory();
+        Bukkit.dispatchCommand(p, "b");
+    }
+
+    private int announceIndexAt(int raw) {
+        for (int i = 0; i < ANNOUNCE_SLOTS.length; i++) {
+            if (ANNOUNCE_SLOTS[i] == raw) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void doOptimize(Player p) {
+        int n = cleanAllDrops();
+        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all");
+        p.sendMessage(PREFIX + ChatColor.GREEN + "一键优化完成：清理掉落物 " + n + " 个，并已保存全部世界。");
+        for (Player other : Bukkit.getOnlinePlayers()) {
+            if (other != p && isAdmin(other)) {
+                other.sendMessage(PREFIX + ChatColor.AQUA + "服主执行了一键优化：清理掉落物 " + n + " 个并保存了世界。");
+            }
+        }
+    }
+
+    private void toggleSmartOption(Player p, String path, String label) {
+        boolean next = !getConfig().getBoolean(path, true);
+        getConfig().set(path, next);
+        saveConfig();
+        p.sendMessage(PREFIX + ChatColor.GREEN + label + " 已" + (next ? "开启" : "关闭") + "。");
     }
 
     @EventHandler
@@ -736,7 +1061,8 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
             return;
         }
         Object holder = top.getHolder();
-        if (!(holder instanceof OwnerHolder) && !(holder instanceof AdminHolder)) {
+        if (!(holder instanceof OwnerHolder) && !(holder instanceof AdminHolder)
+                && !(holder instanceof DiagHolder) && !(holder instanceof AnnounceHolder)) {
             return;
         }
         e.setCancelled(true);
@@ -760,8 +1086,14 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
             }
             if (action.equals("close")) {
                 p.closeInventory();
+            } else if (action.equals("mainmenu")) {
+                openMainMenu(p);
             } else if (action.equals("admins")) {
-                openAdminPanel(p);
+                openAdminPanel(p, "online", 0);
+            } else if (action.equals("diag")) {
+                openDiagPanel(p);
+            } else if (action.equals("announce")) {
+                openAnnouncePanel(p);
             } else if (action.equals("maintenance")) {
                 setMaintenance(!maintenance);
                 openOwnerPanel(p);
@@ -772,27 +1104,93 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
             } else if (action.equals("save")) {
                 Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all");
                 p.sendMessage(PREFIX + ChatColor.GREEN + "已执行 save-all 保存世界。");
-            } else if (action.equals("smart")) {
-                p.sendMessage(PREFIX + ChatColor.AQUA + "智能诊断报告：");
-                for (String line : diagnoseLines()) {
-                    p.sendMessage(line);
-                }
+                openOwnerPanel(p);
+            } else if (action.equals("optimize")) {
+                doOptimize(p);
+                openOwnerPanel(p);
             } else if (action.equals("reload")) {
                 reloadConfig();
                 buildOwnerActions();
                 startBroadcastTask();
                 p.sendMessage(PREFIX + ChatColor.GREEN + "已重新加载服务器管家配置。");
                 openOwnerPanel(p);
+            } else if (action.equals("toggle-clean")) {
+                toggleSmartOption(p, "smart.auto-clean-drops", "自动清理掉落物");
+                openOwnerPanel(p);
+            } else if (action.equals("toggle-save")) {
+                toggleSmartOption(p, "smart.auto-save", "自动保存世界");
+                openOwnerPanel(p);
+            } else if (action.equals("toggle-smart")) {
+                toggleSmartOption(p, "smart.enabled", "智能监控");
+                openOwnerPanel(p);
+            } else if (action.equals("refresh")) {
+                openOwnerPanel(p);
+            }
+            return;
+        }
+        if (holder instanceof DiagHolder) {
+            if (raw == 29) {
+                doOptimize(p);
+                openDiagPanel(p);
+            } else if (raw == 31) {
+                int n = cleanAllDrops();
+                p.sendMessage(PREFIX + ChatColor.GREEN + "已清理 " + n + " 个掉落物。");
+                openDiagPanel(p);
+            } else if (raw == 33) {
+                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all");
+                p.sendMessage(PREFIX + ChatColor.GREEN + "已执行 save-all 保存世界。");
+                openDiagPanel(p);
+            } else if (raw == 35) {
+                openDiagPanel(p);
+            } else if (raw == 45) {
+                openOwnerPanel(p);
+            } else if (raw == 49) {
+                openMainMenu(p);
+            } else if (raw == 53) {
+                p.closeInventory();
+            }
+            return;
+        }
+        if (holder instanceof AnnounceHolder) {
+            int idx = announceIndexAt(raw);
+            if (idx >= 0 && idx < ANNOUNCE_PRESETS.length) {
+                String text = ANNOUNCE_PRESETS[idx][0];
+                Bukkit.broadcastMessage(PREFIX + ChatColor.GOLD + "[公告] " + ChatColor.WHITE
+                        + ChatColor.translateAlternateColorCodes('&', text));
+                p.sendMessage(PREFIX + ChatColor.GREEN + "已发送公告 #" + (idx + 1) + "：" + ANNOUNCE_PRESETS[idx][2]);
+                openAnnouncePanel(p);
+            } else if (raw == 45) {
+                openOwnerPanel(p);
+            } else if (raw == 49) {
+                openMainMenu(p);
+            } else if (raw == 53) {
+                p.closeInventory();
             }
             return;
         }
         AdminHolder ah = (AdminHolder) holder;
+        if (raw == 0) {
+            openAdminPanel(p, "online", 0);
+            return;
+        }
+        if (raw == 1) {
+            openAdminPanel(p, "managed", 0);
+            return;
+        }
         if (raw == 45) {
-            openOwnerPanel(p);
+            openAdminPanel(p, ah.mode, ah.page - 1);
             return;
         }
         if (raw == 53) {
-            openAdminPanel(p);
+            openAdminPanel(p, ah.mode, ah.page + 1);
+            return;
+        }
+        if (raw == 47) {
+            openMainMenu(p);
+            return;
+        }
+        if (raw == 51) {
+            openOwnerPanel(p);
             return;
         }
         UUID targetId = ah.targets.get(Integer.valueOf(raw));
@@ -801,13 +1199,20 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
         }
         Player target = Bukkit.getPlayer(targetId);
         if (target == null || !target.isOnline()) {
-            p.sendMessage(PREFIX + ChatColor.RED + "该玩家已离线，刷新后再试。");
-            openAdminPanel(p);
+            if ("managed".equals(ah.mode) && managedAdmins.remove(targetId)) {
+                managedNames.remove(targetId);
+                saveState();
+                p.sendMessage(PREFIX + ChatColor.GREEN + "已从托管管理员名单移除离线玩家（"
+                        + targetId.toString().substring(0, 8) + "…）。");
+            } else {
+                p.sendMessage(PREFIX + ChatColor.RED + "该玩家已离线，列表已刷新。");
+            }
+            openAdminPanel(p, ah.mode, ah.page);
             return;
         }
         if (isOwner(target)) {
             p.sendMessage(PREFIX + ChatColor.RED + "不能修改服主本人的身份。");
-            openAdminPanel(p);
+            openAdminPanel(p, ah.mode, ah.page);
             return;
         }
         boolean managed = managedAdmins.contains(target.getUniqueId());
@@ -824,15 +1229,16 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
             boolean ok = addManagedAdmin(target);
             if (ok) {
                 p.sendMessage(PREFIX + ChatColor.GREEN + "已把 " + target.getName() + " 设为服务器管理员。");
-                target.sendMessage(PREFIX + ChatColor.GREEN + "你已被服主设为服务器管理员，可使用 /b 打开管理员面板。");
+                target.sendMessage(PREFIX + ChatColor.GREEN + "你已被服主设为服务器管理员，打开功能菜单（按 B 键）即可使用管理员面板。");
             } else {
                 p.sendMessage(PREFIX + ChatColor.RED + "无法设置该玩家为管理员。");
             }
         }
-        openAdminPanel(p);
+        openAdminPanel(p, ah.mode, ah.page);
     }
 
     // ------------------------------------------------------------------
+    // 状态与诊断    // ------------------------------------------------------------------
     // 状态与诊断
     // ------------------------------------------------------------------
     private void setMaintenance(boolean on) {
@@ -877,42 +1283,49 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
         return n;
     }
 
+    private List<String> diagnoseAdvice() {
+        List<String> advice = new ArrayList<String>();
+        double tps = currentTps();
+        int entities = countAllEntities();
+        int drops = countDroppedItems();
+        double memRatio = memoryRatio();
+        if (tps >= 19.0) {
+            advice.add(ChatColor.GREEN + "TPS 正常，服务器运行流畅，无需处理。");
+        } else if (tps >= 14.0) {
+            advice.add(ChatColor.YELLOW + "TPS 略低：可能有较多实体、掉落物或红石机器，建议点击「清理掉落物」，并把 server.properties 的 view-distance 和 simulation-distance 调低。");
+        } else {
+            advice.add(ChatColor.RED + "TPS 过低：点击「一键优化」清理掉落物并保存，检查刷怪塔、养殖场、矿车、盔甲架等大量实体，调低 view-distance 和 simulation-distance，必要时检查最近安装的插件或重启服务器。");
+        }
+        if (drops >= 100) {
+            advice.add(ChatColor.YELLOW + "地上掉落物较多（当前 " + drops + " 个）：点击「清理掉落物」即可立刻清理。");
+        }
+        if (entities >= 2000) {
+            advice.add(ChatColor.YELLOW + "实体总数较高（当前 " + entities + " 个）：检查刷怪塔、生物农场、物品展示框和盔甲架，清理不需要的实体。");
+        }
+        if (memRatio >= 0.85) {
+            advice.add(ChatColor.RED + "内存占用较高（当前 " + memoryText() + "）：减少视距、清理实体，或重启服务器释放内存。");
+        }
+        if (advice.isEmpty()) {
+            advice.add(ChatColor.GREEN + "各项指标正常，服务器管家会继续自动监控。");
+        }
+        return advice;
+    }
+
     private List<String> diagnoseLines() {
         List<String> lines = new ArrayList<String>();
         double tps = currentTps();
         int entities = countAllEntities();
         int drops = countDroppedItems();
         int chunks = loadedChunks();
-        double memRatio = memoryRatio();
         lines.add(ChatColor.GRAY + "  TPS：" + ChatColor.WHITE + String.format(Locale.ENGLISH, "%.1f", tps)
                 + ChatColor.GRAY + "  在线：" + ChatColor.WHITE + Bukkit.getOnlinePlayers().size() + " 人"
                 + ChatColor.GRAY + "  已加载区块：" + ChatColor.WHITE + chunks);
         lines.add(ChatColor.GRAY + "  实体总数：" + ChatColor.WHITE + entities
                 + ChatColor.GRAY + "  掉落物：" + ChatColor.WHITE + drops
                 + ChatColor.GRAY + "  内存：" + ChatColor.WHITE + memoryText());
-        List<String> advice = new ArrayList<String>();
-        if (tps >= 19.0) {
-            advice.add(ChatColor.GREEN + "  TPS 正常，服务器运行流畅，无需处理。");
-        } else if (tps >= 14.0) {
-            advice.add(ChatColor.YELLOW + "  TPS 略低：可能有较多实体、掉落物或红石机器。建议执行 /sg clean 清理掉落物，");
-            advice.add(ChatColor.YELLOW + "  并在 server.properties 适当降低 view-distance 和 simulation-distance。");
-        } else {
-            advice.add(ChatColor.RED + "  TPS 过低：先执行 /sg clean 清理掉落物，再检查刷怪塔、养殖场、矿车、盔甲架等大量实体；");
-            advice.add(ChatColor.RED + "  降低 view-distance / simulation-distance，必要时检查最近安装的插件或重启服务器。");
+        for (String line : diagnoseAdvice()) {
+            lines.add(ChatColor.GRAY + "  " + line);
         }
-        if (drops >= 100) {
-            advice.add(ChatColor.YELLOW + "  地上掉落物较多（" + drops + " 个）：执行 /sg clean 或在服主面板点击「清理掉落物」。");
-        }
-        if (entities >= 2000) {
-            advice.add(ChatColor.YELLOW + "  实体总数较高（" + entities + " 个）：检查刷怪塔、生物农场、物品展示框和盔甲架，清理不需要的实体。");
-        }
-        if (memRatio >= 0.85) {
-            advice.add(ChatColor.RED + "  内存占用较高（" + memoryText() + "）：减少视距、清理实体，或重启服务器释放内存。");
-        }
-        if (advice.isEmpty()) {
-            advice.add(ChatColor.GREEN + "  各项指标正常，服务器管家会继续自动监控。");
-        }
-        lines.addAll(advice);
         return lines;
     }
 
@@ -977,7 +1390,11 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
         }
         if (sub.equals("announce") || sub.equals("ann")) {
             if (args.length < 2) {
-                sender.sendMessage(PREFIX + ChatColor.RED + "用法：/sg announce <公告内容>");
+                if (sender instanceof Player && isOwner((Player) sender)) {
+                    openAnnouncePanel((Player) sender);
+                } else {
+                    sender.sendMessage(PREFIX + ChatColor.RED + "用法：/sg announce <公告内容>");
+                }
                 return true;
             }
             StringBuilder sb = new StringBuilder();
@@ -995,7 +1412,18 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
             sendInfo(sender);
             return true;
         }
-        if (sub.equals("smart") || sub.equals("diagnose") || sub.equals("diag")) {
+        if (sub.equals("diag")) {
+            if (sender instanceof Player && isOwner((Player) sender)) {
+                openDiagPanel((Player) sender);
+                return true;
+            }
+            sender.sendMessage(PREFIX + ChatColor.AQUA + "智能诊断报告：");
+            for (String line : diagnoseLines()) {
+                sender.sendMessage(line);
+            }
+            return true;
+        }
+        if (sub.equals("smart") || sub.equals("diagnose")) {
             sender.sendMessage(PREFIX + ChatColor.AQUA + "智能诊断报告：");
             for (String line : diagnoseLines()) {
                 sender.sendMessage(line);
@@ -1076,7 +1504,7 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
         if (action.equals("add")) {
             if (addManagedAdmin(target)) {
                 sender.sendMessage(PREFIX + ChatColor.GREEN + "已把 " + target.getName() + " 设为服务器管理员。");
-                target.sendMessage(PREFIX + ChatColor.GREEN + "你已被服主设为服务器管理员，可使用 /b 打开管理员面板。");
+                target.sendMessage(PREFIX + ChatColor.GREEN + "你已被服主设为服务器管理员，打开功能菜单即可使用管理员面板。");
             } else {
                 sender.sendMessage(PREFIX + ChatColor.RED + "无法设置该玩家为管理员。");
             }

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PythonMC 全能下载器 v1.8.2.0 Minecraft 联机服务端管理。
+"""PythonMC 全能下载器 v1.8.5.0 Minecraft 联机服务端管理。
 
 支持在启动器里选择服务端类型与 Minecraft 版本，一键下载/安装/开服：
   * 原版 Vanilla   —— Mojang 官方 server.jar
@@ -30,7 +30,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
-UA = "PythonMC-Downloader/1.8.2.0 (local desktop app)"
+UA = "PythonMC-Downloader/1.8.5.0 (local desktop app)"
 
 try:  # 可选加速插件，与主程序保持一致
     import requests  # type: ignore
