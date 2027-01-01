@@ -188,8 +188,10 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         inv.setItem(19, button(icon("NETHERITE_CHESTPLATE", "NETHERITE_CHESTPLATE", "DIAMOND_CHESTPLATE"),
                 ChatColor.RED + "" + ChatColor.BOLD + "管理员神装",
                 ChatColor.GRAY + "一键领取整套管理员专属神装",
-                ChatColor.GRAY + "神盔 / 神甲 / 神腿 / 神靴 · 神剑 / 神弓 / 神镐",
-                ChatColor.LIGHT_PURPLE + "全部附魔等级 255，包含所有附魔",
+                ChatColor.GRAY + "神盔 / 神甲 / 神腿 / 神靴 · 全套下界合金工具",
+                ChatColor.GRAY + "神剑 / 神镐 / 神斧 / 神铲 / 神锄 / 神弓 / 神弩",
+                ChatColor.LIGHT_PURPLE + "只附魔对应可用附魔，等级 255（含经验修补）",
+                ChatColor.LIGHT_PURPLE + "神剑不附魔击退",
                 ChatColor.DARK_RED + "只有管理员可以使用",
                 ChatColor.YELLOW + "点击领取"));
         inv.setItem(21, button(icon("GOLDEN_APPLE", "GOLDEN_APPLE"), ChatColor.GREEN + "治疗与饱食",
@@ -332,7 +334,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
             }
             giveAdminKit(target);
             actor.sendMessage(PREFIX + ChatColor.GREEN + "已发放管理员神装给 " + target.getName() + "。");
-            target.sendMessage(PREFIX + ChatColor.GOLD + "管理员神装已发放到背包（全部附魔 255，仅管理员可用）。");
+            target.sendMessage(PREFIX + ChatColor.GOLD + "管理员神装已发放到背包（装备 / 工具只附魔对应可用附魔，等级 255，仅管理员可用）。");
         }
     }
 
@@ -387,7 +389,32 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         return false;
     }
 
-    private static void markAdminKit(ItemStack item, boolean allEnchantsMax) {
+    private static boolean canUseEnchant(ItemStack item, Enchantment ench) {
+        if (item == null || ench == null) {
+            return false;
+        }
+        try {
+            if (item.getType().name().endsWith("_SWORD") && ench.equals(Enchantment.KNOCKBACK)) {
+                return false;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (ench.canEnchantItem(item)) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (ench.equals(Enchantment.MENDING) && item.getType().getMaxDurability() > 0) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static void markAdminKit(ItemStack item, boolean applyEnchants) {
         if (item == null || item.getType() == Material.AIR) {
             return;
         }
@@ -407,11 +434,11 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
             } catch (Throwable ignored) {
             }
             lore.add(ChatColor.DARK_RED + "[管理员专用] 只有管理员可以使用");
-            if (allEnchantsMax) {
-                lore.add(ChatColor.LIGHT_PURPLE + "全部附魔等级：" + ADMIN_ENCHANT_LEVEL);
+            if (applyEnchants) {
+                lore.add(ChatColor.LIGHT_PURPLE + "只附魔本装备可用附魔，等级：" + ADMIN_ENCHANT_LEVEL);
                 try {
                     for (Enchantment e : Enchantment.values()) {
-                        if (e == null) {
+                        if (!canUseEnchant(item, e)) {
                             continue;
                         }
                         try {
@@ -428,10 +455,10 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
             }
             item.setItemMeta(meta);
         }
-        if (allEnchantsMax) {
+        if (applyEnchants) {
             try {
                 for (Enchantment e : Enchantment.values()) {
-                    if (e == null) {
+                    if (!canUseEnchant(item, e)) {
                         continue;
                     }
                     try {
@@ -446,7 +473,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         }
     }
 
-    private ItemStack kitItem(String fallbackId, String name, boolean unbreakable, String... keyLevels) {
+    private ItemStack kitItem(String fallbackId, String name, boolean unbreakable) {
         ItemStack item = icon(fallbackId, fallbackId);
         ItemMeta meta = item.getItemMeta();
         if (meta != null) {
@@ -493,9 +520,13 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         giveKitItem(p, kitItem("NETHERITE_CHESTPLATE", ChatColor.RED + "管理员神甲", true));
         giveKitItem(p, kitItem("NETHERITE_LEGGINGS", ChatColor.RED + "管理员神腿", true));
         giveKitItem(p, kitItem("NETHERITE_BOOTS", ChatColor.RED + "管理员神靴", true));
-        giveKitItem(p, kitItem("DIAMOND_SWORD", ChatColor.RED + "" + ChatColor.BOLD + "管理员神剑", true));
+        giveKitItem(p, kitItem("NETHERITE_SWORD", ChatColor.RED + "" + ChatColor.BOLD + "管理员神剑", true));
+        giveKitItem(p, kitItem("NETHERITE_PICKAXE", ChatColor.RED + "" + ChatColor.BOLD + "管理员神镐", true));
+        giveKitItem(p, kitItem("NETHERITE_AXE", ChatColor.RED + "" + ChatColor.BOLD + "管理员神斧", true));
+        giveKitItem(p, kitItem("NETHERITE_SHOVEL", ChatColor.RED + "" + ChatColor.BOLD + "管理员神铲", true));
+        giveKitItem(p, kitItem("NETHERITE_HOE", ChatColor.RED + "" + ChatColor.BOLD + "管理员神锄", true));
         giveKitItem(p, kitItem("BOW", ChatColor.RED + "" + ChatColor.BOLD + "管理员神弓", true));
-        giveKitItem(p, kitItem("DIAMOND_PICKAXE", ChatColor.RED + "" + ChatColor.BOLD + "管理员神镐", true));
+        giveKitItem(p, kitItem("CROSSBOW", ChatColor.RED + "" + ChatColor.BOLD + "管理员神弩", true));
         giveKitItem(p, kitSupply(new ItemStack(icon("GOLDEN_APPLE", "GOLDEN_APPLE").getType(), 16)));
         giveKitItem(p, kitSupply(new ItemStack(icon("ENDER_PEARL", "ENDER_PEARL").getType(), 16)));
         giveKitItem(p, kitSupply(new ItemStack(icon("TOTEM_OF_UNDYING", "TOTEM_OF_UNDYING", "GOLDEN_APPLE").getType(), 2)));
@@ -806,7 +837,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
                 }
                 giveAdminKit(t);
                 sender.sendMessage(PREFIX + ChatColor.GREEN + "已发放管理员神装给 " + t.getName() + "。");
-                t.sendMessage(PREFIX + ChatColor.GOLD + "管理员神装已发放到背包（全部附魔 255，仅管理员可用）。");
+                t.sendMessage(PREFIX + ChatColor.GOLD + "管理员神装已发放到背包（装备 / 工具只附魔对应可用附魔，等级 255，仅管理员可用）。");
             }
             return true;
         }
