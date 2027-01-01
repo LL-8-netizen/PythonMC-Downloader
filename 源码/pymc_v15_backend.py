@@ -26,8 +26,8 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-APP_VERSION_V15 = "1.7.4.0"
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.7.4.0"
+APP_VERSION_V15 = "1.7.5.0"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.7.5.0"
 
 # ---------------------------------------------------------------------------
 # 素材
@@ -911,17 +911,14 @@ def write_mc_options(game_dir: Any, language: str = "zh_cn", enable_skin_pack: b
             "skin_pack_enabled": bool(enable_skin_pack and rp_enabled), "resource_pack": str(rp_name)}
 
 
-def apply_local_skin_resource_pack(game_dir: Any, skin_png: Any, slim: bool = False) -> Path:
-    """生成并启用大号本地皮肤资源包，同时把游戏语言设为简体中文。"""
-    gd = Path(str(game_dir)).expanduser()
+def _write_skin_pack_to_dir(gd: Path, pack_bytes: bytes, rp_name: str = SKIN_PACK_NAME) -> Path:
+    """把已构建好的皮肤资源包写入某个游戏配置目录，并在其 options.txt 中启用。"""
     rp_dir = gd / "resourcepacks"
     rp_dir.mkdir(parents=True, exist_ok=True)
-    rp_name = SKIN_PACK_NAME
     rp_path = rp_dir / rp_name
-    data = build_skin_resource_pack_bytes(skin_png, slim=slim)
     tmp = rp_path.with_suffix(".zip.pymc.tmp")
     try:
-        tmp.write_bytes(data)
+        tmp.write_bytes(pack_bytes)
         os.replace(str(tmp), str(rp_path))
     except Exception:
         try:
@@ -929,10 +926,121 @@ def apply_local_skin_resource_pack(game_dir: Any, skin_png: Any, slim: bool = Fa
                 tmp.unlink()
         except Exception:
             pass
-        rp_path.write_bytes(data)
+        rp_path.write_bytes(pack_bytes)
     # 写入 options.txt：简体中文 + 自动启用资源包（保留用户原有资源包）
     write_mc_options(gd, language="zh_cn", enable_skin_pack=True, rp_name=rp_name)
     return rp_path
+
+
+def apply_local_skin_resource_pack(game_dir: Any, skin_png: Any, slim: bool = False) -> Path:
+    """生成并启用大号本地皮肤资源包，同时把游戏语言设为简体中文。"""
+    gd = Path(str(game_dir)).expanduser()
+    data = build_skin_resource_pack_bytes(skin_png, slim=slim)
+    return _write_skin_pack_to_dir(gd, data)
+
+
+def discover_mc_config_dirs(game_dirs: Any) -> List[Path]:
+    """从已知游戏目录找出所有需要同步皮肤与语言的 MC 配置目录。
+
+    包含：每个游戏根目录（.minecraft）、launcher_profiles.json 中自定义 gameDir 的配置目录、
+    以及 versions/<版本>/ 下已安装版本的独立配置目录（存在版本 JSON 或已有 options.txt）。
+    """
+    if isinstance(game_dirs, (str, os.PathLike)):
+        game_dirs = [game_dirs]
+    roots: List[Path] = []
+    seen = set()
+
+    def add_dir(p: Any) -> None:
+        try:
+            cand = Path(str(p)).expanduser()
+            if not cand.is_dir():
+                return
+            key = str(cand.resolve()).lower() if os.name == "nt" else str(cand.resolve())
+        except Exception:
+            return
+        if key in seen:
+            return
+        seen.add(key)
+        roots.append(cand)
+
+    for raw in game_dirs or []:
+        if raw:
+            add_dir(raw)
+    # 解析 launcher_profiles.json 中的自定义游戏目录
+    for root in list(roots):
+        prof_path = root / "launcher_profiles.json"
+        if not prof_path.is_file():
+            continue
+        try:
+            data = json.loads(prof_path.read_text(encoding="utf-8", errors="ignore"))
+            for prof in (data.get("profiles") or {}).values():
+                if not isinstance(prof, dict):
+                    continue
+                gd_raw = prof.get("gameDir")
+                if not gd_raw:
+                    continue
+                gd = Path(str(gd_raw)).expanduser()
+                if not gd.is_absolute():
+                    gd = root / gd
+                add_dir(gd)
+        except Exception:
+            continue
+    # 版本隔离目录：versions/<版本>/ 里存在版本 JSON 或已有配置文件时一并纳入
+    result = list(roots)
+    root_keys = {str(p.resolve()).lower() if os.name == "nt" else str(p.resolve()) for p in roots}
+    for root in roots:
+        vroot = root / "versions"
+        if not vroot.is_dir():
+            continue
+        try:
+            entries = sorted(vroot.iterdir())
+        except Exception:
+            continue
+        for vdir in entries:
+            if not vdir.is_dir():
+                continue
+            try:
+                has_cfg = (vdir / "options.txt").is_file() or (vdir / "optionsof.txt").is_file()
+                has_json = any(vdir.glob("*.json"))
+            except Exception:
+                continue
+            if not (has_cfg or has_json):
+                continue
+            try:
+                key = str(vdir.resolve()).lower() if os.name == "nt" else str(vdir.resolve())
+            except Exception:
+                continue
+            if key in root_keys or key in seen:
+                continue
+            seen.add(key)
+            result.append(vdir)
+    return result
+
+
+def apply_local_skin_resource_pack_all(game_dirs: Any, skin_png: Any, slim: bool = False) -> Dict[str, Any]:
+    """一次构建皮肤资源包，并同步应用到所有 MC 配置目录（根目录 + 版本隔离目录 + 自定义游戏目录）。"""
+    if isinstance(game_dirs, (str, os.PathLike)):
+        game_dirs = [game_dirs]
+    ok, msg = validate_skin_file(skin_png)
+    if not ok:
+        raise ValueError(msg)
+    targets = discover_mc_config_dirs(game_dirs)
+    data = build_skin_resource_pack_bytes(skin_png, slim=slim)
+    applied: List[str] = []
+    errors: List[str] = []
+    for gd in targets:
+        try:
+            _write_skin_pack_to_dir(gd, data)
+            applied.append(str(gd))
+        except Exception as e:
+            errors.append("%s: %s" % (gd, e))
+    return {
+        "count": len(applied),
+        "dirs": applied,
+        "errors": errors,
+        "resource_pack_name": SKIN_PACK_NAME,
+        "skin": str(skin_png),
+    }
 
 
 def configure_mc_launch_config(game_dir: Any, skin_png: Any = None, language: str = "zh_cn",
@@ -1725,7 +1833,7 @@ def selftest_backend(verbose: bool = False) -> List[Tuple[str, bool]]:
         if verbose:
             print("  [%s] %s%s" % ("OK" if cond else "FAIL", name, (" - " + detail) if detail else ""))
 
-    add("version_format", APP_VERSION_V15 == "1.7.4.0")
+    add("version_format", APP_VERSION_V15 == "1.7.5.0")
     add("skin_catalog_expanded", len(BUILTIN_SKINS) >= 20)
     add("platforms", platform_label("windows") == "Windows" and platform_label("osx") == "macOS" and "Linux" in platform_label("linux"))
     add("jdk_formats", "zip" in jdk_format_label("windows").lower() and "tar.gz" in jdk_format_label("osx") and "tar.gz" in jdk_format_label("linux"))

@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.7.4.0"
+APP_VERSION = "1.7.5.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -6809,6 +6809,11 @@ class PythonMCApp:
         if refresh_java:
             self._refresh_home_java()
         self._save_config()
+        try:
+            if v15 is not None and self.skin_use_local_var.get():
+                self._sync_skin_to_all_mc_configs(silent=True)
+        except Exception:
+            pass
 
     def _on_home_dir_selected(self) -> None:
         self._apply_home_dir(self.home_dir_var.get().strip())
@@ -7734,7 +7739,7 @@ class PythonMCApp:
         ln.pack(fill="both", expand=True, padx=12, pady=10)
         _skin_total = len(v15.BUILTIN_SKINS) if v15 is not None else 20
         tk.Label(ln, text=f"内置热门 MC 主播皮肤（{_skin_total} 款）", font=(FONT_FAMILY, 11, "bold"), fg=C["text"], bg=C["panel"]).pack(anchor="w")
-        tk.Label(ln, text="点击即可在右侧预览并设为启动器皮肤；生成的大号资源包会收录全部内置皮肤", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(1, 4))
+        tk.Label(ln, text="点击设为启动器皮肤，切换后自动同步到所有 MC 配置目录；资源包收录全部内置皮肤", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"]).pack(anchor="w", pady=(1, 4))
         bwrap = tk.Frame(ln, bg=C["panel"])
         bwrap.pack(fill="both", expand=True, pady=(0, 8))
         self.skin_builtin_tree = ttk.Treeview(bwrap, columns=("desc",), show="tree headings", style="Dark.Treeview", selectmode="browse", height=4)
@@ -7787,7 +7792,7 @@ class PythonMCApp:
                         variable=self.skin_use_local_var, style="Card.TCheckbutton").pack(anchor="w", pady=(0, 6))
         sbtn = tk.Frame(rn, bg=C["panel"])
         sbtn.pack(fill="x")
-        self.make_button(sbtn, "应用所选皮肤到游戏目录", self._on_skin_apply_to_game, kind="accent", font_size=9, padx=10, pady=5).pack(side="left", padx=(0, 6))
+        self.make_button(sbtn, "同步皮肤到全部 MC 配置", self._on_skin_apply_to_game, kind="accent", font_size=9, padx=10, pady=5).pack(side="left", padx=(0, 6))
         self.make_button(sbtn, "应用并启动设置", lambda: (self._on_skin_apply_to_game(), self._select_tab("home")), font_size=9, padx=10, pady=5).pack(side="left", padx=(0, 6))
         self.make_button(sbtn, "查看正版皮肤说明", self._show_official_help, font_size=9, padx=10, pady=5).pack(side="left")
         tk.Label(rn, text="说明：正版账号登录后，游戏中会显示 Mojang 正版皮肤；本地自定义皮肤通过生成资源包替换默认玩家纹理，适用于离线 / 默认皮肤模型。",
@@ -7915,6 +7920,32 @@ class PythonMCApp:
         if hasattr(self, "skin_preview_canvas"):
             self._draw_skin_preview(self.skin_preview_canvas, p)
 
+    def _sync_skin_to_all_mc_configs(self, only_dirs: Optional[List[str]] = None,
+                                     silent: bool = True, quiet_if_empty: bool = False) -> Optional[Dict[str, Any]]:
+        """把当前所选皮肤同步到所有已知 MC 配置目录的 options.txt 与资源包。"""
+        if v15 is None:
+            return None
+        p = self._get_selected_skin_path()
+        if p is None or not p.is_file():
+            return None
+        dirs = list(only_dirs) if only_dirs is not None else self._collect_known_mc_dirs()
+        if not dirs:
+            return None
+        try:
+            info = v15.apply_local_skin_resource_pack_all(dirs, p)
+        except Exception as e:
+            if not silent:
+                self._append_log("ERROR", f"同步皮肤到 MC 配置失败：{friendly_error(e)}")
+            return None
+        count = int(info.get("count") or 0)
+        if count > 0:
+            self._append_log("OK", f"所选皮肤已同步应用到 {count} 个 MC 配置（options.txt + 皮肤资源包）")
+        elif not quiet_if_empty:
+            self._append_log("WARN", "没有找到可写入的 MC 配置目录，请先选择有效的游戏目录。")
+        for err in (info.get("errors") or [])[:3]:
+            self._append_log("WARN", f"皮肤同步失败：{err}")
+        return info
+
     def _select_skin_id(self, sid: str, redraw_only: bool = False) -> None:
         self.skin_selected_var.set(sid)
         p = self._get_selected_skin_path()
@@ -7931,7 +7962,7 @@ class PythonMCApp:
             desc = "通过 Mojang 官方接口获取的正版玩家皮肤；在游戏中使用正版登录时会自动显示官方皮肤。"
         elif sid.startswith("custom:"):
             title = sid.split(":", 1)[1]
-            desc = "本地自定义 PNG 皮肤；可点击「应用所选皮肤到游戏目录」生成并启用本地皮肤资源包。"
+            desc = "本地自定义 PNG 皮肤；选择后会自动同步到所有 MC 配置目录，也可点击下方按钮手动同步。"
         try:
             self.lbl_skin_name.configure(text=title)
             self.lbl_skin_desc.configure(text=desc)
@@ -7945,6 +7976,8 @@ class PythonMCApp:
         if not redraw_only:
             self._save_config()
             self._update_home_account_ui()
+            if bool(self.skin_use_local_var.get()):
+                self._sync_skin_to_all_mc_configs(silent=True)
 
     def _on_skin_select_builtin(self, _e=None) -> None:
         try:
@@ -8043,22 +8076,18 @@ class PythonMCApp:
             if not self.no_popup:
                 messagebox.showwarning("提示", "请先选择一个皮肤。", parent=self.root)
             return
-        game_dir = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip()
-        if not game_dir:
+        dirs = self._collect_known_mc_dirs()
+        info = self._sync_skin_to_all_mc_configs(only_dirs=dirs, silent=False, quiet_if_empty=False)
+        if info and int(info.get("count") or 0) > 0:
+            applied = info.get("dirs") or []
+            shown = "\n".join(applied[:8]) + ("\n…" if len(applied) > 8 else "")
+            msg = (f"已将所选皮肤同步应用到 {info.get('count')} 个 MC 配置目录：\n{shown}\n\n"
+                   "每个配置目录都生成并启用了 PythonMC 皮肤资源包，options.txt 已写入简体中文与资源包设置。")
             if not self.no_popup:
-                messagebox.showwarning("提示", "请先在启动页选择游戏目录。", parent=self.root)
-            return
-        try:
-            rp = v15.apply_local_skin_resource_pack(game_dir, p)
-            msg = (f"已生成并启用本地皮肤资源包：\n{rp}\n\n"
-                   "已在 options.txt 中启用该资源包。离线模式或使用默认史蒂夫/艾莉克斯模型时会显示该皮肤；正版在线皮肤由 Mojang 服务器下发。")
-            self._append_log("OK", f"本地皮肤资源包已应用：{rp}")
+                messagebox.showinfo("皮肤已同步", msg, parent=self.root)
+        else:
             if not self.no_popup:
-                messagebox.showinfo("皮肤已应用", msg, parent=self.root)
-        except Exception as e:
-            self._append_log("ERROR", f"应用皮肤失败：{friendly_error(e)}")
-            if not self.no_popup:
-                messagebox.showerror("应用失败", friendly_error(e), parent=self.root)
+                messagebox.showwarning("提示", "没有找到可写入的 MC 配置目录，请先在启动页选择或添加 MC 文件夹。", parent=self.root)
 
     # ------------------------------------------------------------------ 局域网共享
     def _lan_port_value(self) -> int:
