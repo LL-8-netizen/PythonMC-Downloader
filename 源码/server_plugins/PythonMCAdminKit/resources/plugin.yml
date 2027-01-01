@@ -3,7 +3,7 @@ main: cn.pymc.adminkit.PythonMCAdminKit
 version: 1.8.5
 api-version: 1.20
 author: PythonMC
-description: PythonMC 管理员工具箱 - 管理员神装、菜单、治疗、飞行、无敌、隐身、查看背包、天气时间与保存世界
+description: PythonMC 管理员工具箱 - 管理员神装、打型TNT、区块重置、菜单、治疗、飞行、无敌、隐身、查看背包、天气时间与保存世界
 commands:
   staff:
     description: 管理员工具箱
