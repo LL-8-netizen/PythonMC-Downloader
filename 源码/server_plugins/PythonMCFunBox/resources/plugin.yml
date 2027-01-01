@@ -1,0 +1,11 @@
+name: PythonMCFunBox
+main: cn.pymc.funbox.PythonMCFunBox
+version: 1.7.4
+api-version: 1.20
+author: PythonMC
+description: PythonMC 趣味玩法盒 - 随机传送、烟花秀、戴帽子、抛硬币、掷骰子、粒子拖尾与弹跳起飞
+commands:
+  fun:
+    description: 趣味玩法
+    usage: /fun [menu|rtp|firework|hat|coin|dice|trail|jump]
+    aliases: [funbox]

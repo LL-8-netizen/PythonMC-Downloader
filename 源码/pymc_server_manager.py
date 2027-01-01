@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PythonMC 全能下载器 v1.5.15.0 Minecraft 联机服务端管理。
+"""PythonMC 全能下载器 v1.7.4.0 Minecraft 联机服务端管理。
 
 支持在启动器里选择服务端类型与 Minecraft 版本，一键下载/安装/开服：
   * 原版 Vanilla   —— Mojang 官方 server.jar
@@ -30,7 +30,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
-UA = "PythonMC-Downloader/1.5.15.0 (local desktop app)"
+UA = "PythonMC-Downloader/1.7.4.0 (local desktop app)"
 
 try:  # 可选加速插件，与主程序保持一致
     import requests  # type: ignore
@@ -604,9 +604,29 @@ def install_server(kind: str, mc_version: str, server_dir: Any, java_exe: Option
         raise ServerError("不支持的服务端类型：%s" % kind)
 
     _write_meta(server_dir, meta)
+    if kind == "paper":
+        installed_plugins = ensure_bundled_plugins(server_dir, log_cb=log_cb)
+        if installed_plugins:
+            _log_cb(log_cb, "已安装内置服务器插件：%s" % "、".join(installed_plugins))
     _progress_cb(progress_cb, 100, "服务端安装完成")
     _log_cb(log_cb, "%s · Minecraft %s 安装完成，目录：%s" % (label, mc_version, server_dir))
     return meta
+
+
+def ensure_bundled_plugins(server_dir: Any, log_cb: Optional[Callable[[str], Any]] = None) -> List[str]:
+    """为 Paper 服务端补齐内置插件（已安装的插件保持原启用状态，不覆盖更新）。"""
+    try:
+        import pymc_plugin_manager as pm  # type: ignore
+    except Exception as e:
+        _log_cb(log_cb, "插件管理模块加载失败：%s" % e)
+        return []
+    try:
+        return pm.install_bundled_plugins(server_dir, overwrite=False,
+                                          script_dir=Path(__file__).resolve().parent,
+                                          log_cb=log_cb)
+    except Exception as e:
+        _log_cb(log_cb, "内置插件安装失败：%s" % e)
+        return []
 
 
 def _fmt_size(n: Any) -> str:

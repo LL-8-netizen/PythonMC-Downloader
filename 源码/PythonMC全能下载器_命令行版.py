@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.5.15.0"
+APP_VERSION = "1.7.4.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -91,6 +91,12 @@ try:
     import pymc_v15_backend as v15  # type: ignore
 except Exception:
     v15 = None  # type: ignore
+
+# v1.7.4.0 服务器插件管理
+try:
+    import pymc_plugin_manager as pluginmgr  # type: ignore
+except Exception:
+    pluginmgr = None  # type: ignore
 
 APP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.0"
 MODRINTH_UA = "PythonMC-Downloader/1.0 (local desktop app; contact: local user)"
@@ -3676,6 +3682,11 @@ def cli_selftest() -> int:
     except Exception as e:
         print(f"  [FAIL] launch_plan_exception: {friendly_error(e)}")
         checks.append(("launch_plan", False))
+    if pluginmgr is not None:
+        checks.append(("plugin_version_normalize", pluginmgr.normalize_version("1.5.15.0") == "1.6.5.0"))
+        checks.append(("plugin_version_bump", pluginmgr.bump_feature_version("1.6.5.0", 9) == "1.7.4.0"))
+    else:
+        checks.append(("plugin_manager_import", False))
     failed = [name for name, ok in checks if not ok]
     for name, ok in checks:
         print(f"  [{'OK' if ok else 'FAIL'}] {name}")
@@ -3822,6 +3833,235 @@ def cli_delete_version(base: Path) -> None:
         print(f"[失败] 删除失败：{friendly_error(e)}")
 
 
+def cli_plugins(base: Path) -> None:
+    """命令行版服务器插件管理：查看、启停、删除、本地安装、内置插件与 Modrinth 在线下载。"""
+    print("\n---------- 服务器插件管理（Paper / Spigot / Bukkit）----------")
+    if pluginmgr is None:
+        print("[失败] 插件管理模块 pymc_plugin_manager.py 加载失败，请确认源码文件完整。")
+        return
+    default_dir = str(base / "Server")
+    raw = ask("服务端目录（其下包含 plugins 文件夹）", default_dir).strip().strip('"').strip("'")
+    server_dir = Path(raw or default_dir).expanduser()
+
+    def show_rows(rows: List[Dict[str, Any]]) -> None:
+        if not rows:
+            print("  （当前没有已安装插件）")
+            return
+        for i, r in enumerate(rows, 1):
+            state = "已启用" if r.get("enabled") else "已停用"
+            if not r.get("valid"):
+                state = "无效"
+            print("  [%d] [%s] %s  v%s  %s  (%s)" % (
+                i, state, r.get("name") or r.get("filename"), r.get("version") or "-",
+                "内置" if r.get("builtin") else "在线", pluginmgr._fmt_size(r.get("size"))))
+            if r.get("commands"):
+                print("       指令：" + "  ".join(r.get("commands") or []))
+            if r.get("description"):
+                print("       介绍：" + str(r.get("description"))[:110])
+
+    def pick_installed(prompt: str) -> Optional[Dict[str, Any]]:
+        rows = pluginmgr.list_installed_plugins(server_dir)
+        print("\n已安装插件（%s/plugins）：" % server_dir)
+        show_rows(rows)
+        if not rows:
+            return None
+        s = ask(prompt, "0").strip()
+        if not s or s == "0":
+            return None
+        for r in rows:
+            if s.lower() in (str(r.get("filename")).lower(), str(r.get("base_name")).lower()):
+                return r
+        try:
+            idx = int(s)
+            if 1 <= idx <= len(rows):
+                return rows[idx - 1]
+        except Exception:
+            pass
+        print("未找到对应插件。")
+        return None
+
+    while True:
+        print("\n服务器插件管理 —— 目录：%s" % server_dir)
+        print("  [1] 查看已安装插件与冲突检查")
+        print("  [2] 启用 / 停用插件")
+        print("  [3] 删除插件")
+        print("  [4] 安装本地插件 JAR")
+        print("  [5] 安装内置插件（交易 / PVP / 地形 / 管理员 / 趣味）")
+        print("  [6] 在线搜索并下载插件（Modrinth）")
+        print("  [0] 返回主菜单")
+        sel = ask("请输入序号 [0-6]", "0").strip()
+        if sel == "0":
+            return
+        if sel == "1":
+            rows = pluginmgr.list_installed_plugins(server_dir)
+            print("\n已安装插件（%s/plugins）：" % server_dir)
+            show_rows(rows)
+            warns = pluginmgr.analyze_plugin_conflicts(server_dir)
+            if warns:
+                print("\n插件检查发现：")
+                for w in warns:
+                    print("  ! " + w)
+            else:
+                print("\n插件检查：未发现重名 / 命令重复 / 损坏 JAR 等明显冲突。")
+        elif sel == "2":
+            row = pick_installed("输入要启用 / 停用的插件序号或文件名（0 返回）")
+            if not row:
+                continue
+            try:
+                if row.get("enabled"):
+                    new_name = pluginmgr.disable_plugin(server_dir, row["filename"])
+                    print("[完成] 已停用：%s（%s）" % (row.get("name"), new_name))
+                else:
+                    new_name = pluginmgr.enable_plugin(server_dir, row["filename"])
+                    print("[完成] 已启用：%s（%s）" % (row.get("name"), new_name))
+            except Exception as e:
+                print("[失败] " + friendly_error(e))
+        elif sel == "3":
+            row = pick_installed("输入要删除的插件序号或文件名（0 返回）")
+            if not row:
+                continue
+            if not ask_yes("确定删除插件「%s」（%s）？" % (row.get("name"), row.get("filename")), False):
+                print("已取消。")
+                continue
+            try:
+                deleted = pluginmgr.delete_plugin(server_dir, row["filename"])
+                print("[完成] 已删除插件文件：%s" % deleted)
+            except Exception as e:
+                print("[失败] " + friendly_error(e))
+        elif sel == "4":
+            p = ask("输入本地插件 JAR 路径（可直接把文件拖进窗口）", "").strip().strip('"').strip("'")
+            if not p:
+                continue
+            try:
+                res = pluginmgr.install_plugin_jar(server_dir, p, overwrite=True)
+                print("[完成] 已安装插件：%s（%s）" % (res.get("name"), res.get("filename")))
+                if res.get("replaced"):
+                    print("       已替换旧版本文件：" + "、".join(res["replaced"]))
+            except Exception as e:
+                print("[失败] " + friendly_error(e))
+        elif sel == "5":
+            items = pluginmgr.bundled_plugins_status(server_dir, app_home=APP_HOME_DIR, script_dir=SCRIPT_DIR)
+            print("\n内置插件：")
+            for i, it in enumerate(items, 1):
+                state = "已启用" if it.get("enabled") else ("已停用" if it.get("installed") else "未安装")
+                if not it.get("available"):
+                    state = "文件缺失"
+                print("  [%d] [%s] %s  [%s]  %s" % (i, state, it.get("name"), it.get("category"), it.get("jar")))
+                print("       指令：" + "  ".join(it.get("commands") or []))
+                print("       介绍：" + str(it.get("desc") or ""))
+            s = ask("输入序号安装 / 更新，输入 all 补齐全部缺失内置插件，0 返回", "0").strip()
+            if not s or s == "0":
+                continue
+            try:
+                if s.lower() in ("all", "a", "全部"):
+                    done = pluginmgr.install_bundled_plugins(server_dir, overwrite=False,
+                                                             app_home=APP_HOME_DIR, script_dir=SCRIPT_DIR,
+                                                             log_cb=lambda line: print("  " + line))
+                    if done:
+                        print("[完成] 已补齐内置插件：" + "、".join(done))
+                    else:
+                        print("内置插件都已安装，无需补齐。")
+                else:
+                    try:
+                        idx = int(s)
+                    except Exception:
+                        idx = 0
+                    if not (1 <= idx <= len(items)):
+                        print("序号无效。")
+                        continue
+                    it = items[idx - 1]
+                    res = pluginmgr.install_bundled_plugin(server_dir, it["id"], overwrite=True,
+                                                           app_home=APP_HOME_DIR, script_dir=SCRIPT_DIR,
+                                                           log_cb=lambda line: print("  " + line))
+                    if res.get("installed"):
+                        print("[完成] 已安装 / 更新内置插件：%s（%s）" % (res.get("name"), res.get("filename")))
+                    else:
+                        print("该内置插件已存在。")
+            except Exception as e:
+                print("[失败] " + friendly_error(e))
+        elif sel == "6":
+            query = ask("插件关键词（英文更准确，留空=浏览热门）", "").strip()
+            gv_in = ask("游戏版本（如 1.21.4 / 1.20.4，留空或 全部=不限）", "").strip()
+            gv = "" if gv_in.lower() in ("", "全部", "all", "*") else gv_in
+            print("排序： [1] 相关度 [2] 下载量 [3] 最近更新")
+            sort_sel = ask("选择排序", "2").strip()
+            index = {"1": "relevance", "2": "downloads", "3": "updated"}.get(sort_sel, "downloads")
+            print("\n正在搜索 Modrinth 插件…")
+            try:
+                hits = pluginmgr.search_plugins(query, gv, 15, index)
+            except Exception as e:
+                print("[失败] " + friendly_error(e))
+                continue
+            if not hits:
+                print("没有搜索到插件，请换个关键词或把游戏版本改为「全部」。")
+                continue
+            for i, h in enumerate(hits, 1):
+                print("  [%d] %s  ·  下载量 %s  ·  /%s" % (
+                    i, h.get("title"), pluginmgr._fmt_downloads(h.get("downloads")), h.get("slug")))
+                if h.get("description"):
+                    print("       " + str(h.get("description"))[:120])
+            ps = ask("输入序号选择插件（0 返回）", "0").strip()
+            try:
+                pidx = int(ps)
+            except Exception:
+                pidx = 0
+            if not (1 <= pidx <= len(hits)):
+                continue
+            hit = hits[pidx - 1]
+            print("\n正在获取「%s」的可用版本…" % hit.get("title"))
+            try:
+                versions = pluginmgr.get_plugin_versions(str(hit.get("project_id") or hit.get("slug") or ""), gv)
+            except Exception as e:
+                print("[失败] " + friendly_error(e))
+                continue
+            if not versions:
+                print("当前筛选条件下没有兼容 Paper / Spigot 的版本，可把游戏版本改为「全部」再试。")
+                continue
+            for i, v in enumerate(versions[:25], 1):
+                f = pluginmgr.pick_plugin_file(v) or {}
+                print("  [%d] %s  ·  %s  ·  %s  ·  %s  ·  %s" % (
+                    i, v.get("version_number") or v.get("name"), v.get("version_type") or "-",
+                    "/".join(v.get("loaders") or []), pluginmgr._fmt_size(f.get("size")),
+                    str(v.get("date_published") or "")[:10]))
+                print("       文件：%s" % (f.get("filename") or "-"))
+            vs = ask("输入序号选择要下载的版本（0 返回）", "0").strip()
+            try:
+                vidx = int(vs)
+            except Exception:
+                vidx = 0
+            if not (1 <= vidx <= len(versions[:25])):
+                continue
+            v = versions[vidx - 1]
+            f = pluginmgr.pick_plugin_file(v)
+            if not f or not f.get("url"):
+                print("该版本没有可下载的 JAR 文件。")
+                continue
+            print("\n即将下载：%s  →  %s/plugins" % (f.get("filename"), server_dir))
+            if not ask_yes("确认下载并安装该插件？", True):
+                print("已取消。")
+                continue
+            last_pct = [-1]
+
+            def on_prog(pct: float, text: str) -> None:
+                ipct = int(max(0.0, min(100.0, float(pct))))
+                if ipct != last_pct[0]:
+                    last_pct[0] = ipct
+                    print("\r下载进度：%3d%%  %s" % (ipct, str(text)[:60]), end="", flush=True)
+
+            try:
+                res = pluginmgr.download_plugin(
+                    server_dir, str(f["url"]), str(f.get("filename") or "plugin.jar"),
+                    sha512=str(f.get("sha512") or ""),
+                    version_label=str(v.get("version_number") or v.get("name") or ""),
+                    progress_cb=on_prog,
+                    log_cb=lambda line: None)
+                print()
+                print("[完成] 已安装插件：%s（%s）· 重启服务端后生效" % (res.get("name"), res.get("filename")))
+            except Exception as e:
+                print()
+                print("[失败] " + friendly_error(e))
+
+
 def cli_main() -> int:
     args = [a.lower() for a in sys.argv[1:]]
     if "--selftest" in args:
@@ -3849,9 +4089,10 @@ def cli_main() -> int:
             print("  [5] 修改保存目录")
             print("  [6] 下载整合包（Modrinth .mrpack）")
             print("  [7] 删除已安装的 Minecraft 版本")
+            print("  [8] 服务器插件管理（内置插件 / 启停 / 删除 / 在线下载）")
             print("  [0] 退出")
             try:
-                sel = input("请输入序号 [0-7]: ").strip()
+                sel = input("请输入序号 [0-8]: ").strip()
             except EOFError:
                 print()
                 break
@@ -3869,10 +4110,12 @@ def cli_main() -> int:
                 cli_modpack(ui, base / "整合包")
             elif sel == "7":
                 cli_delete_version(base)
+            elif sel == "8":
+                cli_plugins(base)
             elif sel == "0":
                 break
             else:
-                print("输入无效，请输入 0-7。")
+                print("输入无效，请输入 0-8。")
     except KeyboardInterrupt:
         print("\n已中断，退出。")
     except EOFError:

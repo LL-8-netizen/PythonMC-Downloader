@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.5.15.0"
+APP_VERSION = "1.7.4.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -109,6 +109,12 @@ try:
     import pymc_server_manager as srvmgr  # type: ignore
 except Exception as _srv_import_err:  # pragma: no cover
     srvmgr = None  # type: ignore
+
+# v1.7.4.0 服务器插件管理（内置插件、启停/删除/本地安装、Modrinth 在线下载）
+try:
+    import pymc_plugin_manager as pluginmgr  # type: ignore
+except Exception as _plugin_import_err:  # pragma: no cover
+    pluginmgr = None  # type: ignore
 
 _session = None
 if USE_REQUESTS:
@@ -3688,6 +3694,21 @@ class PythonMCApp:
         self._server_java_major: Optional[int] = None
         self._server_install_for_start = False
         self._server_versions_filled = False
+        # v1.7.4.0 服务器插件管理
+        self.plugin_query_var = tk.StringVar(value="")
+        self.plugin_gv_var = tk.StringVar(value="全部")
+        self.plugin_sort_var = tk.StringVar(value="下载量")
+        self.plugin_version_var = tk.StringVar(value="")
+        self.plugin_hits: Dict[str, Dict[str, Any]] = {}
+        self.plugin_versions_list: List[Dict[str, Any]] = []
+        self.plugin_selected_version: Optional[Dict[str, Any]] = None
+        self.plugin_current_project: Optional[Dict[str, Any]] = None
+        self.plugin_search_token = 0
+        self.plugin_versions_token = 0
+        self._plugin_rows: Dict[str, Dict[str, Any]] = {}
+        self._plugin_builtin_rows: Dict[str, Dict[str, Any]] = {}
+        self._plugin_builtin_items: List[Dict[str, Any]] = []
+        self._plugin_online_ready = False
         self.account_profile: Optional[Dict[str, Any]] = cfg.get("ms_profile") if isinstance(cfg.get("ms_profile"), dict) else None
         self._ms_login_cancel = threading.Event()
         self._ms_login_busy = False
@@ -4093,8 +4114,10 @@ class PythonMCApp:
         self.lan_settings_nb.grid(row=1, column=0, sticky="nsew", padx=6, pady=(0, 0))
         self.tab_lan_share = tk.Frame(self.lan_settings_nb, bg=C["bg"], padx=14, pady=12)
         self.tab_server = tk.Frame(self.lan_settings_nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_plugins = tk.Frame(self.lan_settings_nb, bg=C["bg"], padx=0, pady=0)
         self.lan_settings_nb.add(self.tab_lan_share, text="  局域网共享  ")
         self.lan_settings_nb.add(self.tab_server, text="  联机服务端  ")
+        self.lan_settings_nb.add(self.tab_plugins, text="  服务器插件  ")
         self.lan_settings_nb.bind("<<NotebookTabChanged>>", lambda e: self._on_lan_settings_subtab_changed())
 
         # 「设置」：常规设置 + 皮肤设置合并
@@ -4116,6 +4139,7 @@ class PythonMCApp:
         self._build_skin_tab()
         self._build_lan_tab()
         self._build_server_tab()
+        self._build_plugin_tab()
         self._build_settings_tab()
         try:
             self.nb.select(self.tab_home)
@@ -4918,6 +4942,16 @@ class PythonMCApp:
         self.modpack_loader_cb.bind("<<ComboboxSelected>>", lambda e: self._on_modpack_filter_changed())
         self.modpack_query_entry.bind("<Return>", self._on_modpack_search)
         self.modpack_gv_cb.bind("<Return>", self._on_modpack_search)
+        self.plugin_installed_tree.bind("<<TreeviewSelect>>", self._on_plugin_select)
+        self.plugin_installed_tree.bind("<Double-1>", lambda e: self._on_plugin_toggle())
+        self.plugin_builtin_tree.bind("<<TreeviewSelect>>", self._on_plugin_builtin_select)
+        self.plugin_builtin_tree.bind("<Double-1>", lambda e: self._on_plugin_builtin_install())
+        self.plugin_results_tree.bind("<<TreeviewSelect>>", self._on_plugin_result_select)
+        self.plugin_version_cb.bind("<<ComboboxSelected>>", lambda e: self._on_plugin_version_combo_changed())
+        self.plugin_query_entry.bind("<Return>", self._on_plugin_search)
+        self.plugin_gv_cb.bind("<<ComboboxSelected>>", lambda e: self._on_plugin_online_filter_changed())
+        self.plugin_sort_cb.bind("<<ComboboxSelected>>", lambda e: self._on_plugin_online_filter_changed())
+        self.plugin_right_nb.bind("<<NotebookTabChanged>>", lambda e: self._on_plugin_right_tab_changed())
 
     # ------------------------------------------------------------------ 队列与日志/进度
     def _poll_queue(self) -> None:
@@ -5000,6 +5034,12 @@ class PythonMCApp:
             self._handle_server_state(evt[1])
         elif kind == "server_start_error":
             self._handle_server_start_error(evt[1])
+        elif kind == "plugin_search":
+            self._handle_plugin_search(evt[1])
+        elif kind == "plugin_versions":
+            self._handle_plugin_versions(evt[1])
+        elif kind == "plugin_refresh":
+            self._handle_plugin_refresh_event()
 
     def _append_log(self, level: str, msg: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -6672,11 +6712,13 @@ class PythonMCApp:
             except Exception:
                 pass
             return
-        if key in ("lan", "server", "lan_share", "lan_settings"):
+        if key in ("lan", "server", "lan_share", "lan_settings", "plugins", "server_plugins"):
             try:
                 self.nb.select(self.tab_lan)
                 if key == "server":
                     self.lan_settings_nb.select(self.tab_server)
+                elif key in ("plugins", "server_plugins"):
+                    self.lan_settings_nb.select(self.tab_plugins)
                 elif key == "lan":
                     self.lan_settings_nb.select(self.tab_lan_share)
                 self._update_lan_admin_state()
@@ -7090,6 +7132,8 @@ class PythonMCApp:
                 self._refresh_server_versions()
                 self._update_server_meta_hint()
                 self._update_server_ui()
+            elif cur == str(getattr(self, "tab_plugins", "")):
+                self._refresh_plugin_tab()
         except Exception:
             pass
 
@@ -9234,7 +9278,7 @@ class PythonMCApp:
             if os.name != "nt":
                 self.lbl_lan_admin_state.configure(text="当前系统不是 Windows：无需 Windows 管理员权限", fg=C["green"])
             elif self._is_windows_admin():
-                self.lbl_lan_admin_state.configure(text="当前权限：管理员（已满足开服电脑必须是管理员的要求）", fg=C["green"])
+                self.lbl_lan_admin_state.configure(text="当前权限：管理员", fg=C["green"])
             else:
                 self.lbl_lan_admin_state.configure(text="当前权限：普通用户（开启服务端时会自动请求管理员权限并重启启动器）", fg=C["yellow"])
         except Exception:
@@ -9714,6 +9758,776 @@ class PythonMCApp:
         except Exception:
             pass
 
+
+    # ------------------------------------------------------------------ 服务器插件（v1.7.4.0）
+    def _build_plugin_tab(self) -> None:
+        tab = self.tab_plugins
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(2, weight=1)
+
+        top = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        top.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 4))
+        tin = tk.Frame(top, bg=C["panel"])
+        tin.pack(fill="x", padx=14, pady=8)
+        tleft = tk.Frame(tin, bg=C["panel"])
+        tleft.pack(side="left", fill="x", expand=True)
+        tk.Label(tleft, text="服务器插件管理", font=(FONT_FAMILY, 12, "bold"), fg=C["text"], bg=C["panel"]).pack(anchor="w")
+        self.lbl_plugin_target = tk.Label(tleft, text="", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"],
+                                          anchor="w", justify="left", wraplength=900)
+        self.lbl_plugin_target.pack(anchor="w", pady=(1, 0))
+        self.lbl_plugin_kind_hint = tk.Label(tleft, text="", font=(FONT_FAMILY, 8, "bold"), fg=C["yellow"],
+                                             bg=C["panel"], anchor="w", justify="left", wraplength=900)
+        self.lbl_plugin_kind_hint.pack(anchor="w", pady=(1, 0))
+        tbtns = tk.Frame(tin, bg=C["panel"])
+        tbtns.pack(side="right", anchor="n")
+        self.make_button(tbtns, "刷新插件列表", self._refresh_plugin_tab, font_size=9, padx=9, pady=4).pack(side="left", padx=(0, 6))
+        self.make_button(tbtns, "打开插件目录", self._on_plugin_open_dir, font_size=9, padx=9, pady=4).pack(side="left")
+
+        self.lbl_plugin_conflicts = tk.Label(tab, text="", font=(FONT_FAMILY, 8), fg=C["yellow"], bg=C["bg"],
+                                             anchor="w", justify="left", wraplength=1080)
+        self.lbl_plugin_conflicts.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 3))
+
+        body = tk.Frame(tab, bg=C["bg"])
+        body.grid(row=2, column=0, sticky="nsew", padx=14, pady=(0, 10))
+        body.grid_columnconfigure(0, weight=11, uniform="plugcol")
+        body.grid_columnconfigure(1, weight=13, uniform="plugcol")
+        body.grid_rowconfigure(0, weight=1)
+
+        # ---- 左：已安装插件管理 ----
+        lcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        lcard.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        lcard.grid_columnconfigure(0, weight=1)
+        lcard.grid_rowconfigure(2, weight=1)
+        lhead = tk.Frame(lcard, bg=C["panel"])
+        lhead.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 5))
+        tk.Label(lhead, text="已安装插件", font=(FONT_FAMILY, 11, "bold"), fg=C["text"], bg=C["panel"]).pack(side="left")
+        self.lbl_plugin_count = tk.Label(lhead, text="", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"])
+        self.lbl_plugin_count.pack(side="right")
+        tk.Label(lcard, text="点击查看详情，双击启用 / 停用；修改后重启服务端生效。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left",
+                 wraplength=520).grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 3))
+
+        lwrap = tk.Frame(lcard, bg=C["panel"])
+        lwrap.grid(row=2, column=0, sticky="nsew", padx=(12, 2), pady=(0, 4))
+        self.plugin_installed_tree = ttk.Treeview(lwrap, columns=("state", "name", "version", "type", "size"),
+                                                  show="headings", style="Dark.Treeview",
+                                                  selectmode="browse", height=9)
+        self.plugin_installed_tree.heading("state", text="状态", anchor="w")
+        self.plugin_installed_tree.column("state", width=56, minwidth=48, stretch=False, anchor="w")
+        self.plugin_installed_tree.heading("name", text="插件名称", anchor="w")
+        self.plugin_installed_tree.column("name", width=170, minwidth=110, stretch=True, anchor="w")
+        self.plugin_installed_tree.heading("version", text="版本", anchor="w")
+        self.plugin_installed_tree.column("version", width=62, minwidth=50, stretch=False, anchor="w")
+        self.plugin_installed_tree.heading("type", text="来源", anchor="w")
+        self.plugin_installed_tree.column("type", width=58, minwidth=48, stretch=False, anchor="w")
+        self.plugin_installed_tree.heading("size", text="大小", anchor="e")
+        self.plugin_installed_tree.column("size", width=62, minwidth=50, stretch=False, anchor="e")
+        psb = ttk.Scrollbar(lwrap, orient="vertical", command=self.plugin_installed_tree.yview,
+                            style="Dark.Vertical.TScrollbar")
+        self.plugin_installed_tree.configure(yscrollcommand=psb.set)
+        self.plugin_installed_tree.pack(side="left", fill="both", expand=True)
+        psb.pack(side="right", fill="y")
+
+        self.lbl_plugin_detail = tk.Label(lcard, text="尚未选择插件。", font=(FONT_FAMILY, 8), fg=C["muted"],
+                                          bg=C["panel"], anchor="w", justify="left", wraplength=480, height=4)
+        self.lbl_plugin_detail.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 5))
+
+        lbar = tk.Frame(lcard, bg=C["panel"])
+        lbar.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 9))
+        for col in range(4):
+            lbar.grid_columnconfigure(col, weight=1, uniform="pbtn")
+        self.btn_plugin_toggle = self.make_button(lbar, "启用 / 停用", self._on_plugin_toggle,
+                                                  font_size=8, padx=5, pady=5)
+        self.btn_plugin_toggle.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        self.btn_plugin_delete = self.make_button(lbar, "删除选中", self._on_plugin_delete,
+                                                  font_size=8, padx=5, pady=5)
+        self.btn_plugin_delete.grid(row=0, column=1, sticky="ew", padx=3)
+        self.btn_plugin_install_local = self.make_button(lbar, "安装本地 JAR", self._on_plugin_install_local,
+                                                         font_size=8, padx=5, pady=5)
+        self.btn_plugin_install_local.grid(row=0, column=2, sticky="ew", padx=3)
+        self.btn_plugin_fill_all = self.make_button(lbar, "补齐内置插件", self._on_plugin_install_all_builtin,
+                                                    font_size=8, padx=5, pady=5)
+        self.btn_plugin_fill_all.grid(row=0, column=3, sticky="ew", padx=(3, 0))
+        for _b in (self.btn_plugin_toggle, self.btn_plugin_delete, self.btn_plugin_install_local, self.btn_plugin_fill_all):
+            self._register_action_btn(_b)
+
+        # ---- 右：内置插件 / 在线下载 ----
+        rcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        rcard.grid(row=0, column=1, sticky="nsew")
+        rcard.grid_columnconfigure(0, weight=1)
+        rcard.grid_rowconfigure(0, weight=1)
+        self.plugin_right_nb = ttk.Notebook(rcard)
+        self.plugin_right_nb.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+        self.tab_plugin_builtin = tk.Frame(self.plugin_right_nb, bg=C["panel"], padx=10, pady=8)
+        self.tab_plugin_online = tk.Frame(self.plugin_right_nb, bg=C["panel"], padx=10, pady=8)
+        self.plugin_right_nb.add(self.tab_plugin_builtin, text="  内置插件  ")
+        self.plugin_right_nb.add(self.tab_plugin_online, text="  在线下载  ")
+
+        b = self.tab_plugin_builtin
+        b.grid_columnconfigure(0, weight=1)
+        b.grid_rowconfigure(2, weight=1)
+        tk.Label(b, text="PythonMC 内置服务器插件", font=(FONT_FAMILY, 10, "bold"), fg=C["text"],
+                 bg=C["panel"], anchor="w").grid(row=0, column=0, sticky="ew")
+        tk.Label(b, text="交易 / PVP / 地形 / 管理员 / 管家 / 趣味 / 幸运方块 · 安装后重启服务端生效",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left",
+                 wraplength=580).grid(row=1, column=0, sticky="ew", pady=(1, 4))
+
+        bwrap = tk.Frame(b, bg=C["panel"])
+        bwrap.grid(row=2, column=0, sticky="nsew")
+        self.plugin_builtin_tree = ttk.Treeview(bwrap, columns=("state", "name", "category", "size"),
+                                                show="headings", style="Dark.Treeview",
+                                                selectmode="browse", height=7)
+        self.plugin_builtin_tree.heading("state", text="状态", anchor="w")
+        self.plugin_builtin_tree.column("state", width=72, minwidth=58, stretch=False, anchor="w")
+        self.plugin_builtin_tree.heading("name", text="内置插件", anchor="w")
+        self.plugin_builtin_tree.column("name", width=190, minwidth=120, stretch=True, anchor="w")
+        self.plugin_builtin_tree.heading("category", text="分类", anchor="w")
+        self.plugin_builtin_tree.column("category", width=58, minwidth=50, stretch=False, anchor="w")
+        self.plugin_builtin_tree.heading("size", text="大小", anchor="e")
+        self.plugin_builtin_tree.column("size", width=64, minwidth=54, stretch=False, anchor="e")
+        bsb = ttk.Scrollbar(bwrap, orient="vertical", command=self.plugin_builtin_tree.yview,
+                            style="Dark.Vertical.TScrollbar")
+        self.plugin_builtin_tree.configure(yscrollcommand=bsb.set)
+        self.plugin_builtin_tree.pack(side="left", fill="both", expand=True)
+        bsb.pack(side="right", fill="y")
+
+        self.lbl_plugin_builtin_detail = tk.Label(b, text="选择一个内置插件查看功能介绍与指令。",
+                                                  font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"],
+                                                  anchor="w", justify="left", wraplength=580, height=4)
+        self.lbl_plugin_builtin_detail.grid(row=3, column=0, sticky="ew", pady=(3, 4))
+
+        bbar = tk.Frame(b, bg=C["panel"])
+        bbar.grid(row=4, column=0, sticky="ew")
+        bbar.grid_columnconfigure(0, weight=1, uniform="bbtn")
+        bbar.grid_columnconfigure(1, weight=1, uniform="bbtn")
+        self.btn_plugin_builtin_install = self.make_button(bbar, "安装 / 更新选中", self._on_plugin_builtin_install,
+                                                           kind="accent", font_size=9, padx=8, pady=5)
+        self.btn_plugin_builtin_install.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.btn_plugin_builtin_update_all = self.make_button(bbar, "更新全部内置插件", self._on_plugin_update_all_builtin,
+                                                              font_size=9, padx=8, pady=5)
+        self.btn_plugin_builtin_update_all.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        self._register_action_btn(self.btn_plugin_builtin_install)
+        self._register_action_btn(self.btn_plugin_builtin_update_all)
+
+        # 在线下载
+        o = self.tab_plugin_online
+        o.grid_columnconfigure(0, weight=1)
+        o.grid_rowconfigure(3, weight=1)
+        tk.Label(o, text="在线下载服务器插件（Modrinth · Paper / Spigot / Bukkit）", font=(FONT_FAMILY, 10, "bold"),
+                 fg=C["text"], bg=C["panel"], anchor="w").grid(row=0, column=0, sticky="ew")
+        sr = tk.Frame(o, bg=C["panel"])
+        sr.grid(row=1, column=0, sticky="ew", pady=(5, 4))
+        tk.Label(sr, text="关键词", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.plugin_query_entry = ui_entry(sr, self.plugin_query_var, width=12)
+        self.plugin_query_entry.pack(side="left", padx=(4, 6), ipady=3)
+        tk.Label(sr, text="版本", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.plugin_gv_cb = ui_combo(sr, self.plugin_gv_var, ["全部", "1.21.5", "1.21.4", "1.21.1", "1.20.6", "1.20.4",
+                                                              "1.20.1", "1.19.4", "1.19.2", "1.18.2", "1.16.5", "1.12.2"],
+                                    width=7, state="normal")
+        self.plugin_gv_cb.pack(side="left", padx=(4, 6))
+        tk.Label(sr, text="排序", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.plugin_sort_cb = ui_combo(sr, self.plugin_sort_var, ["下载量", "相关度", "最近更新"], width=7)
+        self.plugin_sort_cb.pack(side="left", padx=(4, 6))
+        self.btn_plugin_search = self.make_button(sr, "搜索插件", self._on_plugin_search, kind="accent",
+                                                  font_size=9, padx=9, pady=4)
+        self.btn_plugin_search.pack(side="right")
+        self._register_action_btn(self.btn_plugin_search)
+
+        tk.Label(o, text="搜索结果（点击查看可用版本）", font=(FONT_FAMILY, 8, "bold"), fg=C["muted"],
+                 bg=C["panel"], anchor="w").grid(row=2, column=0, sticky="ew", pady=(3, 2))
+        rwrap = tk.Frame(o, bg=C["panel"])
+        rwrap.grid(row=3, column=0, sticky="nsew", pady=(0, 4))
+        self.plugin_results_tree = ttk.Treeview(rwrap, columns=("downloads",), show="tree headings",
+                                                style="Dark.Treeview", selectmode="browse", height=5)
+        self.plugin_results_tree.heading("#0", text="插件名称", anchor="w")
+        self.plugin_results_tree.column("#0", width=280, minwidth=160, stretch=True, anchor="w")
+        self.plugin_results_tree.heading("downloads", text="下载量", anchor="e")
+        self.plugin_results_tree.column("downloads", width=70, minwidth=56, stretch=False, anchor="e")
+        rsb = ttk.Scrollbar(rwrap, orient="vertical", command=self.plugin_results_tree.yview,
+                            style="Dark.Vertical.TScrollbar")
+        self.plugin_results_tree.configure(yscrollcommand=rsb.set)
+        self.plugin_results_tree.pack(side="left", fill="both", expand=True)
+        rsb.pack(side="right", fill="y")
+
+        prow = tk.Frame(o, bg=C["panel"])
+        prow.grid(row=4, column=0, sticky="ew", pady=(3, 2))
+        tk.Label(prow, text="下载版本", font=(FONT_FAMILY, 8, "bold"), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.plugin_version_cb = ui_combo(prow, self.plugin_version_var, [], width=38, state="readonly")
+        self.plugin_version_cb.pack(side="left", fill="x", expand=True, padx=(6, 0))
+
+        self.lbl_plugin_ver_hint = tk.Label(o, text="搜索并选择插件后，在上方「下载版本」选择兼容 Paper / Spigot 的版本，再点右下角下载安装。",
+                                            font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w",
+                                            justify="left", wraplength=580, height=3)
+        self.lbl_plugin_ver_hint.grid(row=5, column=0, sticky="ew", pady=(0, 4))
+        obar = tk.Frame(o, bg=C["panel"])
+        obar.grid(row=6, column=0, sticky="ew")
+        tk.Label(obar, text="数据来源：Modrinth", font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"]).pack(side="left")
+        self.btn_plugin_download = self.make_button(obar, "下载并安装选中版本", self._on_plugin_download,
+                                                    kind="accent", font_size=9, padx=10, pady=5)
+        self.btn_plugin_download.pack(side="right")
+        self._register_action_btn(self.btn_plugin_download)
+
+    def _plugin_server_dir(self) -> Path:
+        try:
+            return self._server_dir_path()
+        except Exception:
+            return Path(self.server_dir_var.get().strip() or (Path(DEFAULT_BASE_DIR) / "Server")).expanduser()
+
+    @staticmethod
+    def _plugin_short_path(raw: Any, maxlen: int = 46) -> str:
+        s = str(raw)
+        if len(s) <= maxlen:
+            return s
+        half = max(10, (maxlen - 3) // 2)
+        return s[:half] + "..." + s[-half:]
+
+    def _plugin_require_backend(self) -> bool:
+        if pluginmgr is not None:
+            return True
+        msg = "插件管理模块 pymc_plugin_manager.py 加载失败，请确认程序文件完整。"
+        self._append_log("ERROR", msg)
+        if not self.no_popup:
+            messagebox.showerror("服务器插件", msg, parent=self.root)
+        return False
+
+    def _plugin_is_plugin_server(self) -> bool:
+        try:
+            kind = self._selected_server_kind()
+        except Exception:
+            kind = "vanilla"
+        return kind == "paper"
+
+    def _plugin_selected_filename(self) -> str:
+        try:
+            sel = self.plugin_installed_tree.selection()
+            return str(sel[0]) if sel else ""
+        except Exception:
+            return ""
+
+    def _plugin_selected_builtin_id(self) -> str:
+        try:
+            sel = self.plugin_builtin_tree.selection()
+            return str(sel[0]) if sel else ""
+        except Exception:
+            return ""
+
+    def _on_plugin_open_dir(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        try:
+            d = pluginmgr.plugins_dir(self._plugin_server_dir(), True)
+        except Exception as e:
+            self._append_log("ERROR", "无法创建插件目录：%s" % friendly_error(e))
+            return
+        self._open_dir_path(str(d))
+
+    def _refresh_plugin_tab(self) -> None:
+        if pluginmgr is None or not hasattr(self, "plugin_installed_tree"):
+            return
+        server_dir = self._plugin_server_dir()
+        pdir = pluginmgr.plugins_dir(server_dir, create=False)
+        kind_label = self._server_kind_label()
+        try:
+            self.lbl_plugin_target.configure(
+                text="服务端目录：%s    插件目录：%s" % (self._plugin_short_path(server_dir, 42),
+                                                  self._plugin_short_path(pdir, 42)))
+        except Exception:
+            pass
+        if self._plugin_is_plugin_server():
+            try:
+                self.lbl_plugin_kind_hint.configure(text="服务端类型：%s（支持 Bukkit / Spigot / Paper 插件）" % kind_label,
+                                                    fg=C["green"])
+            except Exception:
+                pass
+        else:
+            try:
+                self.lbl_plugin_kind_hint.configure(
+                    text="当前服务端类型为「%s」，不加载 Bukkit 系插件；请到「联机服务端」切换为 Paper 插件服务端。"
+                         % kind_label, fg=C["yellow"])
+            except Exception:
+                pass
+        # 已安装列表
+        try:
+            old_sel = self._plugin_selected_filename()
+            self.plugin_installed_tree.delete(*self.plugin_installed_tree.get_children())
+            self._plugin_rows = {}
+            rows = pluginmgr.list_installed_plugins(server_dir)
+            for r in rows:
+                fn = r["filename"]
+                self._plugin_rows[fn] = r
+                state = "已启用" if r.get("enabled") else "已停用"
+                if not r.get("valid"):
+                    state = "无效"
+                src = "内置" if r.get("builtin") else "在线"
+                self.plugin_installed_tree.insert("", "end", iid=fn,
+                                                  values=(state, r.get("name") or fn, r.get("version") or "-",
+                                                          src, pluginmgr._fmt_size(r.get("size"))))
+            enabled_n = sum(1 for r in rows if r.get("enabled"))
+            self.lbl_plugin_count.configure(text="共 %d 个 · 启用 %d 个" % (len(rows), enabled_n))
+            if rows:
+                pick = old_sel if old_sel in self._plugin_rows else rows[0]["filename"]
+                self.plugin_installed_tree.selection_set(pick)
+                self._on_plugin_select()
+            else:
+                try:
+                    self.btn_plugin_toggle.configure(text="启用 / 停用")
+                    self.lbl_plugin_detail.configure(text="当前服务端还没有安装插件。可在右侧「内置插件」一键安装，或在「在线下载」搜索插件。")
+                except Exception:
+                    pass
+            warns = pluginmgr.analyze_plugin_conflicts(server_dir)
+            if warns:
+                self.lbl_plugin_conflicts.configure(text="插件检查：" + "；".join(warns), fg=C["yellow"])
+            else:
+                self.lbl_plugin_conflicts.configure(text="")
+        except Exception as e:
+            self._append_log("ERROR", "读取已安装插件失败：%s" % friendly_error(e))
+        # 内置插件列表
+        try:
+            old_b = self._plugin_selected_builtin_id()
+            self.plugin_builtin_tree.delete(*self.plugin_builtin_tree.get_children())
+            self._plugin_builtin_rows = {}
+            items = pluginmgr.bundled_plugins_status(server_dir, app_home=APP_HOME_DIR, script_dir=SCRIPT_DIR)
+            self._plugin_builtin_items = items
+            for it in items:
+                pid = it["id"]
+                self._plugin_builtin_rows[pid] = it
+                if not it.get("available"):
+                    state = "文件缺失"
+                elif it.get("enabled"):
+                    state = "已启用"
+                elif it.get("installed"):
+                    state = "已停用"
+                else:
+                    state = "未安装"
+                self.plugin_builtin_tree.insert("", "end", iid=pid,
+                                                values=(state, it.get("name") or pid, it.get("category") or "-",
+                                                        pluginmgr._fmt_size(it.get("size"))))
+            if items:
+                pick = old_b if old_b in self._plugin_builtin_rows else items[0]["id"]
+                self.plugin_builtin_tree.selection_set(pick)
+                self._on_plugin_builtin_select()
+        except Exception as e:
+            self._append_log("ERROR", "读取内置插件失败：%s" % friendly_error(e))
+
+    def _on_plugin_select(self, _e=None) -> None:
+        fn = self._plugin_selected_filename()
+        row = self._plugin_rows.get(fn)
+        if not row:
+            return
+        try:
+            self.btn_plugin_toggle.configure(text="停用选中插件" if row.get("enabled") else "启用选中插件")
+        except Exception:
+            pass
+        lines = []
+        if not row.get("valid"):
+            lines.append("无效插件：%s（%s）" % (row.get("name") or fn, row.get("error") or "无法识别"))
+        else:
+            lines.append("%s  v%s  ·  %s  ·  %s" % (row.get("name"), row.get("version") or "未知",
+                                                  "内置" if row.get("builtin") else "在线",
+                                                  "已启用" if row.get("enabled") else "已停用"))
+        if row.get("commands"):
+            lines.append("指令：" + "  ".join(row["commands"][:5]))
+        desc = str(row.get("description") or "").strip()
+        if desc:
+            lines.append("介绍：" + (desc[:74] + "…" if len(desc) > 74 else desc))
+        lines.append("文件：%s  作者：%s" % (row.get("filename"), row.get("author") or "未知"))
+        try:
+            self.lbl_plugin_detail.configure(text="\n".join(lines[:4]))
+        except Exception:
+            pass
+
+    def _on_plugin_builtin_select(self, _e=None) -> None:
+        pid = self._plugin_selected_builtin_id()
+        it = self._plugin_builtin_rows.get(pid)
+        if not it:
+            return
+        ver = ""
+        try:
+            if it.get("path"):
+                ver = str(pluginmgr.read_plugin_metadata(it["path"]).get("version") or "")
+        except Exception:
+            pass
+        state = "已启用" if it.get("enabled") else ("已停用（可在左侧启用）" if it.get("installed") else "未安装")
+        desc = str(it.get("desc") or "")
+        lines = [
+            "%s  v%s  ·  %s  ·  %s" % (it.get("name"), ver or "1.7.4", it.get("category") or "", state),
+            "指令：" + "  ".join((it.get("commands") or [])[:6]),
+            desc[:78] + ("…" if len(desc) > 78 else ""),
+            "文件：%s" % it.get("jar"),
+        ]
+        try:
+            self.lbl_plugin_builtin_detail.configure(text="\n".join(lines[:4]))
+        except Exception:
+            pass
+
+    def _plugin_after_change(self, msg: str, level: str = "OK") -> None:
+        self._append_log(level, msg)
+        self._refresh_plugin_tab()
+        srv = getattr(self, "mc_server", None)
+        if srv is not None and srv.is_running():
+            self._append_log("INFO", "服务端正在运行：重启服务端后插件变更才会生效。")
+
+    def _on_plugin_toggle(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        fn = self._plugin_selected_filename()
+        if not fn:
+            self._append_log("WARN", "请先在左侧列表选择一个插件。")
+            return
+        row = self._plugin_rows.get(fn) or {}
+        try:
+            if row.get("enabled"):
+                new_name = pluginmgr.disable_plugin(self._plugin_server_dir(), fn)
+                self._plugin_after_change("已停用插件：%s（文件重命名为 %s）" % (row.get("name") or fn, new_name))
+            else:
+                new_name = pluginmgr.enable_plugin(self._plugin_server_dir(), fn)
+                self._plugin_after_change("已启用插件：%s（文件重命名为 %s）" % (row.get("name") or fn, new_name))
+        except Exception as e:
+            self._append_log("ERROR", "切换插件启用状态失败：%s" % friendly_error(e))
+            if not self.no_popup:
+                messagebox.showerror("插件管理", friendly_error(e), parent=self.root)
+
+    def _on_plugin_delete(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        fn = self._plugin_selected_filename()
+        if not fn:
+            self._append_log("WARN", "请先在左侧列表选择一个插件。")
+            return
+        row = self._plugin_rows.get(fn) or {}
+        if not self.no_popup:
+            if not messagebox.askyesno("删除插件", "确定要从服务端删除插件「%s」吗？\n文件：%s\n删除后需要重启服务端生效。"
+                                       % (row.get("name") or fn, fn), parent=self.root):
+                return
+        try:
+            deleted = pluginmgr.delete_plugin(self._plugin_server_dir(), fn)
+            self._plugin_after_change("已删除插件文件：%s" % deleted)
+        except Exception as e:
+            self._append_log("ERROR", "删除插件失败：%s" % friendly_error(e))
+            if not self.no_popup:
+                messagebox.showerror("插件管理", friendly_error(e), parent=self.root)
+
+    def _on_plugin_install_local(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        cur = str(self._plugin_server_dir())
+        try:
+            Path(cur).mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+        chosen = filedialog.askopenfilename(title="选择要安装的服务端插件 JAR",
+                                            initialdir=cur if os.path.isdir(cur) else str(APP_HOME_DIR),
+                                            parent=self.root,
+                                            filetypes=[("Minecraft 服务端插件", "*.jar"), ("所有文件", "*.*")])
+        if not chosen:
+            return
+        try:
+            res = pluginmgr.install_plugin_jar(self._plugin_server_dir(), chosen, overwrite=True)
+            extra = ("；已替换旧文件：" + "、".join(res["replaced"])) if res.get("replaced") else ""
+            self._plugin_after_change("已安装本地插件：%s（%s）%s" % (res.get("name"), res.get("filename"), extra))
+        except Exception as e:
+            self._append_log("ERROR", "安装本地插件失败：%s" % friendly_error(e))
+            if not self.no_popup:
+                messagebox.showerror("安装本地插件失败", friendly_error(e), parent=self.root)
+
+    def _on_plugin_install_all_builtin(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        try:
+            done = pluginmgr.install_bundled_plugins(self._plugin_server_dir(), overwrite=False,
+                                                     app_home=APP_HOME_DIR, script_dir=SCRIPT_DIR)
+            if done:
+                self._plugin_after_change("已补齐 %d 个内置插件：%s" % (len(done), "、".join(done)))
+            else:
+                self._append_log("INFO", "内置插件都已存在于服务端插件目录，无需补齐。")
+                self._refresh_plugin_tab()
+        except Exception as e:
+            self._append_log("ERROR", "安装内置插件失败：%s" % friendly_error(e))
+            if not self.no_popup:
+                messagebox.showerror("安装内置插件失败", friendly_error(e), parent=self.root)
+
+    def _on_plugin_builtin_install(self) -> None:
+        pid = self._plugin_selected_builtin_id()
+        if not pid:
+            self._append_log("WARN", "请先在「内置插件」列表选择一个插件。")
+            return
+        self._plugin_install_builtin_by_id(pid, overwrite=True)
+
+    def _plugin_install_builtin_by_id(self, pid: str, overwrite: bool = True) -> None:
+        if not self._plugin_require_backend():
+            return
+        it = self._plugin_builtin_rows.get(pid) or {}
+        try:
+            res = pluginmgr.install_bundled_plugin(self._plugin_server_dir(), pid, overwrite=overwrite,
+                                                   app_home=APP_HOME_DIR, script_dir=SCRIPT_DIR)
+            if res.get("installed"):
+                self._plugin_after_change("已安装 / 更新内置插件：%s（%s）" % (res.get("name") or pid, res.get("filename")))
+            else:
+                self._append_log("INFO", "内置插件已存在：%s" % (it.get("name") or pid))
+                self._refresh_plugin_tab()
+        except Exception as e:
+            self._append_log("ERROR", "安装内置插件失败：%s" % friendly_error(e))
+            if not self.no_popup:
+                messagebox.showerror("安装内置插件失败", friendly_error(e), parent=self.root)
+
+    def _on_plugin_update_all_builtin(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        try:
+            done = pluginmgr.install_bundled_plugins(self._plugin_server_dir(), overwrite=True,
+                                                     app_home=APP_HOME_DIR, script_dir=SCRIPT_DIR)
+            self._plugin_after_change("已更新 %d 个内置插件：%s" % (len(done), "、".join(done) if done else "无"))
+        except Exception as e:
+            self._append_log("ERROR", "更新内置插件失败：%s" % friendly_error(e))
+            if not self.no_popup:
+                messagebox.showerror("更新内置插件失败", friendly_error(e), parent=self.root)
+
+    # ---- 在线下载（Modrinth）
+    @staticmethod
+    def _plugin_fmt_downloads(n: Any) -> str:
+        try:
+            v = int(n or 0)
+        except Exception:
+            v = 0
+        if v >= 1000000:
+            return "%.1fM" % (v / 1000000.0)
+        if v >= 1000:
+            return "%.1fk" % (v / 1000.0)
+        return str(v)
+
+    def _on_plugin_search(self, _e=None) -> None:
+        if not self._plugin_require_backend():
+            return
+        q = self.plugin_query_var.get().strip()
+        gv = self.plugin_gv_var.get().strip() or "全部"
+        sort_map = {"下载量": "downloads", "相关度": "relevance", "最近更新": "updated"}
+        index = sort_map.get(self.plugin_sort_var.get().strip(), "downloads")
+        self.plugin_search_token += 1
+        token = self.plugin_search_token
+        self.plugin_versions_token += 1
+        self.plugin_versions_list = []
+        self.plugin_selected_version = None
+        self.plugin_current_project = None
+        try:
+            self.plugin_results_tree.delete(*self.plugin_results_tree.get_children())
+            self.plugin_version_cb["values"] = []
+            self.plugin_version_var.set("")
+            self.lbl_plugin_ver_hint.configure(text="正在搜索 Modrinth 插件…")
+        except Exception:
+            pass
+        self._append_log("STEP", "搜索 Paper / Spigot 插件：%s（版本 %s，排序 %s）" % (q or "热门", gv, self.plugin_sort_var.get()))
+
+        def worker() -> None:
+            try:
+                hits = pluginmgr.search_plugins(q, gv, 15, index)
+                self.queue.put(("plugin_search", {"token": token, "ok": True, "hits": hits}))
+            except Exception as e:
+                self.queue.put(("plugin_search", {"token": token, "ok": False, "error": friendly_error(e), "hits": []}))
+
+        threading.Thread(target=worker, name="pymc-plugin-search", daemon=True).start()
+
+    def _handle_plugin_search(self, evt: Dict[str, Any]) -> None:
+        if int(evt.get("token") or 0) != self.plugin_search_token:
+            return
+        if not evt.get("ok"):
+            err = str(evt.get("error") or "搜索失败")
+            self._append_log("ERROR", "搜索插件失败：%s" % err)
+            try:
+                self.lbl_plugin_ver_hint.configure(text="搜索失败：%s\n请检查网络后重试。" % err)
+            except Exception:
+                pass
+            return
+        hits = evt.get("hits") or []
+        self.plugin_hits = {}
+        try:
+            self.plugin_version_cb["values"] = []
+            self.plugin_version_var.set("")
+            self.plugin_results_tree.delete(*self.plugin_results_tree.get_children())
+            for h in hits:
+                pid = str(h.get("project_id") or h.get("slug") or "")
+                if not pid:
+                    continue
+                self.plugin_hits[pid] = h
+                title = str(h.get("title") or h.get("slug") or pid)
+                self.plugin_results_tree.insert("", "end", iid=pid,
+                                                text=title,
+                                                values=(self._plugin_fmt_downloads(h.get("downloads")),))
+            if hits:
+                first = next(iter(self.plugin_hits.keys()))
+                self.plugin_results_tree.selection_set(first)
+                self._on_plugin_result_select()
+                self.lbl_plugin_ver_hint.configure(text="共找到 %d 个插件，点击插件后在上方选择下载版本；数据来源 Modrinth。" % len(hits))
+            else:
+                self.lbl_plugin_ver_hint.configure(text="没有搜索到插件，请换个关键词或把游戏版本改为「全部」再试。")
+            self._append_log("OK" if hits else "WARN", "插件搜索完成：找到 %d 个结果" % len(hits))
+        except Exception as e:
+            self._append_log("ERROR", "显示插件搜索结果失败：%s" % friendly_error(e))
+
+    def _on_plugin_result_select(self, _e=None) -> None:
+        try:
+            sel = self.plugin_results_tree.selection()
+            pid = str(sel[0]) if sel else ""
+        except Exception:
+            pid = ""
+        hit = self.plugin_hits.get(pid)
+        if not hit:
+            return
+        self.plugin_current_project = hit
+        self.plugin_versions_token += 1
+        token = self.plugin_versions_token
+        self.plugin_versions_list = []
+        self.plugin_selected_version = None
+        try:
+            self.plugin_version_cb["values"] = []
+            self.plugin_version_var.set("")
+            self.lbl_plugin_ver_hint.configure(text="正在获取「%s」的可用版本…\n%s" % (
+                hit.get("title") or "", hit.get("description") or ""))
+        except Exception:
+            pass
+        gv = self.plugin_gv_var.get().strip() or "全部"
+        project_id = str(hit.get("project_id") or hit.get("slug") or "")
+
+        def worker() -> None:
+            try:
+                versions = pluginmgr.get_plugin_versions(project_id, gv)
+                self.queue.put(("plugin_versions", {"token": token, "ok": True, "project_id": project_id,
+                                                     "versions": versions}))
+            except Exception as e:
+                self.queue.put(("plugin_versions", {"token": token, "ok": False, "project_id": project_id,
+                                                     "error": friendly_error(e), "versions": []}))
+
+        threading.Thread(target=worker, name="pymc-plugin-versions", daemon=True).start()
+
+    def _handle_plugin_versions(self, evt: Dict[str, Any]) -> None:
+        if int(evt.get("token") or 0) != self.plugin_versions_token:
+            return
+        cur = self.plugin_current_project or {}
+        if str(evt.get("project_id") or "") != str(cur.get("project_id") or cur.get("slug") or ""):
+            return
+        if not evt.get("ok"):
+            err = str(evt.get("error") or "获取版本失败")
+            try:
+                self.lbl_plugin_ver_hint.configure(text="获取版本失败：%s\n%s" % (err, cur.get("description") or ""))
+            except Exception:
+                pass
+            self._append_log("WARN", "获取插件版本失败：%s" % err)
+            return
+        self.plugin_versions_list = list(evt.get("versions") or [])[:40]
+        self.plugin_selected_version = None
+        try:
+            labels = []
+            for v in self.plugin_versions_list:
+                dt = str(v.get("date_published") or "")[:10]
+                loaders = "/".join([x for x in (v.get("loaders") or []) if x in pluginmgr.PLUGIN_LOADERS][:2])
+                f = pluginmgr.pick_plugin_file(v)
+                size = pluginmgr._fmt_size((f or {}).get("size"))
+                label = str(v.get("version_number") or v.get("name") or "版本")
+                labels.append("%s  ·  %s  ·  %s  ·  %s" % (label, loaders or "paper/spigot", size, dt))
+            self.plugin_version_cb["values"] = labels
+            if self.plugin_versions_list:
+                self.plugin_version_cb.current(0)
+                self._on_plugin_version_combo_changed()
+            else:
+                self.plugin_version_var.set("")
+                self.lbl_plugin_ver_hint.configure(
+                    text="当前筛选条件下没有兼容的插件版本。\n可以把游戏版本改为「全部」或换一个插件再试。")
+        except Exception as e:
+            self._append_log("ERROR", "显示插件版本失败：%s" % friendly_error(e))
+
+    def _on_plugin_version_combo_changed(self, _e=None) -> None:
+        try:
+            idx = int(self.plugin_version_cb.current())
+        except Exception:
+            idx = -1
+        if idx < 0 or idx >= len(self.plugin_versions_list):
+            self.plugin_selected_version = None
+            return
+        v = self.plugin_versions_list[idx]
+        self.plugin_selected_version = v
+        f = pluginmgr.pick_plugin_file(v) or {}
+        gvs = v.get("game_versions") or []
+        gv_txt = "、".join(gvs[:5]) + ("…" if len(gvs) > 5 else "")
+        lines = [
+            "文件：%s（%s）  类型：%s" % (f.get("filename") or "-", pluginmgr._fmt_size(f.get("size")),
+                                        v.get("version_type") or "-"),
+            "兼容游戏：%s" % (gv_txt or "-"),
+            str((self.plugin_current_project or {}).get("description") or "")[:120],
+        ]
+        try:
+            self.lbl_plugin_ver_hint.configure(text="\n".join(lines))
+        except Exception:
+            pass
+
+    def _on_plugin_download(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        hit = self.plugin_current_project
+        v = self.plugin_selected_version
+        if not hit or not v:
+            self._append_log("WARN", "请先搜索插件，并在「下载版本」里选择一个版本。")
+            if not self.no_popup:
+                messagebox.showwarning("下载插件", "请先搜索插件，并在「下载版本」下拉框里选择一个要下载的版本。", parent=self.root)
+            return
+        f = pluginmgr.pick_plugin_file(v)
+        if not f or not f.get("url"):
+            self._append_log("WARN", "该版本没有可下载的插件 JAR 文件。")
+            return
+        server_dir = self._plugin_server_dir()
+        url = str(f["url"])
+        filename = str(f["filename"])
+        sha512 = str(f.get("sha512") or "")
+        size = int(f.get("size") or 0)
+        title = str(hit.get("title") or hit.get("slug") or "插件")
+        ver_txt = str(v.get("version_number") or v.get("name") or "")
+
+        def task(ctx: TaskContext) -> TaskResult:
+            ctx.set_totals(size, 1, "准备下载插件：%s" % filename)
+            ctx.log("下载插件「%s」%s → %s" % (title, ver_txt, server_dir), "INFO")
+            last = [0]
+
+            def on_prog(pct: float, text: str) -> None:
+                if size > 0:
+                    target = int(size * max(0.0, min(100.0, float(pct))) / 100.0)
+                    delta = target - last[0]
+                    if delta > 0:
+                        last[0] = target
+                        ctx.add_bytes(delta)
+                ctx.set_status(text)
+
+            res = pluginmgr.download_plugin(server_dir, url, filename, sha512=sha512,
+                                            version_label=ver_txt, progress_cb=on_prog,
+                                            log_cb=lambda line: ctx.log(line, "INFO"))
+            ctx.set_status("插件安装完成")
+            try:
+                self.queue.put(("plugin_refresh", {}))
+            except Exception:
+                pass
+            return TaskResult("插件已安装：%s（%s）· 重启服务端后生效" % (res.get("name") or title, res.get("filename") or filename))
+
+        self._start_task("下载插件：%s" % title, task)
+
+    def _on_plugin_online_filter_changed(self) -> None:
+        if getattr(self, "plugin_results_tree", None) is None:
+            return
+        if self.plugin_current_project:
+            self._on_plugin_result_select()
+        else:
+            self._on_plugin_search()
+
+    def _on_plugin_right_tab_changed(self, _e=None) -> None:
+        try:
+            if not hasattr(self, "plugin_right_nb") or not hasattr(self, "tab_plugin_online"):
+                return
+            if self.plugin_right_nb.select() != str(self.tab_plugin_online):
+                return
+            if not self._plugin_online_ready:
+                self._plugin_online_ready = True
+                self.root.after(120, self._on_plugin_search)
+        except Exception:
+            pass
+
+    def _handle_plugin_refresh_event(self) -> None:
+        self._refresh_plugin_tab()
 
     # ------------------------------------------------------------------ 设置
     def _settings_section(self, parent: tk.Misc, title: str) -> tk.Frame:

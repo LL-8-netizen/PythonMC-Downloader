@@ -1,0 +1,850 @@
+# -*- coding: utf-8 -*-
+"""PythonMC 全能下载器 v1.7.4.0 服务器插件管理。
+
+功能：
+  * 内置 7 个 PythonMC 服务器插件（交易、PVP、快速地形、管理员工具箱、服务器管家、趣味玩法、幸运方块）
+  * 管理服务端 plugins 目录：查看、启用、停用、删除、安装本地 JAR
+  * 通过 Modrinth 搜索并在线下载 Paper / Spigot / Bukkit 插件
+  * 冲突检查、安装校验
+  * 版本号进位规则：第 3 位大于 10 向第 2 位进 1，第 2 位大于 100 向第 1 位进 1
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+try:
+    import requests  # type: ignore
+except Exception:  # pragma: no cover
+    requests = None  # type: ignore
+
+APP_VERSION_PLUGIN = "1.7.4.0"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.7.4.0"
+MODRINTH_API = "https://api.modrinth.com/v2"
+PLUGIN_LOADERS = ["paper", "spigot", "bukkit", "purpur", "folia"]
+DISABLED_SUFFIX = ".disabled"
+
+
+class PluginError(Exception):
+    """可直接展示给用户的插件错误。"""
+
+
+# ---------------------------------------------------------------------------
+# 版本号进位规则
+# ---------------------------------------------------------------------------
+def normalize_version(version: str) -> str:
+    """归一化版本号：第 3 位 > 10 向第 2 位进 1，第 2 位 > 100 向第 1 位进 1，第四位归零。"""
+    parts = [int(x) for x in re.findall(r"\d+", str(version or "0.0.0.0"))[:4]]
+    while len(parts) < 4:
+        parts.append(0)
+    major, minor, patch = parts[0], parts[1], parts[2]
+    while patch > 10:
+        patch -= 10
+        minor += 1
+    while minor > 100:
+        minor -= 100
+        major += 1
+    return "%d.%d.%d.0" % (major, minor, patch)
+
+
+def bump_feature_version(version: str, feature_count: int = 1) -> str:
+    """新增功能时使用：第 3 位增加 feature_count 个，并按规则向前进位。"""
+    parts = [int(x) for x in re.findall(r"\d+", str(version or "0.0.0.0"))[:4]]
+    while len(parts) < 4:
+        parts.append(0)
+    major, minor, patch = parts[0], parts[1], parts[2]
+    patch += max(0, int(feature_count))
+    while patch > 10:
+        patch -= 10
+        minor += 1
+    while minor > 100:
+        minor -= 100
+        major += 1
+    return "%d.%d.%d.0" % (major, minor, patch)
+
+
+# ---------------------------------------------------------------------------
+# 内置插件目录
+# ---------------------------------------------------------------------------
+BUILTIN_PLUGINS: List[Dict[str, Any]] = [
+    {
+        "id": "economy", "jar": "PythonMCEconomy.jar", "name": "PythonMC 交易系统", "category": "经济",
+        "desc": "金币经济系统：余额查询、玩家转账、27 格系统商店、出售手持物品，管理员可发放/扣除/设置金币。",
+        "commands": ["/money", "/pay", "/shop", "/sell", "/eco"],
+    },
+    {
+        "id": "pvp", "jar": "PythonMCPvP.jar", "name": "PythonMC PVP 系统", "category": "对战",
+        "desc": "个人 PVP 开关、世界 PVP 管理、击杀统计与排行榜、连杀播报、PVP 套装领取。",
+        "commands": ["/pvp"],
+    },
+    {
+        "id": "terrain", "jar": "PythonMCTerrain.jar", "name": "PythonMC 快速地形", "category": "建筑",
+        "desc": "管理员快速放置地形：圆形平台、方形地板、立方体、墙体、柱子、空心球、树，支持清理与撤销。",
+        "commands": ["/terrain", "/ft"],
+    },
+    {
+        "id": "adminkit", "jar": "PythonMCAdminKit.jar", "name": "PythonMC 管理员工具箱", "category": "管理",
+        "desc": "27 格管理员菜单：治疗饱食、飞行、无敌、切换游戏模式、隐身、清空背包、昼夜/天气、保存世界；支持 /staff GUI 与子命令。",
+        "commands": ["/staff", "/adminkit"],
+    },
+    {
+        "id": "serverguard", "jar": "PythonMCServerGuard.jar", "name": "PythonMC 服务器管家", "category": "管理",
+        "desc": "维护模式、全服公告、服务器信息、清理掉落物、保存世界、自动提示广播与新玩家欢迎。",
+        "commands": ["/serverguard", "/sg"],
+    },
+    {
+        "id": "funbox", "jar": "PythonMCFunBox.jar", "name": "PythonMC 趣味玩法盒", "category": "趣味",
+        "desc": "让服务器更好玩：随机传送、烟花秀、戴帽子、抛硬币、掷骰子、粒子拖尾与弹跳起飞。",
+        "commands": ["/fun", "/funbox"],
+    },
+    {
+        "id": "luckyblock", "jar": "PythonMCLuckyBlock.jar", "name": "PythonMC 幸运方块", "category": "趣味",
+        "desc": "管理员发放幸运方块，玩家挖开后随机触发钻石、绿宝石、金苹果、烟花、弹飞、闪电或怪物惊喜。",
+        "commands": ["/luckyblock", "/lucky"],
+    },
+]
+BUILTIN_BY_ID: Dict[str, Dict[str, Any]] = {x["id"]: x for x in BUILTIN_PLUGINS}
+BUILTIN_BY_JAR: Dict[str, Dict[str, Any]] = {x["jar"].lower(): x for x in BUILTIN_PLUGINS}
+
+
+def _log_cb(cb: Optional[Callable[[str], Any]], msg: str) -> None:
+    if cb is not None:
+        try:
+            cb(str(msg))
+        except Exception:
+            pass
+
+
+def _progress_cb(cb: Optional[Callable[[float, str], Any]], pct: float, text: str) -> None:
+    if cb is not None:
+        try:
+            cb(float(pct), str(text))
+        except Exception:
+            pass
+
+
+def _fmt_size(n: Any) -> str:
+    try:
+        v = float(n or 0)
+    except Exception:
+        return "未知"
+    if v < 1024:
+        return "%d B" % int(v)
+    if v < 1024 * 1024:
+        return "%.1f KB" % (v / 1024.0)
+    if v < 1024 ** 3:
+        return "%.1f MB" % (v / 1024.0 / 1024.0)
+    return "%.2f GB" % (v / 1024.0 / 1024.0 / 1024.0)
+
+
+def fmt_downloads(n: Any) -> str:
+    try:
+        v = int(n or 0)
+    except Exception:
+        v = 0
+    if v >= 1000000:
+        return "%.1fM" % (v / 1000000.0)
+    if v >= 1000:
+        return "%.1fk" % (v / 1000.0)
+    return str(v)
+
+
+_fmt_downloads = fmt_downloads
+
+
+# ---------------------------------------------------------------------------
+# 资源定位
+# ---------------------------------------------------------------------------
+def _asset_roots(app_home: Any = None, script_dir: Any = None) -> List[Path]:
+    roots: List[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(str(meipass)))
+    if app_home:
+        roots.append(Path(str(app_home)))
+    if script_dir:
+        sd = Path(str(script_dir))
+        roots.append(sd)
+        roots.append(sd.parent)
+    try:
+        here = Path(__file__).resolve().parent
+        roots.append(here)
+        roots.append(here.parent)
+    except Exception:
+        pass
+    try:
+        roots.append(Path.cwd())
+    except Exception:
+        pass
+    out: List[Path] = []
+    seen = set()
+    for r in roots:
+        key = str(r).lower() if os.name == "nt" else str(r)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(r)
+    return out
+
+
+def find_bundled_jar(filename: str, app_home: Any = None, script_dir: Any = None) -> Optional[Path]:
+    fn = Path(str(filename)).name
+    for root in _asset_roots(app_home, script_dir):
+        for cand in (root / "assets" / "server_plugins" / fn, root / "server_plugins" / fn):
+            try:
+                if cand.is_file():
+                    return cand
+            except Exception:
+                pass
+    return None
+
+
+def bundled_available(app_home: Any = None, script_dir: Any = None) -> List[Dict[str, Any]]:
+    out = []
+    for info in BUILTIN_PLUGINS:
+        item = dict(info)
+        p = find_bundled_jar(info["jar"], app_home, script_dir)
+        item["available"] = bool(p)
+        item["path"] = str(p) if p else ""
+        item["size"] = p.stat().st_size if p else 0
+        out.append(item)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 插件目录与元数据
+# ---------------------------------------------------------------------------
+def plugins_dir(server_dir: Any, create: bool = True) -> Path:
+    d = Path(str(server_dir)).expanduser() / "plugins"
+    if create:
+        d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _safe_filename(filename: str) -> str:
+    fn = Path(str(filename)).name.strip()
+    if not fn:
+        raise PluginError("插件文件名不能为空。")
+    low = fn.lower()
+    if low.endswith(DISABLED_SUFFIX):
+        fn = fn[:-len(DISABLED_SUFFIX)]
+        low = fn.lower()
+    if not low.endswith(".jar"):
+        raise PluginError("插件文件必须是 .jar：%s" % filename)
+    return fn
+
+
+def _is_disabled_name(filename: str) -> bool:
+    return str(filename).lower().endswith(".jar" + DISABLED_SUFFIX)
+
+
+def _base_jar_name(filename: str) -> str:
+    fn = str(filename)
+    if _is_disabled_name(fn):
+        fn = fn[:-len(DISABLED_SUFFIX)]
+    return fn
+
+
+def _find_plugin_file(server_dir: Any, filename: str) -> Optional[Path]:
+    pdir = plugins_dir(server_dir, create=False)
+    if not pdir.is_dir():
+        return None
+    base = _safe_filename(filename)
+    wanted = [_base_jar_name(filename)]
+    if not wanted[0].lower().endswith(".jar"):
+        wanted[0] += ".jar"
+    for cand in pdir.iterdir():
+        if not cand.is_file():
+            continue
+        if cand.name.lower() in (wanted[0].lower(), (wanted[0] + DISABLED_SUFFIX).lower()):
+            return cand
+    return None
+
+
+def _yaml_unquote(value: str) -> str:
+    s = str(value or "").strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        s = s[1:-1]
+    # 去掉行尾注释（引号内的 # 保留简化处理）
+    if " #" in s and not (s.startswith("'") or s.startswith('"')):
+        s = s.split(" #", 1)[0].strip()
+    return s
+
+
+def _parse_plugin_yaml(text: str, fallback_name: str = "") -> Dict[str, Any]:
+    meta: Dict[str, Any] = {"name": fallback_name, "version": "", "main": "", "description": "",
+                            "author": "", "authors": [], "api_version": "", "website": "",
+                            "depend": [], "softdepend": [], "commands": [], "permissions": []}
+    section: Optional[str] = None
+    section_indent = 0
+    for raw in str(text or "").splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        line = raw.strip()
+        if indent == 0:
+            section = None
+            if ":" not in line:
+                continue
+            key, val = line.split(":", 1)
+            key = key.strip().lower()
+            val = val.strip()
+            if key in ("name", "version", "main", "description", "author", "api-version", "website"):
+                if val not in ("|", ">", "|-", ">-"):
+                    meta["api_version" if key == "api-version" else key] = _yaml_unquote(val)
+            elif key in ("authors", "depend", "softdepend"):
+                target = "authors" if key == "authors" else key
+                if val:
+                    v = val.strip()
+                    if v.startswith("[") and v.endswith("]"):
+                        meta[target] = [_yaml_unquote(x) for x in v[1:-1].split(",") if x.strip()]
+                    else:
+                        meta[target] = [_yaml_unquote(v)]
+                else:
+                    section = target
+                    section_indent = 0
+            elif key in ("commands", "permissions"):
+                meta[key] = []
+                section = key
+                section_indent = 0
+            continue
+        if section:
+            if section in ("authors", "depend", "softdepend") and line.startswith("- "):
+                meta[section].append(_yaml_unquote(line[2:]))
+            elif section in ("commands", "permissions") and line.endswith(":"):
+                if section_indent == 0:
+                    section_indent = indent
+                if indent == section_indent:
+                    name = line[:-1].strip().strip("'\"")
+                    if name:
+                        meta[section].append(name)
+    if not meta.get("name"):
+        meta["name"] = fallback_name
+    if not meta.get("authors") and meta.get("author"):
+        meta["authors"] = [x.strip() for x in str(meta["author"]).split(",") if x.strip()]
+    return meta
+
+
+def read_plugin_metadata(jar_path: Any) -> Dict[str, Any]:
+    """读取 JAR 内 plugin.yml / paper-plugin.yml 的基本信息。"""
+    p = Path(str(jar_path))
+    fallback = _base_jar_name(p.name)
+    if fallback.lower().endswith(".jar"):
+        fallback = fallback[:-4]
+    info: Dict[str, Any] = {"name": fallback, "version": "", "main": "", "description": "",
+                            "author": "", "authors": [], "api_version": "", "website": "",
+                            "depend": [], "softdepend": [], "commands": [], "permissions": [],
+                            "valid": False, "error": "", "plugin_yml": ""}
+    try:
+        with zipfile.ZipFile(str(p), "r") as z:
+            names = set(z.namelist())
+            picked = None
+            for cand in ("plugin.yml", "paper-plugin.yml"):
+                if cand in names:
+                    picked = cand
+                    break
+            if picked is None:
+                info["error"] = "JAR 里没有 plugin.yml / paper-plugin.yml，不是有效的服务端插件"
+                return info
+            raw = z.read(picked)
+            for enc in ("utf-8-sig", "utf-8", "gbk"):
+                try:
+                    text = raw.decode(enc)
+                    break
+                except Exception:
+                    text = raw.decode("utf-8", errors="ignore")
+            parsed = _parse_plugin_yaml(text, fallback)
+            info.update(parsed)
+            info["valid"] = bool(info.get("name") and info.get("main"))
+            info["plugin_yml"] = picked
+            if not info["valid"]:
+                info["error"] = "%s 缺少 name 或 main 字段" % picked
+    except Exception as e:
+        info["error"] = "无法读取插件 JAR：%s" % e
+    return info
+
+
+def list_installed_plugins(server_dir: Any) -> List[Dict[str, Any]]:
+    """列出 server_dir/plugins 下全部插件（含已停用的 .jar.disabled）。"""
+    pdir = plugins_dir(server_dir, create=False)
+    if not pdir.is_dir():
+        return []
+    out: List[Dict[str, Any]] = []
+    for p in sorted(pdir.iterdir(), key=lambda x: x.name.lower()):
+        if not p.is_file():
+            continue
+        low = p.name.lower()
+        if not (low.endswith(".jar") or low.endswith(".jar" + DISABLED_SUFFIX)):
+            continue
+        meta = read_plugin_metadata(p)
+        base = _base_jar_name(p.name)
+        builtin = BUILTIN_BY_JAR.get(base.lower())
+        row: Dict[str, Any] = {
+            "filename": p.name,
+            "base_name": base,
+            "path": str(p),
+            "enabled": not _is_disabled_name(p.name),
+            "size": p.stat().st_size if p.is_file() else 0,
+            "builtin": bool(builtin),
+            "builtin_id": builtin["id"] if builtin else "",
+            "category": builtin.get("category", "在线") if builtin else "在线",
+            "meta": meta,
+            "name": str(meta.get("name") or (builtin["name"] if builtin else base[:-4])),
+            "version": str(meta.get("version") or ""),
+            "description": str(meta.get("description") or (builtin.get("desc", "") if builtin else "")),
+            "author": ", ".join(meta.get("authors") or []) or str(meta.get("author") or ""),
+            "commands": list(builtin.get("commands", [])) if builtin else ["/" + str(x) for x in (meta.get("commands") or [])],
+            "valid": bool(meta.get("valid")),
+            "error": str(meta.get("error") or ""),
+        }
+        out.append(row)
+    return out
+
+
+def bundled_plugins_status(server_dir: Any, app_home: Any = None, script_dir: Any = None) -> List[Dict[str, Any]]:
+    """内置插件目录及在服务器目录里的安装状态。"""
+    installed = {row["base_name"].lower(): row for row in list_installed_plugins(server_dir)}
+    out = []
+    for info in BUILTIN_PLUGINS:
+        item = dict(info)
+        jar = find_bundled_jar(info["jar"], app_home, script_dir)
+        item["available"] = bool(jar)
+        item["path"] = str(jar) if jar else ""
+        item["size"] = jar.stat().st_size if jar else 0
+        row = installed.get(info["jar"].lower())
+        item["installed"] = bool(row)
+        item["enabled"] = bool(row and row.get("enabled"))
+        item["filename"] = row.get("filename") if row else ""
+        out.append(item)
+    return out
+
+
+def _rename_safe(src: Path, dst: Path) -> None:
+    if dst.exists():
+        try:
+            dst.unlink()
+        except Exception:
+            pass
+    os.replace(str(src), str(dst))
+
+
+def enable_plugin(server_dir: Any, filename: str) -> str:
+    p = _find_plugin_file(server_dir, filename)
+    if p is None:
+        raise PluginError("找不到插件文件：%s" % filename)
+    if not _is_disabled_name(p.name):
+        return p.name
+    dst = p.with_name(_base_jar_name(p.name))
+    _rename_safe(p, dst)
+    return dst.name
+
+
+def disable_plugin(server_dir: Any, filename: str) -> str:
+    p = _find_plugin_file(server_dir, filename)
+    if p is None:
+        raise PluginError("找不到插件文件：%s" % filename)
+    if _is_disabled_name(p.name):
+        return p.name
+    dst = p.with_name(p.name + DISABLED_SUFFIX)
+    _rename_safe(p, dst)
+    return dst.name
+
+
+def delete_plugin(server_dir: Any, filename: str) -> str:
+    p = _find_plugin_file(server_dir, filename)
+    if p is None:
+        raise PluginError("找不到插件文件：%s" % filename)
+    name = p.name
+    p.unlink()
+    # 清理同名的旧版本备份 / 临时文件（不碰其他插件）
+    return name
+
+
+def install_plugin_jar(server_dir: Any, src_jar: Any, overwrite: bool = True,
+                       log_cb: Optional[Callable[[str], Any]] = None) -> Dict[str, Any]:
+    """校验并安装本地插件 JAR 到 server_dir/plugins；按插件名清理旧版本避免重复加载。"""
+    src = Path(str(src_jar)).expanduser()
+    if not src.is_file():
+        raise PluginError("找不到插件文件：%s" % src)
+    if not src.name.lower().endswith(".jar"):
+        raise PluginError("插件文件必须是 .jar：%s" % src.name)
+    meta = read_plugin_metadata(src)
+    if not meta.get("valid"):
+        raise PluginError("不是有效的服务端插件 JAR（%s）" % (meta.get("error") or "缺少 plugin.yml"))
+    pdir = plugins_dir(server_dir, True)
+    target = pdir / _safe_filename(src.name)
+    if target.exists() and not overwrite:
+        raise PluginError("插件已存在：%s" % target.name)
+    # 检查并停用同名的其他版本文件
+    new_name = str(meta.get("name") or "").strip().lower()
+    replaced = []
+    if new_name:
+        for other in list(pdir.iterdir()):
+            if not other.is_file() or other.name.lower() == target.name.lower():
+                continue
+            low = other.name.lower()
+            if not (low.endswith(".jar") or low.endswith(".jar" + DISABLED_SUFFIX)):
+                continue
+            om = read_plugin_metadata(other)
+            if str(om.get("name") or "").strip().lower() == new_name:
+                old_name = other.name
+                backup = pdir / (other.name + ".old")
+                try:
+                    _rename_safe(other, backup)
+                    replaced.append(old_name)
+                except Exception:
+                    pass
+    tmp = pdir / (".pymc_" + target.name + ".tmp")
+    shutil.copyfile(str(src), str(tmp))
+    os.replace(str(tmp), str(target))
+    _log_cb(log_cb, "已安装插件：%s（%s）" % (meta.get("name"), target.name))
+    out = {
+        "installed": True,
+        "filename": target.name,
+        "path": str(target),
+        "name": str(meta.get("name") or target.stem),
+        "version": str(meta.get("version") or ""),
+        "replaced": replaced,
+    }
+    return out
+
+
+def install_bundled_plugin(server_dir: Any, plugin_key: str, overwrite: bool = False,
+                           app_home: Any = None, script_dir: Any = None,
+                           log_cb: Optional[Callable[[str], Any]] = None) -> Dict[str, Any]:
+    key = str(plugin_key or "").strip()
+    info = BUILTIN_BY_ID.get(key)
+    if info is None:
+        info = BUILTIN_BY_JAR.get(key.lower())
+    if info is None:
+        for x in BUILTIN_PLUGINS:
+            if key == x["jar"][:-4] or key == x["name"]:
+                info = x
+                break
+    if info is None:
+        raise PluginError("未知的内置插件：%s" % plugin_key)
+    src = find_bundled_jar(info["jar"], app_home, script_dir)
+    if src is None:
+        raise PluginError("内置插件文件缺失：assets/server_plugins/%s" % info["jar"])
+    pdir = plugins_dir(server_dir, True)
+    existing = None
+    for fn in (info["jar"], info["jar"] + DISABLED_SUFFIX):
+        cand = pdir / fn
+        if cand.is_file():
+            existing = cand
+            break
+    if existing is not None and not overwrite:
+        return {"installed": False, "skipped": True, "filename": existing.name,
+                "name": info["name"], "disabled": _is_disabled_name(existing.name)}
+    # 覆盖安装时保留原启用状态：若原来停用则装完仍停用
+    was_disabled = bool(existing is not None and _is_disabled_name(existing.name))
+    res = install_plugin_jar(server_dir, src, overwrite=True, log_cb=log_cb)
+    if was_disabled:
+        res["filename"] = disable_plugin(server_dir, res["filename"])
+    res["builtin_id"] = info["id"]
+    return res
+
+
+def install_bundled_plugins(server_dir: Any, overwrite: bool = False, app_home: Any = None,
+                            script_dir: Any = None,
+                            log_cb: Optional[Callable[[str], Any]] = None) -> List[str]:
+    """把内置插件安装到服务端 plugins 目录；默认只补齐缺失的，返回本次新安装的插件显示名列表。"""
+    done: List[str] = []
+    for info in BUILTIN_PLUGINS:
+        try:
+            res = install_bundled_plugin(server_dir, info["id"], overwrite=overwrite,
+                                         app_home=app_home, script_dir=script_dir, log_cb=log_cb)
+            if res.get("installed"):
+                done.append(str(res.get("name") or info["name"]))
+        except Exception as e:
+            _log_cb(log_cb, "内置插件 %s 安装失败：%s" % (info["name"], e))
+    return done
+
+
+def analyze_plugin_conflicts(server_dir: Any) -> List[str]:
+    """检查已启用插件的明显冲突：损坏 JAR、重名插件、命令重复。"""
+    warnings: List[str] = []
+    rows = list_installed_plugins(server_dir)
+    enabled = [r for r in rows if r.get("enabled")]
+    by_name: Dict[str, List[Dict[str, Any]]] = {}
+    cmd_map: Dict[str, List[str]] = {}
+    for r in enabled:
+        if not r.get("valid"):
+            warnings.append("插件 %s 无法识别：%s" % (r["filename"], r.get("error") or "缺少 plugin.yml"))
+            continue
+        nm = str(r.get("name") or r["filename"]).strip().lower()
+        by_name.setdefault(nm, []).append(r)
+        for cmd in r.get("commands") or []:
+            c = str(cmd).strip().lower().lstrip("/")
+            if c:
+                cmd_map.setdefault(c, []).append(str(r.get("name") or r["filename"]))
+    for nm, items in by_name.items():
+        if len(items) > 1:
+            warnings.append("插件重名：%s 同时存在 %s，可能只加载其中一个，请删除旧版本。" %
+                            (items[0].get("name"), "、".join(x["filename"] for x in items)))
+    for cmd, owners in cmd_map.items():
+        uniq = sorted(set(owners))
+        if len(uniq) > 1:
+            warnings.append("命令 /%s 被多个插件注册：%s，可能发生冲突。" % (cmd, "、".join(uniq)))
+    return warnings
+
+
+# ---------------------------------------------------------------------------
+# Modrinth 插件搜索与在线下载
+# ---------------------------------------------------------------------------
+def _http_json(url: str, timeout: int = 25) -> Any:
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if requests is not None:
+        try:
+            r = requests.get(url, headers=hdrs, timeout=timeout)
+            if r.status_code >= 400:
+                raise PluginError("Modrinth 返回 HTTP %s" % r.status_code)
+            return r.json()
+        except PluginError:
+            raise
+        except Exception as e:
+            raise PluginError("网络请求失败：%s" % e)
+    req = urllib.request.Request(url, headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception as e:
+        raise PluginError("网络请求失败：%s" % e)
+
+
+def search_plugins(query: str = "", mc_version: str = "", limit: int = 15,
+                   index: str = "downloads") -> List[Dict[str, Any]]:
+    """在 Modrinth 搜索 Paper / Spigot / Bukkit 插件。"""
+    facets: List[List[str]] = [["project_type:plugin"]]
+    if mc_version and mc_version != "全部":
+        facets.append(["versions:%s" % mc_version])
+    facets.append(["categories:%s" % x for x in PLUGIN_LOADERS])
+    facets_txt = json.dumps(facets, separators=(",", ":"), ensure_ascii=False)
+    params = {
+        "query": str(query or "").strip(),
+        "limit": str(max(1, min(30, int(limit or 15)))),
+        "facets": facets_txt,
+    }
+    if index and index != "relevance":
+        params["index"] = index
+    url = MODRINTH_API + "/search?" + urllib.parse.urlencode(params)
+    data = _http_json(url, timeout=25)
+    hits = data.get("hits") if isinstance(data, dict) else []
+    if not isinstance(hits, list):
+        hits = []
+    out: List[Dict[str, Any]] = []
+    for h in hits:
+        if not isinstance(h, dict):
+            continue
+        out.append({
+            "project_id": str(h.get("project_id") or h.get("id") or ""),
+            "slug": str(h.get("slug") or ""),
+            "title": str(h.get("title") or ""),
+            "description": str(h.get("description") or ""),
+            "downloads": int(h.get("downloads") or 0),
+            "author": str(h.get("author") or ""),
+            "icon_url": str(h.get("icon_url") or ""),
+            "categories": list(h.get("categories") or []),
+            "versions": list(h.get("versions") or []),
+            "project_type": str(h.get("project_type") or "mod"),
+        })
+    return out
+
+
+def get_plugin_versions(project_id: str, mc_version: str = "") -> List[Dict[str, Any]]:
+    """获取项目可用插件版本，过滤为 Paper/Spigot/Bukkit 加载器与指定 MC 版本。"""
+    pid = urllib.parse.quote(str(project_id or "").strip())
+    if not pid:
+        return []
+    data = _http_json(MODRINTH_API + "/project/" + pid + "/version", timeout=25)
+    if not isinstance(data, list):
+        return []
+    want_mc = str(mc_version or "").strip()
+    out: List[Dict[str, Any]] = []
+    for v in data:
+        if not isinstance(v, dict):
+            continue
+        loaders = [str(x).lower() for x in (v.get("loaders") or [])]
+        if not any(x in loaders for x in PLUGIN_LOADERS):
+            continue
+        gvs = list(v.get("game_versions") or [])
+        if want_mc and want_mc != "全部" and want_mc not in gvs:
+            continue
+        files = []
+        for f in (v.get("files") or []):
+            if not isinstance(f, dict):
+                continue
+            fn = str(f.get("filename") or "")
+            if not fn.lower().endswith(".jar"):
+                continue
+            hashes = f.get("hashes") if isinstance(f.get("hashes"), dict) else {}
+            files.append({
+                "url": str(f.get("url") or ""),
+                "filename": fn,
+                "primary": bool(f.get("primary")),
+                "size": int(f.get("size") or 0),
+                "sha512": str(hashes.get("sha512") or ""),
+                "sha1": str(hashes.get("sha1") or ""),
+            })
+        if not files:
+            continue
+        out.append({
+            "id": str(v.get("id") or ""),
+            "name": str(v.get("name") or v.get("version_number") or ""),
+            "version_number": str(v.get("version_number") or ""),
+            "version_type": str(v.get("version_type") or ""),
+            "game_versions": gvs,
+            "loaders": loaders,
+            "date_published": str(v.get("date_published") or ""),
+            "downloads": int(v.get("downloads") or 0),
+            "files": files,
+        })
+    out.sort(key=lambda x: x.get("date_published") or "", reverse=True)
+    return out
+
+
+def pick_plugin_file(version: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """从 Modrinth 版本中选出主插件 JAR（优先 primary，排除 sources/javadoc）。"""
+    files = [f for f in (version.get("files") or []) if isinstance(f, dict) and f.get("url")]
+    if not files:
+        return None
+    good = []
+    for f in files:
+        fn = str(f.get("filename") or "").lower()
+        if any(x in fn for x in ("-sources.jar", "-javadoc.jar", "-dev.jar", "-shadow.jar")):
+            continue
+        good.append(f)
+    pool = good or files
+    for f in pool:
+        if f.get("primary"):
+            return f
+    return pool[0]
+
+
+def _download_file_stream(url: str, dest: Path, progress_cb: Optional[Callable[[float, str], Any]] = None,
+                          filename: str = "", sha512: str = "", timeout: int = 120) -> None:
+    hdrs = {"User-Agent": USER_AGENT}
+    total = 0
+    done = 0
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".tmp")
+    try:
+        if requests is not None:
+            r = requests.get(url, headers=hdrs, stream=True, timeout=timeout)
+            if r.status_code >= 400:
+                raise PluginError("下载失败：HTTP %s" % r.status_code)
+            total = int(r.headers.get("Content-Length") or 0)
+            with open(str(tmp), "wb") as fh:
+                for chunk in r.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    fh.write(chunk)
+                    done += len(chunk)
+                    pct = (done * 100.0 / total) if total else 0.0
+                    _progress_cb(progress_cb, pct, "下载 %s %s / %s" % (filename, _fmt_size(done), _fmt_size(total) if total else "?"))
+        else:
+            req = urllib.request.Request(url, headers=hdrs)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                total = int(resp.headers.get("Content-Length") or 0)
+                with open(str(tmp), "wb") as fh:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        done += len(chunk)
+                        pct = (done * 100.0 / total) if total else 0.0
+                        _progress_cb(progress_cb, pct, "下载 %s %s / %s" % (filename, _fmt_size(done), _fmt_size(total) if total else "?"))
+        if sha512:
+            h = hashlib.sha512()
+            with open(str(tmp), "rb") as fh:
+                while True:
+                    buf = fh.read(1024 * 1024)
+                    if not buf:
+                        break
+                    h.update(buf)
+            if h.hexdigest().lower() != str(sha512).lower():
+                raise PluginError("插件文件 SHA-512 校验失败，可能下载不完整，请重试。")
+        os.replace(str(tmp), str(dest))
+        _progress_cb(progress_cb, 100.0, "下载完成：%s（%s）" % (filename, _fmt_size(done)))
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        raise
+
+
+def download_plugin(server_dir: Any, url: str, filename: str, sha512: str = "",
+                    version_label: str = "",
+                    progress_cb: Optional[Callable[[float, str], Any]] = None,
+                    log_cb: Optional[Callable[[str], Any]] = None) -> Dict[str, Any]:
+    """在线下载并安装插件到 server_dir/plugins。"""
+    fn = _safe_filename(filename)
+    pdir = plugins_dir(server_dir, True)
+    tmp_dl = pdir / (".pymc_dl_" + fn + ".tmp")
+    _log_cb(log_cb, "开始下载插件：%s%s" % (fn, (" · " + version_label) if version_label else ""))
+    _download_file_stream(url, tmp_dl, progress_cb=progress_cb, filename=fn, sha512=sha512)
+    # tmp_dl 没有 .jar 后缀，先校验再复制成 .jar 安装
+    check = read_plugin_metadata(tmp_dl)
+    if not check.get("valid"):
+        try:
+            tmp_dl.unlink()
+        except Exception:
+            pass
+        raise PluginError("下载的文件不是有效的服务端插件 JAR（%s）" % (check.get("error") or "缺少 plugin.yml"))
+    final_src = pdir / fn
+    os.replace(str(tmp_dl), str(final_src))
+    res = install_plugin_jar(server_dir, final_src, overwrite=True, log_cb=log_cb)
+    res["size"] = final_src.stat().st_size if final_src.is_file() else 0
+    return res
+
+
+def selftest() -> List[Tuple[str, bool]]:
+    """插件管理模块自检，不联网、只操作临时目录。"""
+    import tempfile
+    results: List[Tuple[str, bool]] = []
+    results.append(("version_normalize", normalize_version("1.5.15.0") == "1.6.5.0"))
+    results.append(("version_bump", bump_feature_version("1.6.5.0", 9) == "1.7.4.0"))
+    results.append(("version_carry_minor", normalize_version("1.100.11.0") == "2.1.1.0"))
+    with tempfile.TemporaryDirectory() as td:
+        sd = Path(td) / "Server"
+        done = install_bundled_plugins(sd, overwrite=False, script_dir=Path(__file__).resolve().parent)
+        results.append(("bundled_count", len(done) == len(BUILTIN_PLUGINS)))
+        rows = list_installed_plugins(sd)
+        results.append(("installed_rows", len(rows) == len(BUILTIN_PLUGINS) and all(r["valid"] for r in rows)))
+        rows2 = list_installed_plugins(sd)
+        fn = "PythonMCEconomy.jar"
+        disabled = disable_plugin(sd, fn)
+        row_econ = [r for r in list_installed_plugins(sd) if r["base_name"].lower() == fn.lower()]
+        results.append(("disable", disabled.endswith(".disabled") and bool(row_econ) and not row_econ[0]["enabled"]))
+        enabled = enable_plugin(sd, disabled)
+        results.append(("enable", enabled == fn))
+        install_bundled_plugins(sd, overwrite=False, script_dir=Path(__file__).resolve().parent)
+        results.append(("skip_existing", len(list_installed_plugins(sd)) == len(BUILTIN_PLUGINS)))
+        delete_plugin(sd, enabled)
+        results.append(("delete", len(list_installed_plugins(sd)) == len(BUILTIN_PLUGINS) - 1))
+        st = bundled_plugins_status(sd, script_dir=Path(__file__).resolve().parent)
+        results.append(("status", st[0]["installed"] is False and st[0]["enabled"] is False
+                        and all(x["available"] for x in st)))
+    return results
+
+
+if __name__ == "__main__":
+    ok_all = True
+    for nm, ok in selftest():
+        print(("OK  " if ok else "FAIL") + " " + nm)
+        ok_all = ok_all and ok
+    sys.exit(0 if ok_all else 1)

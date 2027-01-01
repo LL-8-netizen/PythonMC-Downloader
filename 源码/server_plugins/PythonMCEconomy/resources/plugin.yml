@@ -1,0 +1,27 @@
+name: PythonMCEconomy
+main: cn.pymc.economy.PythonMCEconomy
+version: 1.7.4
+api-version: 1.20
+author: PythonMC
+description: PythonMC 交易系统 - 金币、转账、交易商店与物品出售
+commands:
+  money:
+    description: 查看金币余额
+    usage: /money [玩家]
+    aliases: [balance, bal]
+  pay:
+    description: 给其他玩家转账
+    usage: /pay <玩家> <金额>
+  shop:
+    description: 打开交易商店
+    usage: /shop
+  sell:
+    description: 出售手中的物品或背包里的物品
+    usage: /sell hand [数量] | /sell all
+  eco:
+    description: 管理员调整玩家金币
+    usage: /eco <give|take|set> <玩家> <金额>
+permissions:
+  pythonmc.economy.admin:
+    description: 管理员调整金币
+    default: op

@@ -1,0 +1,14 @@
+name: PythonMCPvP
+main: cn.pymc.pvp.PythonMCPvP
+version: 1.7.4
+api-version: 1.20
+author: PythonMC
+description: PythonMC PVP 系统 - 个人/世界 PVP 开关、战绩统计、连杀奖励与 PVP 套装
+commands:
+  pvp:
+    description: PVP 系统命令
+    usage: /pvp [on|off|stats [玩家]|top|kit]
+permissions:
+  pythonmc.pvp.admin:
+    description: 管理员切换世界 PVP
+    default: op

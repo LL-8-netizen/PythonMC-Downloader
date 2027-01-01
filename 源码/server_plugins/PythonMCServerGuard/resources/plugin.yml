@@ -1,0 +1,18 @@
+name: PythonMCServerGuard
+main: cn.pymc.serverguard.PythonMCServerGuard
+version: 1.7.4
+api-version: 1.20
+author: PythonMC
+description: PythonMC 服务器管家 - 维护模式、全服公告、自动提示、状态查看与清理掉落物
+commands:
+  serverguard:
+    description: 服务器管家
+    usage: /sg <maintenance|announce|info|clean|save|reload>
+    aliases: [sg]
+permissions:
+  pythonmc.serverguard:
+    description: 使用服务器管家命令
+    default: op
+  pythonmc.serverguard.bypass:
+    description: 维护模式期间仍可加入服务器
+    default: op

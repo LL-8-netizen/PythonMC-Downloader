@@ -1,0 +1,466 @@
+package cn.pymc.adminkit;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
+import org.bukkit.GameMode;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandExecutor;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabCompleter;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.plugin.java.JavaPlugin;
+
+/**
+ * PythonMC 管理员工具箱：/staff 菜单与治疗、飞行、无敌、隐身、查询、查看背包、天气时间等快捷管理。
+ */
+public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, TabCompleter, Listener {
+
+    private static final String PREFIX = ChatColor.RED + "[管理员] " + ChatColor.RESET;
+    private final Set<UUID> vanished = new HashSet<UUID>();
+    private final Map<Integer, String> guiActions = new HashMap<Integer, String>();
+
+    private static class StaffHolder implements InventoryHolder {
+        private Inventory inventory;
+
+        void setInventory(Inventory inventory) {
+            this.inventory = inventory;
+        }
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
+
+    @Override
+    public void onEnable() {
+        buildGuiActions();
+        if (getCommand("staff") != null) {
+            getCommand("staff").setExecutor(this);
+            getCommand("staff").setTabCompleter(this);
+        }
+        getServer().getPluginManager().registerEvents(this, this);
+        getLogger().info("管理员工具箱已加载：/staff");
+    }
+
+    @Override
+    public void onDisable() {
+        for (UUID id : vanished) {
+            Player p = Bukkit.getPlayer(id);
+            if (p != null) {
+                showToAll(p);
+            }
+        }
+        vanished.clear();
+    }
+
+    private void showToAll(Player target) {
+        for (Player other : Bukkit.getOnlinePlayers()) {
+            if (!other.getUniqueId().equals(target.getUniqueId())) {
+                other.showPlayer(this, target);
+            }
+        }
+    }
+
+    private void hideFromAll(Player target) {
+        for (Player other : Bukkit.getOnlinePlayers()) {
+            if (!other.getUniqueId().equals(target.getUniqueId())) {
+                other.hidePlayer(this, target);
+            }
+        }
+    }
+
+    private static ItemStack icon(String fallbackId, String... ids) {
+        Material m = null;
+        for (String id : ids) {
+            m = Material.matchMaterial(id);
+            if (m != null) {
+                break;
+            }
+        }
+        if (m == null) {
+            m = Material.matchMaterial(fallbackId);
+        }
+        if (m == null) {
+            m = Material.PAPER;
+        }
+        return new ItemStack(m, 1);
+    }
+
+    private static ItemStack button(ItemStack item, String name, String... loreLines) {
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(name);
+            List<String> lore = new ArrayList<String>();
+            for (String line : loreLines) {
+                lore.add(line);
+            }
+            meta.setLore(lore);
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    private void buildGuiActions() {
+        guiActions.clear();
+        guiActions.put(10, "heal");
+        guiActions.put(11, "fly");
+        guiActions.put(12, "god");
+        guiActions.put(13, "gamemode");
+        guiActions.put(14, "vanish");
+        guiActions.put(15, "clear");
+        guiActions.put(16, "time");
+        guiActions.put(19, "weather");
+        guiActions.put(20, "save");
+        guiActions.put(21, "close");
+    }
+
+    private Inventory createGui() {
+        StaffHolder holder = new StaffHolder();
+        Inventory inv = Bukkit.createInventory(holder, 27, ChatColor.DARK_RED + "管理员工具箱");
+        holder.setInventory(inv);
+        Material glass = Material.matchMaterial("GRAY_STAINED_GLASS_PANE");
+        if (glass == null) {
+            glass = Material.matchMaterial("STAINED_GLASS_PANE");
+        }
+        if (glass != null) {
+            ItemStack pane = new ItemStack(glass, 1);
+            ItemMeta pm = pane.getItemMeta();
+            if (pm != null) {
+                pm.setDisplayName(" ");
+                pane.setItemMeta(pm);
+            }
+            for (int i = 0; i < inv.getSize(); i++) {
+                inv.setItem(i, pane);
+            }
+        }
+        inv.setItem(10, button(icon("GOLDEN_APPLE", "GOLDEN_APPLE"), ChatColor.GREEN + "治疗与饱食", ChatColor.GRAY + "回满生命值、饥饿值和饱和度"));
+        inv.setItem(11, button(icon("FEATHER", "FEATHER"), ChatColor.AQUA + "切换飞行", ChatColor.GRAY + "开启 / 关闭飞行模式"));
+        inv.setItem(12, button(icon("DIAMOND_CHESTPLATE", "DIAMOND_CHESTPLATE", "IRON_CHESTPLATE"), ChatColor.GOLD + "切换无敌", ChatColor.GRAY + "开启 / 关闭无敌状态"));
+        inv.setItem(13, button(icon("COMPASS", "COMPASS"), ChatColor.YELLOW + "切换游戏模式", ChatColor.GRAY + "生存 → 创造 → 冒险 → 旁观"));
+        inv.setItem(14, button(icon("EYE_OF_ENDER", "EYE_OF_ENDER", "ENDER_EYE", "SLIME_BALL"), ChatColor.LIGHT_PURPLE + "切换隐身", ChatColor.GRAY + "对其他玩家隐藏自己"));
+        inv.setItem(15, button(icon("LAVA_BUCKET", "LAVA_BUCKET", "BUCKET"), ChatColor.RED + "清理背包", ChatColor.GRAY + "清空自己的整个背包"));
+        inv.setItem(16, button(icon("CLOCK", "CLOCK", "WATCH"), ChatColor.GOLD + "切换白天 / 夜晚", ChatColor.GRAY + "快速调整世界时间"));
+        inv.setItem(19, button(icon("WATER_BUCKET", "WATER_BUCKET", "BUCKET"), ChatColor.BLUE + "切换晴天 / 雨天", ChatColor.GRAY + "快速调整世界天气"));
+        inv.setItem(20, button(icon("BOOK", "BOOK"), ChatColor.GREEN + "保存世界", ChatColor.GRAY + "执行 save-all 保存全部世界"));
+        inv.setItem(21, button(icon("BARRIER", "BARRIER"), ChatColor.DARK_GRAY + "关闭菜单", ChatColor.GRAY + "关闭管理员工具箱"));
+        return inv;
+    }
+
+    @EventHandler
+    public void onClick(InventoryClickEvent e) {
+        Inventory top = e.getView().getTopInventory();
+        if (top == null || !(top.getHolder() instanceof StaffHolder)) {
+            return;
+        }
+        e.setCancelled(true);
+        if (!(e.getWhoClicked() instanceof Player)) {
+            return;
+        }
+        int raw = e.getRawSlot();
+        if (raw < 0 || raw >= top.getSize()) {
+            return;
+        }
+        String action = guiActions.get(raw);
+        if (action == null) {
+            return;
+        }
+        Player p = (Player) e.getWhoClicked();
+        if (action.equals("close")) {
+            p.closeInventory();
+        } else {
+            runAction(p, action, p);
+        }
+    }
+
+    private void runAction(Player actor, String action, Player target) {
+        if (action.equals("heal")) {
+            heal(target);
+            actor.sendMessage(PREFIX + ChatColor.GREEN + "已治疗并喂饱 " + target.getName() + "。");
+        } else if (action.equals("fly")) {
+            boolean next = !target.getAllowFlight();
+            target.setAllowFlight(next);
+            if (next) {
+                target.setFlying(true);
+            } else {
+                target.setFlying(false);
+            }
+            actor.sendMessage(PREFIX + ChatColor.GREEN + target.getName() + " 的飞行：" + (next ? "开启" : "关闭"));
+        } else if (action.equals("god")) {
+            boolean next = !target.isInvulnerable();
+            target.setInvulnerable(next);
+            if (next) {
+                target.setFireTicks(0);
+            }
+            actor.sendMessage(PREFIX + ChatColor.GREEN + target.getName() + " 的无敌：" + (next ? "开启" : "关闭"));
+        } else if (action.equals("gamemode")) {
+            GameMode cur = target.getGameMode();
+            GameMode next;
+            if (cur == GameMode.SURVIVAL) {
+                next = GameMode.CREATIVE;
+            } else if (cur == GameMode.CREATIVE) {
+                next = GameMode.ADVENTURE;
+            } else if (cur == GameMode.ADVENTURE) {
+                next = GameMode.SPECTATOR;
+            } else {
+                next = GameMode.SURVIVAL;
+            }
+            target.setGameMode(next);
+            actor.sendMessage(PREFIX + ChatColor.GREEN + target.getName() + " 的游戏模式已切换为 " + next.name());
+        } else if (action.equals("vanish")) {
+            toggleVanish(target);
+            actor.sendMessage(PREFIX + ChatColor.GREEN + target.getName() + " 的隐身：" + (vanished.contains(target.getUniqueId()) ? "开启" : "关闭"));
+        } else if (action.equals("clear")) {
+            target.getInventory().clear();
+            actor.sendMessage(PREFIX + ChatColor.GREEN + "已清空 " + target.getName() + " 的背包。");
+        } else if (action.equals("time")) {
+            World w = target.getWorld();
+            long time = w.getTime() % 24000L;
+            if (time >= 13000L && time <= 23000L) {
+                w.setTime(1000L);
+                actor.sendMessage(PREFIX + ChatColor.GREEN + "已切换为白天。");
+            } else {
+                w.setTime(13000L);
+                actor.sendMessage(PREFIX + ChatColor.GREEN + "已切换为夜晚。");
+            }
+        } else if (action.equals("weather")) {
+            World w = target.getWorld();
+            boolean nowStorm = w.hasStorm();
+            w.setStorm(!nowStorm);
+            w.setThundering(false);
+            actor.sendMessage(PREFIX + ChatColor.GREEN + "天气已切换为：" + (!nowStorm ? "雨天" : "晴天"));
+        } else if (action.equals("save")) {
+            Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all");
+            actor.sendMessage(PREFIX + ChatColor.GREEN + "已执行 save-all 保存世界。");
+        }
+    }
+
+    private void heal(Player p) {
+        p.setHealth(p.getMaxHealth());
+        p.setFoodLevel(20);
+        p.setSaturation(20.0F);
+        p.setFireTicks(0);
+    }
+
+    private void toggleVanish(Player p) {
+        UUID id = p.getUniqueId();
+        if (vanished.contains(id)) {
+            vanished.remove(id);
+            showToAll(p);
+            p.setCollidable(true);
+        } else {
+            vanished.add(id);
+            hideFromAll(p);
+            p.setCollidable(false);
+        }
+    }
+
+    private Player resolveTarget(CommandSender sender, String[] args, int index) {
+        if (args.length > index) {
+            Player t = Bukkit.getPlayerExact(args[index]);
+            if (t == null) {
+                for (Player o : Bukkit.getOnlinePlayers()) {
+                    if (o.getName().equalsIgnoreCase(args[index])) {
+                        t = o;
+                        break;
+                    }
+                }
+            }
+            if (t == null) {
+                sender.sendMessage(PREFIX + ChatColor.RED + "找不到在线玩家：" + args[index]);
+            }
+            return t;
+        }
+        if (sender instanceof Player) {
+            return (Player) sender;
+        }
+        sender.sendMessage(PREFIX + ChatColor.RED + "控制台使用时需要指定玩家名。");
+        return null;
+    }
+
+    @Override
+    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (!sender.hasPermission("pythonmc.admin")) {
+            sender.sendMessage(PREFIX + ChatColor.RED + "你没有权限使用管理员工具箱。");
+            return true;
+        }
+        if (args.length == 0 || args[0].equalsIgnoreCase("menu") || args[0].equalsIgnoreCase("gui")) {
+            if (!(sender instanceof Player)) {
+                sendHelp(sender);
+                return true;
+            }
+            ((Player) sender).openInventory(createGui());
+            return true;
+        }
+        String sub = args[0].toLowerCase(Locale.ENGLISH);
+        if (sub.equals("help")) {
+            sendHelp(sender);
+            return true;
+        }
+        if (sub.equals("heal")) {
+            Player t = resolveTarget(sender, args, 1);
+            if (t != null) {
+                heal(t);
+                sender.sendMessage(PREFIX + ChatColor.GREEN + "已治疗并喂饱 " + t.getName() + "。");
+            }
+            return true;
+        }
+        if (sub.equals("feed")) {
+            Player t = resolveTarget(sender, args, 1);
+            if (t != null) {
+                t.setFoodLevel(20);
+                t.setSaturation(20.0F);
+                sender.sendMessage(PREFIX + ChatColor.GREEN + "已喂饱 " + t.getName() + "。");
+            }
+            return true;
+        }
+        if (sub.equals("fly")) {
+            Player t = resolveTarget(sender, args, 1);
+            if (t != null) {
+                runAction(sender instanceof Player ? (Player) sender : t, "fly", t);
+            }
+            return true;
+        }
+        if (sub.equals("god")) {
+            Player t = resolveTarget(sender, args, 1);
+            if (t != null) {
+                runAction(sender instanceof Player ? (Player) sender : t, "god", t);
+            }
+            return true;
+        }
+        if (sub.equals("vanish")) {
+            if (!(sender instanceof Player)) {
+                sender.sendMessage(PREFIX + "只有玩家可以使用隐身。");
+                return true;
+            }
+            Player p = (Player) sender;
+            toggleVanish(p);
+            p.sendMessage(PREFIX + ChatColor.GREEN + "隐身已" + (vanished.contains(p.getUniqueId()) ? "开启" : "关闭") + "。");
+            return true;
+        }
+        if (sub.equals("day") || sub.equals("night")) {
+            World w = sender instanceof Player ? ((Player) sender).getWorld() : Bukkit.getWorlds().get(0);
+            w.setTime(sub.equals("day") ? 1000L : 13000L);
+            sender.sendMessage(PREFIX + ChatColor.GREEN + "时间已设置为：" + (sub.equals("day") ? "白天" : "夜晚"));
+            return true;
+        }
+        if (sub.equals("sun") || sub.equals("rain") || sub.equals("thunder")) {
+            World w = sender instanceof Player ? ((Player) sender).getWorld() : Bukkit.getWorlds().get(0);
+            if (sub.equals("sun")) {
+                w.setStorm(false);
+                w.setThundering(false);
+            } else if (sub.equals("rain")) {
+                w.setStorm(true);
+                w.setThundering(false);
+            } else {
+                w.setStorm(true);
+                w.setThundering(true);
+            }
+            sender.sendMessage(PREFIX + ChatColor.GREEN + "天气已切换到：" + sub);
+            return true;
+        }
+        if (sub.equals("save")) {
+            Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all");
+            sender.sendMessage(PREFIX + ChatColor.GREEN + "已执行 save-all 保存世界。");
+            return true;
+        }
+        if (sub.equals("whois")) {
+            Player t = resolveTarget(sender, args, 1);
+            if (t == null) {
+                return true;
+            }
+            Location loc = t.getLocation();
+            sender.sendMessage(PREFIX + ChatColor.GOLD + "玩家信息：" + ChatColor.WHITE + t.getName());
+            sender.sendMessage(ChatColor.GRAY + "  UUID：" + t.getUniqueId());
+            sender.sendMessage(ChatColor.GRAY + "  游戏模式：" + t.getGameMode().name() + "   OP：" + (t.isOp() ? "是" : "否"));
+            sender.sendMessage(ChatColor.GRAY + "  生命：" + String.format("%.1f", t.getHealth()) + "/" + String.format("%.1f", t.getMaxHealth())
+                    + "  饥饿：" + t.getFoodLevel() + "  等级：" + t.getLevel());
+            sender.sendMessage(ChatColor.GRAY + "  位置：" + loc.getWorld().getName() + " (" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")");
+            sender.sendMessage(ChatColor.GRAY + "  延迟：" + t.getPing() + " ms");
+            return true;
+        }
+        if (sub.equals("invsee")) {
+            if (!(sender instanceof Player)) {
+                sender.sendMessage(PREFIX + "只有玩家可以查看其他玩家的背包。");
+                return true;
+            }
+            if (args.length < 2) {
+                sender.sendMessage(PREFIX + "用法：/staff invsee <玩家>");
+                return true;
+            }
+            Player t = Bukkit.getPlayerExact(args[1]);
+            if (t == null) {
+                for (Player o : Bukkit.getOnlinePlayers()) {
+                    if (o.getName().equalsIgnoreCase(args[1])) {
+                        t = o;
+                        break;
+                    }
+                }
+            }
+            if (t == null) {
+                sender.sendMessage(PREFIX + ChatColor.RED + "找不到在线玩家：" + args[1]);
+                return true;
+            }
+            ((Player) sender).openInventory(t.getInventory());
+            sender.sendMessage(PREFIX + ChatColor.GREEN + "正在查看 " + t.getName() + " 的背包，可直接整理或转移物品。");
+            return true;
+        }
+        sendHelp(sender);
+        return true;
+    }
+
+    private void sendHelp(CommandSender sender) {
+        sender.sendMessage(PREFIX + ChatColor.GOLD + "管理员工具箱命令：");
+        sender.sendMessage(ChatColor.GRAY + "/staff" + ChatColor.DARK_GRAY + "  打开管理员菜单");
+        sender.sendMessage(ChatColor.GRAY + "/staff heal|feed|fly|god [玩家]");
+        sender.sendMessage(ChatColor.GRAY + "/staff vanish" + ChatColor.DARK_GRAY + "  隐身开关");
+        sender.sendMessage(ChatColor.GRAY + "/staff whois [玩家]" + ChatColor.DARK_GRAY + "  查看玩家信息");
+        sender.sendMessage(ChatColor.GRAY + "/staff invsee <玩家>" + ChatColor.DARK_GRAY + "  查看并整理玩家背包");
+        sender.sendMessage(ChatColor.GRAY + "/staff day|night|sun|rain|thunder|save");
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        List<String> out = new ArrayList<String>();
+        if (args.length == 1) {
+            String[] subs = new String[] {"menu", "heal", "feed", "fly", "god", "vanish", "whois", "invsee", "day", "night", "sun", "rain", "thunder", "save", "help"};
+            String pre = args[0].toLowerCase(Locale.ENGLISH);
+            for (String s : subs) {
+                if (s.startsWith(pre)) {
+                    out.add(s);
+                }
+            }
+        } else if (args.length == 2) {
+            String sub = args[0].toLowerCase(Locale.ENGLISH);
+            if (sub.equals("heal") || sub.equals("feed") || sub.equals("fly") || sub.equals("god")
+                    || sub.equals("whois") || sub.equals("invsee")) {
+                String pre = args[1].toLowerCase(Locale.ENGLISH);
+                for (Player p : Bukkit.getOnlinePlayers()) {
+                    if (p.getName().toLowerCase(Locale.ENGLISH).startsWith(pre)) {
+                        out.add(p.getName());
+                    }
+                }
+            }
+        }
+        return out;
+    }
+}

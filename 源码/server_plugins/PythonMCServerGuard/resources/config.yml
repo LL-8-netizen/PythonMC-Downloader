@@ -1,0 +1,9 @@
+maintenance-message: "&c服务器正在维护中，请稍后再加入。"
+auto-broadcast: true
+interval-seconds: 300
+tips:
+  - "&e输入 &b/fun &e可以查看趣味玩法菜单！"
+  - "&e新手可以输入 &b/shop &e打开交易商店，输入 &b/money &e查看金币。"
+  - "&e喜欢对战？输入 &b/pvp &e查看 PVP 战绩和套装。"
+  - "&e管理员可以使用 &b/staff &e打开管理员工具箱。"
+  - "&e服务器维护期间普通玩家暂时无法加入，请关注公告。"
