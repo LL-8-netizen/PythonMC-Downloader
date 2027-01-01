@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.5.8.0"
+APP_VERSION = "1.5.15.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -1163,8 +1163,8 @@ def modrinth_get(path: str, params: Optional[Dict[str, str]] = None, timeout: in
 
 def modrinth_search(query: str = "", game_version: str = "", loader: str = "",
                     sort: str = "relevance", limit: int = 30,
-                    ctx: Optional[TaskContext] = None) -> Dict[str, Any]:
-    facets: List[List[str]] = [["project_type:mod"]]
+                    ctx: Optional[TaskContext] = None, project_type: str = "mod") -> Dict[str, Any]:
+    facets: List[List[str]] = [["project_type:%s" % (project_type or "mod")]]
     gv = (game_version or "").strip()
     if gv and gv != "全部":
         facets.append([f"versions:{gv}"])
@@ -3142,7 +3142,7 @@ def cli_banner() -> None:
         print(f"  平台：{v15.platform_label()} {local_os_arch()}  ·  Java API：{v15.java_api_label()}  ·  JDK 格式：{v15.jdk_format_label()}")
     print("  无窗口 · 纯文字界面 · 只需要 Python 标准库 · 低端电脑友好")
     print(f"  网络引擎：{NET_ENGINE}（无需安装 requests / Pillow / tkinter）")
-    print("  支持：多个文件并发下载 / 一次下载多个 MOD / 启动已下载的 Minecraft")
+    print("  支持：多个文件并发下载 / 一次下载多个 MOD / 整合包下载 / 删除 MC 版本 / 启动已下载的 Minecraft")
     print("=" * 62)
 
 
@@ -3683,6 +3683,145 @@ def cli_selftest() -> int:
     return 0 if not failed else 1
 
 
+def cli_modpack(ui: CliUI, dest_dir: Path) -> None:
+    print("\n---------- 整合包下载（Modrinth .mrpack）----------")
+    print("说明：下载整合包文件后，可在 PCL2 / HMCL / Prism 等支持 .mrpack 的启动器中导入。")
+    query = ask("输入整合包关键词（英文更准确，留空=浏览热门）", "")
+    gv_in = ask("游戏版本（如 1.21.4 / 1.20.1，留空或“全部”=不限）", "")
+    game_version = "" if gv_in.strip().lower() in ("", "全部", "all", "*") else gv_in.strip()
+    print("\n加载器： [1] 全部 [2] Fabric [3] Forge [4] NeoForge [5] Quilt")
+    loader_sel = ask("选择加载器", "1")
+    loader = {"2": "Fabric", "3": "Forge", "4": "NeoForge", "5": "Quilt"}.get(loader_sel, "全部")
+    print("排序： [1] 相关度 [2] 下载量 [3] 最近更新 [4] 最新发布")
+    sort_sel = ask("选择排序", "2")
+    sort = {"1": "relevance", "2": "downloads", "3": "updated", "4": "newest"}.get(sort_sel, "downloads")
+    print("\n正在搜索 Modrinth 整合包…")
+    try:
+        res = modrinth_search(query, game_version, loader, sort, limit=20, project_type="modpack")
+    except Exception as e:
+        print(f"[失败] {friendly_error(e)}")
+        return
+    hits = [h for h in (res.get("hits") or []) if isinstance(h, dict)]
+    if not hits:
+        print("没有搜索到整合包，请换个关键词或放宽筛选条件。")
+        return
+    print(f"共 {res.get('total_hits', len(hits))} 个结果，显示前 {len(hits)} 个：")
+    for idx, h in enumerate(hits, 1):
+        title = str(h.get("title") or h.get("slug") or "?")
+        desc = str(h.get("description") or "").replace("\n", " ").strip()
+        if len(desc) > 46:
+            desc = desc[:44] + "…"
+        print(f"  [{idx:2d}] {title}  | 下载 {fmt_count(h.get('downloads'))}  | {desc}")
+    sel = ask("输入序号选择整合包（输入 0 返回主菜单）", "")
+    if not sel or sel == "0" or not sel.isdigit() or not (1 <= int(sel) <= len(hits)):
+        return
+    hit = hits[int(sel) - 1]
+    project_id = str(hit.get("project_id") or hit.get("slug") or "")
+    title = str(hit.get("title") or project_id)
+    print(f"\n已选择：{title}，正在获取可用版本…")
+    try:
+        versions = modrinth_versions(project_id, game_version, loader if loader != "全部" else "")
+    except Exception as e:
+        print(f"[失败] {friendly_error(e)}")
+        return
+    versions = [v for v in versions if isinstance(v, dict)]
+    if not versions:
+        print("当前筛选条件下没有可用版本，可重新搜索并放宽版本/加载器筛选项。")
+        return
+    show = versions[:15]
+    print("可用整合包版本：")
+    for idx, v in enumerate(show, 1):
+        vn = str(v.get("version_number") or v.get("name") or "?")
+        vtype = MOD_TYPE_CN.get(str(v.get("version_type") or ""), str(v.get("version_type") or "—"))
+        loaders = ", ".join(str(x) for x in (v.get("loaders") or [])) or "—"
+        try:
+            f = primary_mod_file(v)
+            fname = str(f.get("filename") or "?")
+            fsize = fmt_bytes(f.get("size"))
+        except Exception:
+            fname, fsize = "?", "—"
+        print(f"  [{idx:2d}] {vn}  ({vtype})  [{loaders}]  {fname}（{fsize}）")
+    sel_v = ask("选择版本序号", "1")
+    if not sel_v.isdigit() or not (1 <= int(sel_v) <= len(show)):
+        sel_v = "1"
+    version = show[int(sel_v) - 1]
+    try:
+        f = primary_mod_file(version)
+    except Exception as e:
+        print(f"[失败] {friendly_error(e)}")
+        return
+    urls = f.get("url")
+    if not urls:
+        print("[失败] 该整合包版本没有可下载的文件地址。")
+        return
+    fname = str(f.get("filename") or (project_id + ".mrpack"))
+    try:
+        size = int(f.get("size") or 0)
+    except Exception:
+        size = 0
+    hashes = f.get("hashes") or {}
+    sha1 = hashes.get("sha1") if isinstance(hashes, dict) else None
+    sha512 = hashes.get("sha512") if isinstance(hashes, dict) else None
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = dest_dir / fname
+    print(f"\n保存文件：{dest_path}")
+    print("提示：下载中可按 Ctrl+C 取消。\n")
+
+    def task(ctx: TaskContext) -> TaskResult:
+        ctx.set_totals(size, 1, "准备下载整合包：" + fname)
+        status = download_file(urls if isinstance(urls, list) else [str(urls)], dest_path, ctx=ctx,
+                               size=size or None, sha1=sha1, sha512=sha512, label=fname,
+                               allow_skip=True, verify_existing=True, verbose=True)
+        if status == "skipped":
+            ctx.log("文件已存在且校验通过，跳过下载：" + str(dest_path), "INFO")
+        return TaskResult("整合包已保存：%s（%s）· 可用支持 .mrpack 的启动器导入"
+                          % (dest_path, fmt_bytes(size if size else dest_path.stat().st_size)))
+
+    try:
+        res_task = run_cli_task(ui, task)
+        if res_task is not None:
+            print(f"[总结] {res_task.summary}")
+    except Exception as e:
+        print(f"[失败] {friendly_error(e)}")
+
+
+def cli_delete_version(base: Path) -> None:
+    mc_dir = base / "Minecraft" / ".minecraft"
+    print("\n---------- 删除已安装的 Minecraft 版本 ----------")
+    versions = list_installed_mc_versions(mc_dir)
+    if not versions:
+        print(f"[提示] 在 {mc_dir} 中没有找到已安装的 Minecraft 版本。")
+        return
+    show = versions[:30]
+    print(f"已安装版本（共 {len(versions)} 个）：")
+    for idx, vid in enumerate(show, 1):
+        print(f"  [{idx:2d}] {vid}")
+    sel = ask("输入要删除的版本序号（输入 0 返回主菜单）", "")
+    if not sel or sel == "0" or not sel.isdigit() or not (1 <= int(sel) <= len(show)):
+        return
+    vid = show[int(sel) - 1]
+    try:
+        versions_dir = (mc_dir / "versions").resolve()
+        vdir = (versions_dir / vid).resolve()
+        vdir.relative_to(versions_dir)
+    except Exception:
+        print("[失败] 版本名称不合法，已取消。")
+        return
+    if not vdir.is_dir():
+        print(f"[提示] 找不到版本目录：{vdir}")
+        return
+    print(f"\n将删除目录：{vdir}")
+    print("只会删除这个版本的文件夹，不会影响其他版本、共享依赖库和存档；删除后无法恢复。")
+    if not ask_yes(f"确定删除版本 {vid} 吗？", False):
+        print("已取消。")
+        return
+    try:
+        shutil.rmtree(str(vdir))
+        print(f"[完成] 已删除 Minecraft 版本：{vid}")
+    except Exception as e:
+        print(f"[失败] 删除失败：{friendly_error(e)}")
+
+
 def cli_main() -> int:
     args = [a.lower() for a in sys.argv[1:]]
     if "--selftest" in args:
@@ -3708,9 +3847,11 @@ def cli_main() -> int:
             print("  [3] 下载 MOD（Modrinth，支持一次多选并发下载 + 自动前置）")
             print("  [4] 启动已下载的 Minecraft 游戏（离线模式）")
             print("  [5] 修改保存目录")
+            print("  [6] 下载整合包（Modrinth .mrpack）")
+            print("  [7] 删除已安装的 Minecraft 版本")
             print("  [0] 退出")
             try:
-                sel = input("请输入序号 [0-5]: ").strip()
+                sel = input("请输入序号 [0-7]: ").strip()
             except EOFError:
                 print()
                 break
@@ -3724,10 +3865,14 @@ def cli_main() -> int:
                 cli_launch_menu(base)
             elif sel == "5":
                 base = cli_set_base(base)
+            elif sel == "6":
+                cli_modpack(ui, base / "整合包")
+            elif sel == "7":
+                cli_delete_version(base)
             elif sel == "0":
                 break
             else:
-                print("输入无效，请输入 0-5。")
+                print("输入无效，请输入 0-7。")
     except KeyboardInterrupt:
         print("\n已中断，退出。")
     except EOFError:

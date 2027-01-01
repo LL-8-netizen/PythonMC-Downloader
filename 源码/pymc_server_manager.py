@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PythonMC 全能下载器 v1.5.8.0 Minecraft 联机服务端管理。
+"""PythonMC 全能下载器 v1.5.15.0 Minecraft 联机服务端管理。
 
 支持在启动器里选择服务端类型与 Minecraft 版本，一键下载/安装/开服：
   * 原版 Vanilla   —— Mojang 官方 server.jar
@@ -26,10 +26,11 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
-UA = "PythonMC-Downloader/1.5.8.0 (local desktop app)"
+UA = "PythonMC-Downloader/1.5.15.0 (local desktop app)"
 
 try:  # 可选加速插件，与主程序保持一致
     import requests  # type: ignore
@@ -676,6 +677,7 @@ def write_server_config(server_dir: Any, port: int = DEFAULT_SERVER_PORT, max_pl
         "enable-command-block": "true",
         "allow-flight": "true",
         "spawn-protection": "0",
+        "op-permission-level": "4",
         "view-distance": props.get("view-distance") or "8",
         "simulation-distance": props.get("simulation-distance") or "8",
     }
@@ -693,6 +695,75 @@ def write_server_config(server_dir: Any, port: int = DEFAULT_SERVER_PORT, max_pl
     return {"eula": str(server_dir / "eula.txt"), "properties": str(props_path), "port": int(port)}
 
 
+def offline_player_uuid(player_name: str) -> str:
+    """计算 Minecraft 离线模式玩家（OfflinePlayer:<name>）的 UUID。"""
+    name = str(player_name or "").strip() or "Player"
+    raw = hashlib.md5(("OfflinePlayer:" + name).encode("utf-8")).digest()
+    return str(uuid.UUID(bytes=raw, version=3))
+
+
+def _normalize_uuid(value: Any) -> str:
+    s = re.sub(r"[^0-9a-fA-F]", "", str(value or "")).lower()
+    if len(s) != 32:
+        return ""
+    try:
+        return str(uuid.UUID(hex=s))
+    except Exception:
+        return ""
+
+
+def write_server_ops(server_dir: Any, player_name: str, level: int = 4, online_mode: bool = False,
+                     profile_uuid: str = "") -> Dict[str, Any]:
+    """把开服电脑的玩家写入 ops.json，设为服务器管理员（OP 4 级）。
+
+    - 离线模式（online-mode=false）：使用 Minecraft 离线 UUID（OfflinePlayer:<name>）。
+    - 正版验证模式（online-mode=true）：优先使用登录账号的正版 UUID。
+    - 保留 ops.json 里已有的其他管理员，按玩家名 / UUID 去重并更新主机玩家条目。
+    """
+    server_dir = Path(str(server_dir))
+    server_dir.mkdir(parents=True, exist_ok=True)
+    name = str(player_name or "").strip() or "Player"
+    try:
+        lvl = max(1, min(4, int(level)))
+    except Exception:
+        lvl = 4
+    offline_uuid = offline_player_uuid(name)
+    online_uuid = _normalize_uuid(profile_uuid) if online_mode else ""
+    entry_uuid = online_uuid or offline_uuid
+    ops_path = server_dir / "ops.json"
+    ops: List[Dict[str, Any]] = []
+    if ops_path.is_file():
+        try:
+            raw = json.loads(ops_path.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(raw, list):
+                ops = [x for x in raw if isinstance(x, dict)]
+        except Exception:
+            ops = []
+    lower_name = name.lower()
+    match_uuids = {offline_uuid.lower(), entry_uuid.lower()}
+    kept: List[Dict[str, Any]] = []
+    for item in ops:
+        item_name = str(item.get("name") or "").strip().lower()
+        item_uuid = _normalize_uuid(item.get("uuid") or "").lower()
+        # 同名或同 UUID 的旧条目会被更新；正版 UUID 下也清掉同名离线条目，避免重复
+        if item_name == lower_name or (item_uuid and item_uuid in match_uuids):
+            continue
+        kept.append(item)
+    kept.append({"uuid": entry_uuid, "name": name, "level": lvl, "bypassesPlayerLimit": True})
+    try:
+        ops_path.write_text(json.dumps(kept, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception as e:
+        raise ServerError("写入 ops.json 失败：%s" % e)
+    return {
+        "ops": str(ops_path),
+        "name": name,
+        "uuid": entry_uuid,
+        "level": lvl,
+        "online_mode": bool(online_mode),
+        "used_online_uuid": bool(online_uuid),
+    }
+
+
 _SERVER_FIREWALL_RULE_NAME = "PythonMC联机服务端"
 
 
@@ -704,6 +775,11 @@ def _is_admin_windows() -> bool:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         return False
+
+
+def is_admin_windows() -> bool:
+    """公开接口：当前进程是否具有 Windows 管理员权限。"""
+    return _is_admin_windows()
 
 
 def ensure_server_firewall_rule(port: int) -> Tuple[bool, str]:

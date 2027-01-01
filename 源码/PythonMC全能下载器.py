@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.5.8.0"
+APP_VERSION = "1.5.15.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -1195,8 +1195,8 @@ def modrinth_get(path: str, params: Optional[Dict[str, str]] = None, timeout: in
 
 def modrinth_search(query: str = "", game_version: str = "", loader: str = "",
                     sort: str = "relevance", limit: int = 30,
-                    ctx: Optional[TaskContext] = None) -> Dict[str, Any]:
-    facets: List[List[str]] = [["project_type:mod"]]
+                    ctx: Optional[TaskContext] = None, project_type: str = "mod") -> Dict[str, Any]:
+    facets: List[List[str]] = [["project_type:%s" % (project_type or "mod")]]
     gv = (game_version or "").strip()
     if gv and gv != "全部":
         facets.append([f"versions:{gv}"])
@@ -3598,6 +3598,26 @@ class PythonMCApp:
         self.mod_dir_var = tk.StringVar(value=_mod_dir_cfg)
         self.mod_auto_deps_var = tk.BooleanVar(value=bool(cfg.get("mod_auto_deps", True)))
 
+        # v1.5.15.0 整合包下载
+        self.modpack_dir_var = tk.StringVar(value=str(cfg.get("modpack_dir") or (Path(DEFAULT_BASE_DIR) / "整合包")))
+        self.modpack_query_var = tk.StringVar(value=str(cfg.get("modpack_query") or ""))
+        self.modpack_gv_var = tk.StringVar(value=str(cfg.get("modpack_gv") or ""))
+        _mp_loader_cfg = str(cfg.get("modpack_loader") or "全部")
+        if _mp_loader_cfg not in MOD_LOADERS:
+            _mp_loader_cfg = "全部"
+        self.modpack_loader_var = tk.StringVar(value=_mp_loader_cfg)
+        _mp_sort_cfg = str(cfg.get("modpack_sort") or "下载量")
+        if _mp_sort_cfg not in MOD_SORTS:
+            _mp_sort_cfg = "下载量"
+        self.modpack_sort_var = tk.StringVar(value=_mp_sort_cfg)
+        self.modpack_hits: Dict[str, Dict[str, Any]] = {}
+        self.modpack_current_pid: Optional[str] = None
+        self.modpack_current_project: Optional[Dict[str, Any]] = None
+        self.modpack_versions_list: List[Dict[str, Any]] = []
+        self.modpack_selected_version: Optional[Dict[str, Any]] = None
+        self.modpack_search_token = 0
+        self.modpack_versions_token = 0
+
         # v1.5.0.0 新增设置 / 账号 / 皮肤 / 音乐
         try:
             workers_cfg = int(cfg.get("download_workers") or DEFAULT_FILE_WORKERS)
@@ -3806,6 +3826,11 @@ class PythonMCApp:
                 "mod_loader": self.mod_loader_var.get(),
                 "mod_sort": self.mod_sort_var.get(),
                 "mod_auto_deps": bool(self.mod_auto_deps_var.get()),
+                "modpack_dir": self.modpack_dir_var.get().strip(),
+                "modpack_query": self.modpack_query_var.get().strip(),
+                "modpack_gv": self.modpack_gv_var.get().strip(),
+                "modpack_loader": self.modpack_loader_var.get(),
+                "modpack_sort": self.modpack_sort_var.get(),
                 "launch_player": self.launch_player_var.get().strip() or "Player",
                 "launch_mem_mb": self.launch_mem_var.get().strip() or "2048",
                 "launch_java": self.launch_java_var.get().strip(),
@@ -4027,34 +4052,65 @@ class PythonMCApp:
         self.tab_home = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
         self.tab_download = tk.Frame(self.nb, bg=C["bg"])
         self.tab_modlib = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
-        self.tab_skin = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
-        self.tab_lan = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
-        self.tab_server = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
-        self.tab_settings = tk.Frame(self.nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_lan = tk.Frame(self.nb, bg=C["bg"])
+        self.tab_settings = tk.Frame(self.nb, bg=C["bg"])
         self.nb.add(self.tab_home, text="  启动页  ")
         self.nb.add(self.tab_download, text="  下载  ")
         self.nb.add(self.tab_modlib, text="  MOD 管理  ")
-        self.nb.add(self.tab_skin, text="  皮肤  ")
-        self.nb.add(self.tab_lan, text="  局域网  ")
-        self.nb.add(self.tab_server, text="  服务端  ")
+        self.nb.add(self.tab_lan, text="  局域网设置  ")
         self.nb.add(self.tab_settings, text="  设置  ")
 
-        # 下载大栏目下的四个子栏目
+        # 下载大栏目下的五个子栏目
         self.download_nb = ttk.Notebook(self.tab_download)
         self.download_nb.pack(fill="both", expand=True, padx=6, pady=(6, 0))
         self.tab_mc = tk.Frame(self.download_nb, bg=C["bg"], padx=14, pady=12)
         self.tab_loader = tk.Frame(self.download_nb, bg=C["bg"], padx=14, pady=12)
         self.tab_mod = tk.Frame(self.download_nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_modpack = tk.Frame(self.download_nb, bg=C["bg"], padx=14, pady=12)
         self.tab_java = tk.Frame(self.download_nb, bg=C["bg"], padx=14, pady=12)
         self.download_nb.add(self.tab_mc, text="  Minecraft 下载  ")
         self.download_nb.add(self.tab_loader, text="  MOD 加载器  ")
         self.download_nb.add(self.tab_mod, text="  MOD 下载  ")
+        self.download_nb.add(self.tab_modpack, text="  整合包下载  ")
         self.download_nb.add(self.tab_java, text="  Java 下载  ")
+
+        # 「局域网设置」：局域网共享 + 联机服务端合并，顶部固定管理员操作条
+        self.tab_lan.grid_columnconfigure(0, weight=1)
+        self.tab_lan.grid_rowconfigure(1, weight=1)
+        admin_bar = tk.Frame(self.tab_lan, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        admin_bar.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 6))
+        self.lbl_lan_admin_state = tk.Label(admin_bar, text="正在检测管理员权限…", font=(FONT_FAMILY, 9, "bold"),
+                                            fg=C["muted"], bg=C["panel"], anchor="w")
+        self.lbl_lan_admin_state.pack(side="left", padx=(12, 8), pady=7)
+        self.btn_lan_admin_launch = self.make_button(admin_bar, "以服务器管理员启动游戏", self._on_lan_admin_launch,
+                                                     kind="accent", font_size=9, padx=10, pady=4)
+        self.btn_lan_admin_launch.pack(side="right", padx=(6, 10), pady=5)
+        self._register_action_btn(self.btn_lan_admin_launch)
+        self.btn_lan_elevate = self.make_button(admin_bar, "以管理员身份重启启动器", self._on_lan_elevate_restart,
+                                                font_size=9, padx=8, pady=4)
+        self.btn_lan_elevate.pack(side="right", padx=(0, 4), pady=5)
+        self.lan_settings_nb = ttk.Notebook(self.tab_lan)
+        self.lan_settings_nb.grid(row=1, column=0, sticky="nsew", padx=6, pady=(0, 0))
+        self.tab_lan_share = tk.Frame(self.lan_settings_nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_server = tk.Frame(self.lan_settings_nb, bg=C["bg"], padx=14, pady=12)
+        self.lan_settings_nb.add(self.tab_lan_share, text="  局域网共享  ")
+        self.lan_settings_nb.add(self.tab_server, text="  联机服务端  ")
+        self.lan_settings_nb.bind("<<NotebookTabChanged>>", lambda e: self._on_lan_settings_subtab_changed())
+
+        # 「设置」：常规设置 + 皮肤设置合并
+        self.settings_nb = ttk.Notebook(self.tab_settings)
+        self.settings_nb.pack(fill="both", expand=True, padx=6, pady=(6, 0))
+        self.tab_settings_general = tk.Frame(self.settings_nb, bg=C["bg"], padx=14, pady=12)
+        self.tab_skin = tk.Frame(self.settings_nb, bg=C["bg"], padx=14, pady=12)
+        self.settings_nb.add(self.tab_settings_general, text="  常规设置  ")
+        self.settings_nb.add(self.tab_skin, text="  皮肤设置  ")
+        self.settings_nb.bind("<<NotebookTabChanged>>", lambda e: self._on_settings_subtab_changed())
 
         self._build_home_tab()
         self._build_mc_tab()
         self._build_loader_tab()
         self._build_mod_tab()
+        self._build_modpack_tab()
         self._build_java_tab()
         self._build_modlib_tab()
         self._build_skin_tab()
@@ -4117,6 +4173,9 @@ class PythonMCApp:
         self.lbl_home_versions_count = tk.Label(vhead, text="正在检测…", font=(FONT_FAMILY, 9),
                                                 fg=C["muted"], bg=C["panel"])
         self.lbl_home_versions_count.pack(side="right")
+        self.btn_home_delete = self.make_button(vhead, "删除选中版本", self._on_home_delete_version,
+                                                font_size=8, padx=7, pady=3)
+        self.btn_home_delete.pack(side="right", padx=(0, 8))
         vwrap = tk.Frame(left, bg=C["panel"])
         vwrap.pack(fill="both", expand=True, padx=(12, 0), pady=(0, 6))
         self.home_versions_tree = ttk.Treeview(vwrap, columns=("loader", "java"),
@@ -4137,7 +4196,7 @@ class PythonMCApp:
         quick = tk.Frame(left, bg=C["panel"])
         quick.pack(fill="x", padx=12, pady=(2, 10))
         tk.Label(quick, text="快速下载：", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
-        for _txt, _key in (("Minecraft", "mc"), ("MOD 加载器", "loader"), ("MOD", "mod"), ("Java", "java")):
+        for _txt, _key in (("Minecraft", "mc"), ("MOD 加载器", "loader"), ("MOD", "mod"), ("整合包", "modpack"), ("Java", "java")):
             _b = self.make_button(quick, _txt, (lambda k=_key: self._select_tab(k)),
                                   font_size=9, padx=8, pady=3)
             _b.pack(side="left", padx=(0, 6))
@@ -4687,6 +4746,144 @@ class PythonMCApp:
         self.btn_mod_download.pack(side="right")
         self._register_action_btn(self.btn_mod_download)
 
+    # ------------------------------------------------------------------ 整合包下载（Modrinth .mrpack）
+    def _build_modpack_tab(self) -> None:
+        tab = self.tab_modpack
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(1, weight=1)
+
+        scard = tk.Frame(tab, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        scard.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        sin = tk.Frame(scard, bg=C["panel"])
+        sin.pack(fill="x", padx=14, pady=10)
+        r1 = tk.Frame(sin, bg=C["panel"])
+        r1.pack(fill="x")
+        tk.Label(r1, text="关键词", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.modpack_query_entry = ui_entry(r1, self.modpack_query_var, width=22)
+        self.modpack_query_entry.pack(side="left", padx=(6, 10), ipady=4)
+        tk.Label(r1, text="游戏版本", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.modpack_gv_cb = ui_combo(r1, self.modpack_gv_var, ["全部"], width=9, state="normal")
+        self.modpack_gv_cb.pack(side="left", padx=(6, 10))
+        tk.Label(r1, text="加载器", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.modpack_loader_cb = ui_combo(r1, self.modpack_loader_var, MOD_LOADERS, width=8)
+        self.modpack_loader_cb.pack(side="left", padx=(6, 10))
+        tk.Label(r1, text="排序", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.modpack_sort_cb = ui_combo(r1, self.modpack_sort_var, list(MOD_SORTS.keys()), width=8)
+        self.modpack_sort_cb.pack(side="left", padx=(6, 10))
+        self.btn_modpack_search = self.make_button(r1, "搜索整合包", self._on_modpack_search, kind="accent",
+                                                   font_size=10, padx=16, pady=5)
+        self.btn_modpack_search.pack(side="right")
+        tk.Label(sin, text="数据来源：Modrinth 整合包（.mrpack）  ·  支持 Fabric / Forge / NeoForge / Quilt  ·  下载后保存到下方目录，可在 PCL2 / HMCL / Prism 等支持 .mrpack 的启动器中导入",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"]).pack(anchor="w", pady=(7, 0))
+
+        body = tk.Frame(tab, bg=C["bg"])
+        body.grid(row=1, column=0, sticky="nsew")
+        body.grid_columnconfigure(0, weight=11, uniform="mpcol")
+        body.grid_columnconfigure(1, weight=13, uniform="mpcol")
+        body.grid_rowconfigure(0, weight=1)
+
+        # 左：整合包搜索结果
+        lcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        lcard.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        lcard.grid_rowconfigure(1, weight=1)
+        lcard.grid_columnconfigure(0, weight=1)
+        lhead = tk.Frame(lcard, bg=C["panel"])
+        lhead.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        tk.Label(lhead, text="整合包搜索结果", font=(FONT_FAMILY, 11, "bold"), fg=C["text"], bg=C["panel"]).pack(side="left")
+        self.lbl_modpack_count = tk.Label(lhead, text="输入关键词或直接点击搜索", font=(FONT_FAMILY, 9),
+                                          fg=C["muted"], bg=C["panel"])
+        self.lbl_modpack_count.pack(side="right")
+        lwrap = tk.Frame(lcard, bg=C["panel"])
+        lwrap.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 6))
+        self.modpack_results_tree = ttk.Treeview(lwrap, columns=("desc", "downloads", "loaders"),
+                                                 show="tree headings", style="Dark.Treeview",
+                                                 selectmode="browse", height=10)
+        self.modpack_results_tree.heading("#0", text="整合包名称", anchor="w")
+        self.modpack_results_tree.column("#0", width=170, minwidth=110, stretch=False, anchor="w")
+        self.modpack_results_tree.heading("desc", text="简介", anchor="w")
+        self.modpack_results_tree.column("desc", width=170, minwidth=80, stretch=True, anchor="w")
+        self.modpack_results_tree.heading("downloads", text="下载量", anchor="e")
+        self.modpack_results_tree.column("downloads", width=66, minwidth=58, stretch=False, anchor="e")
+        self.modpack_results_tree.heading("loaders", text="加载器", anchor="w")
+        self.modpack_results_tree.column("loaders", width=118, minwidth=80, stretch=False, anchor="w")
+        msb = ttk.Scrollbar(lwrap, orient="vertical", command=self.modpack_results_tree.yview,
+                            style="Dark.Vertical.TScrollbar")
+        self.modpack_results_tree.configure(yscrollcommand=msb.set)
+        self.modpack_results_tree.pack(side="left", fill="both", expand=True)
+        msb.pack(side="right", fill="y")
+        mbar = tk.Frame(lcard, bg=C["panel"])
+        mbar.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
+        self.make_button(mbar, "打开整合包保存目录", self._on_modpack_open_dir, font_size=9, padx=8, pady=5).pack(fill="x")
+
+        # 右：整合包详情与版本
+        rcard = tk.Frame(body, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        rcard.grid(row=0, column=1, sticky="nsew")
+        rcard.grid_rowconfigure(0, weight=1)
+        rcard.grid_columnconfigure(0, weight=1)
+        mp_wrap, inner, _mp_canvas = self._make_scroll_panel(rcard, C["panel"], width=460)
+        mp_wrap.grid(row=0, column=0, sticky="nsew", padx=(12, 4), pady=(10, 0))
+        self.modpack_title_lbl = tk.Label(inner, text="请选择左侧整合包", font=(FONT_FAMILY, 13, "bold"),
+                                          fg=C["text"], bg=C["panel"], anchor="w", justify="left", wraplength=430)
+        self.modpack_title_lbl.pack(fill="x", anchor="w")
+        self.modpack_meta_lbl = tk.Label(inner, text="", font=(FONT_FAMILY, 8), fg=C["muted"],
+                                         bg=C["panel"], anchor="w")
+        self.modpack_meta_lbl.pack(fill="x", anchor="w", pady=(2, 0))
+        self.modpack_desc_lbl = tk.Label(inner, text="搜索并选择一个整合包后，这里会显示可用版本列表。",
+                                         font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"], anchor="w",
+                                         justify="left", wraplength=430, height=3)
+        self.modpack_desc_lbl.pack(fill="x", pady=(8, 4))
+        vrow = tk.Frame(inner, bg=C["panel"])
+        vrow.pack(fill="x", pady=(4, 3))
+        tk.Label(vrow, text="可用整合包版本（.mrpack）", font=(FONT_FAMILY, 9, "bold"), fg=C["muted"],
+                 bg=C["panel"]).pack(side="left")
+        self.modpack_version_filter_lbl = tk.Label(vrow, text="", font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"])
+        self.modpack_version_filter_lbl.pack(side="right")
+        vbox = tk.Frame(inner, bg=C["panel2"])
+        vbox.pack(fill="both", expand=True)
+        self.modpack_versions_tree = ttk.Treeview(vbox, columns=("loader", "size", "type", "date"),
+                                                  show="tree headings", style="Dark.Treeview",
+                                                  selectmode="browse", height=8)
+        self.modpack_versions_tree.heading("#0", text="版本号", anchor="w")
+        self.modpack_versions_tree.column("#0", width=150, minwidth=100, stretch=True, anchor="w")
+        self.modpack_versions_tree.heading("loader", text="加载器", anchor="w")
+        self.modpack_versions_tree.column("loader", width=78, minwidth=60, stretch=False, anchor="w")
+        self.modpack_versions_tree.heading("size", text="大小", anchor="e")
+        self.modpack_versions_tree.column("size", width=68, minwidth=56, stretch=False, anchor="e")
+        self.modpack_versions_tree.heading("type", text="类型", anchor="w")
+        self.modpack_versions_tree.column("type", width=54, minwidth=46, stretch=False, anchor="w")
+        self.modpack_versions_tree.heading("date", text="发布日期", anchor="w")
+        self.modpack_versions_tree.column("date", width=82, minwidth=72, stretch=False, anchor="w")
+        vpsb = ttk.Scrollbar(vbox, orient="vertical", command=self.modpack_versions_tree.yview,
+                             style="Dark.Vertical.TScrollbar")
+        self.modpack_versions_tree.configure(yscrollcommand=vpsb.set)
+        self.modpack_versions_tree.pack(side="left", fill="both", expand=True)
+        vpsb.pack(side="right", fill="y")
+        self.lbl_modpack_version_hint = tk.Label(inner, text="", font=(FONT_FAMILY, 8), fg=C["dim"],
+                                                 bg=C["panel"], anchor="w", justify="left", wraplength=430)
+        self.lbl_modpack_version_hint.pack(fill="x", pady=(4, 0))
+        try:
+            inner._bind_scroll_wheel(inner)  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+        mp_footer = tk.Frame(rcard, bg=C["panel"])
+        mp_footer.grid(row=1, column=0, sticky="ew", padx=14, pady=(8, 10))
+        dest_row = tk.Frame(mp_footer, bg=C["panel"])
+        dest_row.pack(fill="x")
+        tk.Label(dest_row, text="保存目录", font=(FONT_FAMILY, 9), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.modpack_dir_entry = ui_entry(dest_row, self.modpack_dir_var, width=1)
+        self.modpack_dir_entry.pack(side="left", fill="x", expand=True, padx=(6, 6), ipady=4)
+        self.make_button(dest_row, "浏览…", lambda: self._ask_dir(self.modpack_dir_var, "选择整合包保存目录"),
+                         font_size=9, padx=8, pady=3).pack(side="left")
+        orow = tk.Frame(mp_footer, bg=C["panel"])
+        orow.pack(fill="x", pady=(8, 0))
+        tk.Label(orow, text="下载完成后是 .mrpack 整合包文件，可直接导入支持该格式的启动器。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"]).pack(side="left")
+        self.btn_modpack_download = self.make_button(orow, "下载选中整合包", self._on_modpack_download,
+                                                     kind="accent", font_size=10, padx=14, pady=6)
+        self.btn_modpack_download.pack(side="right")
+        self._register_action_btn(self.btn_modpack_download)
+
     # ------------------------------------------------------------------ 事件绑定
     def _bind_events(self) -> None:
         self.nb.bind("<<NotebookTabChanged>>", self._on_tab_changed)
@@ -4715,6 +4912,12 @@ class PythonMCApp:
         self.mod_loader_cb.bind("<<ComboboxSelected>>", lambda e: self._on_mod_filter_changed())
         self.mod_query_entry.bind("<Return>", self._on_mod_search)
         self.mod_gv_cb.bind("<Return>", self._on_mod_search)
+        self.modpack_results_tree.bind("<<TreeviewSelect>>", self._on_modpack_results_select)
+        self.modpack_versions_tree.bind("<<TreeviewSelect>>", lambda e: self._on_modpack_version_select())
+        self.modpack_gv_cb.bind("<<ComboboxSelected>>", lambda e: self._on_modpack_filter_changed())
+        self.modpack_loader_cb.bind("<<ComboboxSelected>>", lambda e: self._on_modpack_filter_changed())
+        self.modpack_query_entry.bind("<Return>", self._on_modpack_search)
+        self.modpack_gv_cb.bind("<Return>", self._on_modpack_search)
 
     # ------------------------------------------------------------------ 队列与日志/进度
     def _poll_queue(self) -> None:
@@ -4751,6 +4954,10 @@ class PythonMCApp:
             self._handle_mod_search(evt[1])
         elif kind == "mod_versions":
             self._handle_mod_versions(evt[1])
+        elif kind == "modpack_search":
+            self._handle_modpack_search(evt[1])
+        elif kind == "modpack_versions":
+            self._handle_modpack_versions(evt[1])
         elif kind == "mod_icon":
             self._handle_mod_icon(evt[1])
         elif kind == "mod_list_icon":
@@ -5062,6 +5269,7 @@ class PythonMCApp:
             self._refresh_server_versions()
             self._refresh_server_java_choices()
             self._update_server_ui()
+            self._update_lan_admin_state()
         except Exception:
             pass
         self._reload_mc_manifest()
@@ -5121,6 +5329,7 @@ class PythonMCApp:
         self.lbl_mc_latest.configure(text=f"最新正式版 {latest.get('release', '?')}  ·  最新快照 {latest.get('snapshot', '?')}")
         self._append_log("OK", f"Minecraft 版本列表已加载：共 {len(self.mc_manifest_map)} 个版本（最新正式版 {latest.get('release', '?')}）")
         self._update_mod_gv_choices(latest.get("release"))
+        self._update_modpack_gv_choices(latest.get("release"))
         self._update_loader_mc_choices(latest.get("release"))
         self._populate_mc_versions()
         self._refresh_server_versions()
@@ -5138,6 +5347,20 @@ class PythonMCApp:
         cur = self.mod_gv_var.get().strip()
         if not cur:
             self.mod_gv_var.set(latest_release or "全部")
+
+    def _update_modpack_gv_choices(self, latest_release: Optional[str]) -> None:
+        releases: List[str] = []
+        for v in (self.mc_manifest or {}).get("versions") or []:
+            if isinstance(v, dict) and v.get("type") == "release" and v.get("id"):
+                releases.append(str(v["id"]))
+        values = ["全部"] + releases
+        try:
+            self.modpack_gv_cb["values"] = values
+        except Exception:
+            pass
+        cur = self.modpack_gv_var.get().strip()
+        if not cur:
+            self.modpack_gv_var.set(latest_release or "全部")
 
     def _populate_mc_versions(self) -> None:
         self._mc_search_job = None
@@ -6144,12 +6367,302 @@ class PythonMCApp:
 
         self._start_task(f"MOD 下载：{title}", task)
 
+    # ------------------------------------------------------------------ 整合包下载逻辑
+    def _on_modpack_open_dir(self) -> None:
+        dest = self.modpack_dir_var.get().strip()
+        if not dest:
+            return
+        try:
+            self._open_dir_path(dest)
+        except Exception as e:
+            self._append_log("ERROR", "无法打开整合包目录：" + friendly_error(e))
+
+    def _on_modpack_search(self, _e=None) -> None:
+        q = self.modpack_query_var.get().strip()
+        gv = self.modpack_gv_var.get().strip() or "全部"
+        loader = self.modpack_loader_var.get().strip() or "全部"
+        sort = MOD_SORTS.get(self.modpack_sort_var.get(), "downloads")
+        self.modpack_search_token += 1
+        token = self.modpack_search_token
+        try:
+            self.lbl_modpack_count.configure(text="搜索中…")
+        except Exception:
+            pass
+        self._append_log("STEP", "搜索整合包：关键词「%s」 游戏版本「%s」 加载器「%s」 排序「%s」" %
+                         (q or "（空）", gv, loader, self.modpack_sort_var.get()))
+        threading.Thread(target=self._modpack_search_worker, args=(token, q, gv, loader, sort),
+                         name="pymc-modpack-search", daemon=True).start()
+
+    def _modpack_search_worker(self, token: int, q: str, gv: str, loader: str, sort: str) -> None:
+        try:
+            res = modrinth_search(q, gv, loader, sort, limit=30, project_type="modpack")
+            self.queue.put(("modpack_search", {"token": token, "data": res, "error": None, "q": q}))
+        except Exception as e:
+            self.queue.put(("modpack_search", {"token": token, "data": None, "error": friendly_error(e), "q": q}))
+
+    def _handle_modpack_search(self, evt: Dict[str, Any]) -> None:
+        if evt.get("token") != self.modpack_search_token:
+            return
+        try:
+            self.modpack_results_tree.delete(*self.modpack_results_tree.get_children())
+        except Exception:
+            pass
+        self.modpack_hits = {}
+        if not evt.get("data"):
+            try:
+                self.lbl_modpack_count.configure(text="搜索失败")
+            except Exception:
+                pass
+            self._append_log("ERROR", "整合包搜索失败：%s" % evt.get("error"))
+            self._reset_modpack_detail()
+            return
+        res = evt["data"]
+        hits = res.get("hits") or []
+        for i, h in enumerate(hits):
+            if not isinstance(h, dict):
+                continue
+            iid = "mp_%d" % i
+            self.modpack_hits[iid] = h
+            desc = str(h.get("description") or "").replace("\n", " ").strip()
+            if len(desc) > 46:
+                desc = desc[:45] + "…"
+            cats = [str(x) for x in (h.get("categories") or [])]
+            loaders = " / ".join([x for x in cats if x in ("fabric", "forge", "neoforge", "quilt")]) or "—"
+            try:
+                self.modpack_results_tree.insert("", "end", iid=iid, text=str(h.get("title") or h.get("slug") or "?"),
+                                                 values=(desc, fmt_count(h.get("downloads")), loaders))
+            except Exception:
+                pass
+        total = res.get("total_hits", len(hits))
+        try:
+            self.lbl_modpack_count.configure(
+                text=("共 %s 个结果（显示前 %d 个）" % (format(total, ","), len(hits))) if isinstance(total, int)
+                else ("显示 %d 个结果" % len(hits)))
+        except Exception:
+            pass
+        self._append_log("OK", "整合包搜索完成：共 %s 个匹配结果" % total)
+        self._reset_modpack_detail()
+        if self.modpack_hits:
+            first = "mp_0"
+            try:
+                self.modpack_results_tree.selection_set(first)
+                self.modpack_results_tree.focus(first)
+                self._on_modpack_results_select()
+            except Exception:
+                pass
+
+    def _reset_modpack_detail(self) -> None:
+        self.modpack_current_pid = None
+        self.modpack_current_project = None
+        self.modpack_versions_list = []
+        self.modpack_selected_version = None
+        self.modpack_versions_token += 1
+        try:
+            self.modpack_versions_tree.delete(*self.modpack_versions_tree.get_children())
+            self.modpack_title_lbl.configure(text="请选择左侧整合包")
+            self.modpack_meta_lbl.configure(text="")
+            self.modpack_desc_lbl.configure(text="搜索并选择一个整合包后，这里会显示可用版本列表。")
+            self.modpack_version_filter_lbl.configure(text="")
+            self.lbl_modpack_version_hint.configure(text="")
+        except Exception:
+            pass
+
+    def _on_modpack_results_select(self, _e=None) -> None:
+        try:
+            sel = self.modpack_results_tree.selection()
+        except Exception:
+            sel = ()
+        if not sel:
+            return
+        hit = self.modpack_hits.get(sel[0])
+        if not hit:
+            return
+        pid = str(hit.get("project_id") or hit.get("slug") or "")
+        if not pid:
+            return
+        if pid == self.modpack_current_pid and self.modpack_current_project is hit:
+            return
+        self.modpack_current_pid = pid
+        self.modpack_current_project = hit
+        self.modpack_versions_list = []
+        self.modpack_selected_version = None
+        self.modpack_versions_token += 1
+        try:
+            self.modpack_versions_tree.delete(*self.modpack_versions_tree.get_children())
+            self.modpack_title_lbl.configure(text=str(hit.get("title") or pid))
+            self.modpack_meta_lbl.configure(
+                text="作者：%s  ·  下载：%s  ·  关注：%s" %
+                     (hit.get("author") or "未知", fmt_count(hit.get("downloads")), fmt_count(hit.get("follows"))))
+            self.modpack_desc_lbl.configure(text=str(hit.get("description") or "（暂无简介）").strip())
+            self.lbl_modpack_version_hint.configure(text="正在获取可用整合包版本…")
+        except Exception:
+            pass
+        self._refresh_modpack_versions()
+
+    def _on_modpack_filter_changed(self, _e=None) -> None:
+        if self.modpack_current_pid:
+            self._refresh_modpack_versions()
+
+    def _refresh_modpack_versions(self) -> None:
+        pid = self.modpack_current_pid
+        if not pid:
+            return
+        gv = self.modpack_gv_var.get().strip()
+        loader = self.modpack_loader_var.get().strip()
+        self.modpack_versions_token += 1
+        token = self.modpack_versions_token
+        self.modpack_versions_list = []
+        self.modpack_selected_version = None
+        try:
+            self.modpack_versions_tree.delete(*self.modpack_versions_tree.get_children())
+            self.lbl_modpack_version_hint.configure(text="正在获取可用整合包版本…")
+            self.modpack_version_filter_lbl.configure(text="筛选：%s · %s" % (gv or "全部", loader or "全部"))
+        except Exception:
+            pass
+        threading.Thread(target=self._modpack_versions_worker, args=(token, pid, gv, loader),
+                         name="pymc-modpack-versions", daemon=True).start()
+
+    def _modpack_versions_worker(self, token: int, pid: str, gv: str, loader: str) -> None:
+        try:
+            versions = modrinth_versions(pid, gv, loader)
+            self.queue.put(("modpack_versions", {"token": token, "pid": pid, "data": versions, "error": None}))
+        except Exception as e:
+            self.queue.put(("modpack_versions", {"token": token, "pid": pid, "data": None,
+                                                 "error": friendly_error(e)}))
+
+    def _handle_modpack_versions(self, evt: Dict[str, Any]) -> None:
+        if evt.get("token") != self.modpack_versions_token:
+            return
+        if evt.get("pid") != self.modpack_current_pid:
+            return
+        try:
+            self.modpack_versions_tree.delete(*self.modpack_versions_tree.get_children())
+        except Exception:
+            pass
+        self.modpack_versions_list = []
+        self.modpack_selected_version = None
+        if evt.get("data") is None:
+            try:
+                self.lbl_modpack_version_hint.configure(text="获取整合包版本失败：%s" % evt.get("error"))
+            except Exception:
+                pass
+            return
+        versions = [v for v in (evt.get("data") or []) if isinstance(v, dict)]
+        self.modpack_versions_list = versions
+        for i, v in enumerate(versions):
+            try:
+                f = primary_mod_file(v)
+                size = fmt_bytes(f.get("size")) if f else "—"
+            except Exception:
+                size = "—"
+            loaders = ", ".join(str(x) for x in (v.get("loaders") or [])) or "—"
+            vtype = MOD_TYPE_CN.get(v.get("version_type") or "", v.get("version_type") or "—")
+            date = str(v.get("date_published") or "")[:10]
+            try:
+                self.modpack_versions_tree.insert("", "end", iid="mpv%d" % i,
+                                                  text=str(v.get("version_number") or v.get("name") or ("#%d" % i)),
+                                                  values=(loaders, size, vtype, date))
+            except Exception:
+                pass
+        try:
+            if not versions:
+                self.lbl_modpack_version_hint.configure(text="没有匹配当前筛选的整合包版本：可把「游戏版本」或「加载器」改为「全部」后重试。")
+            else:
+                self.lbl_modpack_version_hint.configure(text="共 %d 个兼容版本，已默认选中最新版；可在列表中切换。" % len(versions))
+                self.modpack_versions_tree.selection_set("mpv0")
+                self.modpack_versions_tree.focus("mpv0")
+                self._on_modpack_version_select()
+        except Exception:
+            pass
+
+    def _on_modpack_version_select(self, _e=None) -> None:
+        try:
+            sel = self.modpack_versions_tree.selection()
+        except Exception:
+            sel = ()
+        if not sel:
+            return
+        s = str(sel[0])
+        if not s.startswith("mpv"):
+            return
+        try:
+            idx = int(s[3:])
+        except ValueError:
+            return
+        if 0 <= idx < len(self.modpack_versions_list):
+            v = self.modpack_versions_list[idx]
+            self.modpack_selected_version = v
+            try:
+                f = primary_mod_file(v)
+                fname = str(f.get("filename") or "—")
+                fsize = fmt_bytes(f.get("size"))
+            except Exception:
+                fname, fsize = "—", "—"
+            try:
+                self.lbl_modpack_version_hint.configure(
+                    text="已选：%s  ·  %s（%s）" % (v.get("version_number") or v.get("name") or "?", fname, fsize))
+            except Exception:
+                pass
+
+    def _on_modpack_download(self) -> None:
+        v = self.modpack_selected_version
+        if not v or not self.modpack_current_pid:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先搜索，并在右侧「可用整合包版本」列表中选择一个版本。", parent=self.root)
+            self._append_log("WARN", "尚未选择要下载的整合包版本。")
+            return
+        dest = self.modpack_dir_var.get().strip()
+        if not dest:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请选择整合包保存目录。", parent=self.root)
+            return
+        try:
+            f = primary_mod_file(v)
+        except Exception as e:
+            self._append_log("ERROR", "整合包文件信息无效：" + friendly_error(e))
+            return
+        urls = f.get("url")
+        if not urls:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "该整合包版本没有可下载的文件地址。", parent=self.root)
+            return
+        fname = str(f.get("filename") or ("%s.mrpack" % (self.modpack_current_pid or "modpack")))
+        try:
+            size = int(f.get("size") or 0)
+        except Exception:
+            size = 0
+        hashes = f.get("hashes") or {}
+        sha1 = hashes.get("sha1") if isinstance(hashes, dict) else None
+        sha512 = hashes.get("sha512") if isinstance(hashes, dict) else None
+        title = str((self.modpack_current_project or {}).get("title") or self.modpack_current_pid)
+        ver_txt = str(v.get("version_number") or v.get("name") or "")
+        dest_path = Path(dest) / fname
+        if not fname.lower().endswith(".mrpack"):
+            self._append_log("WARN", "该文件不是 .mrpack 后缀（%s），可能不是标准整合包，仍会尝试下载。" % fname)
+
+        def task(ctx: TaskContext) -> TaskResult:
+            ctx.set_totals(size, 1, "准备下载整合包：%s" % fname)
+            ctx.log("下载整合包「%s」%s → %s" % (title, ver_txt, dest_path), "INFO")
+            ctx.set_status("下载整合包：%s" % fname)
+            status = download_file(urls if isinstance(urls, list) else [str(urls)], dest_path, ctx=ctx,
+                                   size=size or None, sha1=sha1, sha512=sha512, label=fname,
+                                   allow_skip=True, verify_existing=True, verbose=True)
+            if status == "skipped":
+                ctx.log("文件已存在且校验通过，跳过下载：%s" % dest_path, "INFO")
+            ctx.set_status("整合包下载完成")
+            return TaskResult("整合包已保存：%s（%s）· 可使用支持 .mrpack 的启动器导入"
+                              % (dest_path, fmt_bytes(size if size else dest_path.stat().st_size)))
+
+        self._start_task("下载整合包：%s" % title, task)
+
     # ------------------------------------------------------------------ 关闭
     # ------------------------------------------------------------------ 启动页逻辑
     def _select_tab(self, key: str) -> None:
+        key = (key or "").strip().lower()
         sub_map = {"mc": getattr(self, "tab_mc", None),
                    "loader": getattr(self, "tab_loader", None),
                    "mod": getattr(self, "tab_mod", None),
+                   "modpack": getattr(self, "tab_modpack", None),
                    "java": getattr(self, "tab_java", None)}
         if key in sub_map:
             try:
@@ -6159,13 +6672,32 @@ class PythonMCApp:
             except Exception:
                 pass
             return
+        if key in ("lan", "server", "lan_share", "lan_settings"):
+            try:
+                self.nb.select(self.tab_lan)
+                if key == "server":
+                    self.lan_settings_nb.select(self.tab_server)
+                elif key == "lan":
+                    self.lan_settings_nb.select(self.tab_lan_share)
+                self._update_lan_admin_state()
+                self._on_lan_settings_subtab_changed()
+            except Exception:
+                pass
+            return
+        if key in ("skin", "settings"):
+            try:
+                self.nb.select(self.tab_settings)
+                if key == "skin":
+                    self.settings_nb.select(self.tab_skin)
+                else:
+                    self.settings_nb.select(self.tab_settings_general)
+                self._on_settings_subtab_changed()
+            except Exception:
+                pass
+            return
         tab = {"home": getattr(self, "tab_home", None),
                "download": getattr(self, "tab_download", None),
-               "modlib": getattr(self, "tab_modlib", None),
-               "skin": getattr(self, "tab_skin", None),
-               "lan": getattr(self, "tab_lan", None),
-               "server": getattr(self, "tab_server", None),
-               "settings": getattr(self, "tab_settings", None)}.get(key)
+               "modlib": getattr(self, "tab_modlib", None)}.get(key)
         if tab is not None:
             try:
                 self.nb.select(tab)
@@ -6342,6 +6874,70 @@ class PythonMCApp:
         self.home_selected_vid = sel[0]
         self._update_home_selected_info(sel[0])
 
+    def _on_home_delete_version(self) -> None:
+        d = self.home_dir_var.get().strip() or self.mc_dir_var.get().strip()
+        if not d:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先选择 Minecraft 游戏目录。", parent=self.root)
+            return
+        try:
+            sel = self.home_versions_tree.selection()
+        except Exception:
+            sel = ()
+        vid = sel[0] if sel else self.home_selected_vid
+        if not vid:
+            if not self.no_popup:
+                messagebox.showwarning("提示", "请先在「已安装版本」列表中选择要删除的版本。", parent=self.root)
+            self._append_log("WARN", "未选择要删除的 Minecraft 版本。")
+            return
+        try:
+            versions_dir = (Path(d) / "versions").resolve()
+            vdir = (versions_dir / str(vid)).resolve()
+            vdir.relative_to(versions_dir)
+        except Exception:
+            msg = "版本名称不合法，已取消删除：%s" % vid
+            self._append_log("ERROR", msg)
+            if not self.no_popup:
+                messagebox.showerror("删除失败", msg, parent=self.root)
+            return
+        if not vdir.is_dir():
+            msg = "找不到该版本的目录：%s" % vdir
+            self._append_log("WARN", msg)
+            self._refresh_home_versions()
+            if not self.no_popup:
+                messagebox.showwarning("提示", msg, parent=self.root)
+            return
+        confirmed = os.environ.get("PYMC_TEST_AUTO_CONFIRM_DELETE") == "1"
+        if not confirmed and not self.no_popup:
+            confirmed = messagebox.askyesno(
+                "删除 Minecraft 版本",
+                "确定要删除已安装版本「%s」吗？\n\n将删除目录：%s\n\n只会删除这个版本的文件夹，不会删除其他版本、共享依赖库或存档；删除后无法恢复。" % (vid, vdir),
+                parent=self.root)
+        if not confirmed:
+            self._append_log("INFO", "已取消删除版本：%s" % vid)
+            return
+        try:
+            shutil.rmtree(str(vdir))
+        except Exception as e:
+            msg = "删除版本「%s」失败：%s" % (vid, friendly_error(e))
+            self._append_log("ERROR", msg)
+            if not self.no_popup:
+                messagebox.showerror("删除失败", msg, parent=self.root)
+            return
+        if self.home_selected_vid == vid:
+            self.home_selected_vid = None
+        if getattr(self, "mc_current_vid", None) == vid:
+            self.mc_current_vid = None
+            try:
+                self._clear_mc_detail()
+            except Exception:
+                pass
+        self._append_log("OK", "已删除 Minecraft 版本：%s（目录 %s）" % (vid, vdir))
+        self._refresh_home_versions()
+        if not self.no_popup:
+            messagebox.showinfo("已删除", "已删除 Minecraft 版本「%s」。\n其他版本、共享依赖库和存档未受影响。" % vid,
+                                parent=self.root)
+
     def _refresh_home_java(self) -> None:
         if getattr(self, "_home_java_busy", False):
             return
@@ -6460,7 +7056,8 @@ class PythonMCApp:
 
     def _on_tab_changed(self, _e=None) -> None:
         try:
-            if self.nb.select() == str(self.tab_home):
+            cur = self.nb.select()
+            if cur == str(self.tab_home):
                 cur_mc = self.mc_dir_var.get().strip()
                 p = normalize_mc_dir_path(cur_mc)
                 if p is not None and str(p) != self.home_dir_var.get().strip():
@@ -6469,19 +7066,39 @@ class PythonMCApp:
                 self._refresh_home_versions()
                 self._refresh_home_java()
                 self._update_home_account_ui()
-            elif self.nb.select() == str(self.tab_modlib):
+            elif cur == str(self.tab_modlib):
                 self._refresh_modlib()
-            elif self.nb.select() == str(self.tab_skin):
-                self._refresh_skin_lists()
-            elif self.nb.select() == str(self.tab_lan):
+            elif cur == str(self.tab_lan):
+                self._update_lan_admin_state()
+                self._on_lan_settings_subtab_changed()
+            elif cur == str(self.tab_settings):
+                self._on_settings_subtab_changed()
+        except Exception:
+            pass
+
+    def _on_lan_settings_subtab_changed(self, _e=None) -> None:
+        try:
+            if not hasattr(self, "lan_settings_nb"):
+                return
+            cur = self.lan_settings_nb.select()
+            if cur == str(getattr(self, "tab_lan_share", "")):
                 self._refresh_lan_ip_choices()
                 self._update_lan_ui()
                 self._update_lan_summary()
-            elif self.nb.select() == str(self.tab_server):
+            elif cur == str(getattr(self, "tab_server", "")):
                 self._refresh_server_ip_choices()
                 self._refresh_server_versions()
                 self._update_server_meta_hint()
                 self._update_server_ui()
+        except Exception:
+            pass
+
+    def _on_settings_subtab_changed(self, _e=None) -> None:
+        try:
+            if not hasattr(self, "settings_nb"):
+                return
+            if self.settings_nb.select() == str(getattr(self, "tab_skin", "")):
+                self._refresh_skin_lists()
         except Exception:
             pass
 
@@ -7408,7 +8025,7 @@ class PythonMCApp:
         return max(1, min(65535, port))
 
     def _build_lan_tab(self) -> None:
-        tab = self.tab_lan
+        tab = self.tab_lan_share
         tab.grid_columnconfigure(0, weight=1)
         tab.grid_rowconfigure(0, weight=1)
         wrapper, inner, canvas = self._make_scroll_panel(tab, C["bg"], height=200)
@@ -8305,7 +8922,7 @@ class PythonMCApp:
         self.make_button(b2, "检测服务器", self._on_server_diagnose, font_size=8, padx=7, pady=4).pack(side="left", padx=(0, 4))
         self.make_button(b2, "打开服务端目录", self._on_server_open_dir, font_size=8, padx=7, pady=4).pack(side="left")
 
-        tk.Label(status, text="「服务端」是真正的 Minecraft 联机服务器（开服后其他玩家可以在游戏「多人游戏 → 添加服务器」里输入上面的地址加入），不是「局域网」页的网页文件下载服务。首次点击「开启服务端」会自动按所选类型和版本下载/安装服务端（原版约 50MB，Fabric / Forge 会下载依赖库），写入 eula.txt 和 server.properties 后后台运行。",
+        tk.Label(status, text="「服务端」是真正的 Minecraft 联机服务器（开服后其他玩家可以在游戏「多人游戏 → 添加服务器」里输入上面的地址加入），不是「局域网」页的网页文件下载服务。首次点击「开启服务端」会自动按所选类型和版本下载/安装服务端（原版约 50MB，Fabric / Forge 会下载依赖库），写入 eula.txt、server.properties 和 ops.json 后后台运行。开服电脑上的玩家（启动页当前玩家名）会自动设为 4 级管理员（OP）。",
                  font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left", wraplength=980).pack(fill="x", padx=16, pady=(0, 10))
 
         # ---- 服务端配置卡片 ----
@@ -8412,6 +9029,7 @@ class PythonMCApp:
         tips_text = ("• 其他玩家必须和开服电脑在同一个局域网 / 同一个 Wi-Fi / 同一手机热点；他们在 Minecraft「多人游戏 → 添加服务器」里填写上方复制的服务器链接（IP:端口）。\n"
                      "• 点「复制服务器链接」会复制当前对外 IP + 端口的地址；服务端未启动时其他玩家连不上，请先点「开启服务端（一键开服）」。\n"
                      "• 默认 online-mode 关闭，离线/正版玩家都可以进；勾选「正版验证」后只允许正版账号进入。\n"
+                     "• 开服电脑的玩家（启动页里的玩家名）会自动写入 ops.json 成为 4 级管理员（OP），进游戏可直接用 /gamemode、/tp、/ban 等命令；正版验证模式使用当前登录正版账号的 UUID，离线模式使用离线 UUID。\n"
                      "• 以管理员身份运行时，开服会自动在 Windows 防火墙放行当前端口（只允许本地子网）；不是管理员时首次开服请允许 Java 通过防火墙。\n"
                      "• 如果提示端口被占用，把端口改成 25566 等空闲端口后重新开启服务端；如果 Java 版本不够，请在「下载 → Java 下载」里安装提示的 Java 版本。\n"
                      "• 服务器关闭窗口后不会退出：由启动器后台托管；关闭启动器或点「停止服务端」时才会停止服务端并保存世界。")
@@ -8594,6 +9212,205 @@ class PythonMCApp:
             if not self.no_popup:
                 messagebox.showerror("服务端安装失败", err, parent=self.root)
 
+    # ------------------------------------------------------------------ 管理员权限 / 以服务器管理员启动游戏
+    def _is_windows_admin(self) -> bool:
+        if os.name != "nt":
+            return True
+        if srvmgr is not None and hasattr(srvmgr, "is_admin_windows"):
+            try:
+                return bool(srvmgr.is_admin_windows())
+            except Exception:
+                pass
+        try:
+            import ctypes
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+
+    def _update_lan_admin_state(self) -> None:
+        if not hasattr(self, "lbl_lan_admin_state"):
+            return
+        try:
+            if os.name != "nt":
+                self.lbl_lan_admin_state.configure(text="当前系统不是 Windows：无需 Windows 管理员权限", fg=C["green"])
+            elif self._is_windows_admin():
+                self.lbl_lan_admin_state.configure(text="当前权限：管理员（已满足开服电脑必须是管理员的要求）", fg=C["green"])
+            else:
+                self.lbl_lan_admin_state.configure(text="当前权限：普通用户（开启服务端时会自动请求管理员权限并重启启动器）", fg=C["yellow"])
+        except Exception:
+            pass
+
+    def _effective_player_name(self) -> str:
+        if (isinstance(self.account_profile, dict) and self.account_profile.get("access_token")
+                and self.account_profile.get("name")):
+            return str(self.account_profile.get("name"))
+        return self.launch_player_var.get().strip() or "Player"
+
+    def _relaunch_elevated(self, extra_args: List[str]) -> bool:
+        """以管理员身份（UAC）重新启动启动器；成功返回 True 并自动关闭当前实例。"""
+        if os.name != "nt":
+            return False
+        if getattr(self, "_restarting", False):
+            return True
+        try:
+            exe = sys.executable
+            if getattr(sys, "frozen", False):
+                args = list(sys.argv[1:])
+            else:
+                args = [str(Path(__file__).resolve())] + list(sys.argv[1:])
+            for a in extra_args:
+                if a not in args:
+                    args.append(a)
+            params = subprocess.list2cmdline(args)
+            try:
+                import ctypes
+                rc = int(ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, str(APP_HOME_DIR), 1))
+            except Exception as e:
+                self._append_log("ERROR", "请求管理员权限失败：" + friendly_error(e))
+                return False
+            if rc <= 32:
+                self._append_log("WARN", "未获得管理员权限（UAC 被取消或系统拒绝，代码 %d）。请右键启动器选择「以管理员身份运行」后再开服。" % rc)
+                if not self.no_popup:
+                    messagebox.showwarning("需要管理员权限",
+                                           "开服电脑必须以管理员身份运行启动器。\n\n刚刚没有获得管理员权限（可能取消了 UAC 提示）。\n请关闭本窗口，右键启动器选择「以管理员身份运行」。",
+                                           parent=self.root)
+                return False
+            self._restarting = True
+            try:
+                self._save_config()
+            except Exception:
+                pass
+            try:
+                if self.lan_server is not None:
+                    self.lan_server.stop()
+                    self.lan_server = None
+            except Exception:
+                pass
+            try:
+                if self.mc_server is not None and self.mc_server.is_running():
+                    self.mc_server.stop(timeout=5)
+            except Exception:
+                pass
+            try:
+                self._ms_login_cancel.set()
+            except Exception:
+                pass
+            if v15 is not None:
+                try:
+                    v15.stop_random_music()
+                except Exception:
+                    pass
+
+            def _close_old() -> None:
+                try:
+                    self.root.destroy()
+                except Exception:
+                    pass
+
+            try:
+                self.root.after(250, _close_old)
+            except Exception:
+                _close_old()
+            return True
+        except Exception as e:
+            self._restarting = False
+            self._append_log("ERROR", "以管理员身份重启失败：" + friendly_error(e))
+            return False
+
+    def _ensure_server_admin(self) -> bool:
+        """开服前强制检查管理员权限：非管理员自动请求 UAC 重启并自动开服。"""
+        if os.name != "nt":
+            return True
+        if self._is_windows_admin():
+            return True
+        if os.environ.get("PYMC_NO_ELEVATE") == "1":
+            self._append_log("WARN", "当前不是管理员权限（PYMC_NO_ELEVATE 已禁止自动提权），无法开启服务端。")
+            return False
+        self._append_log("STEP", "启动服务端要求开服电脑为 Windows 管理员：正在请求管理员权限并自动重启启动器…")
+        return False if self._relaunch_elevated(["--server-autostart"]) else False
+
+    def _auto_start_server_after_elevation(self) -> None:
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            self._select_tab("server")
+            self._update_lan_admin_state()
+        except Exception:
+            pass
+        if os.name == "nt" and not self._is_windows_admin():
+            self._append_log("ERROR", "仍未获得管理员权限，无法自动开启服务端。请右键启动器「以管理员身份运行」。")
+            return
+        self._append_log("STEP", "已以管理员身份启动：正在自动开启联机服务端…")
+        try:
+            self.root.after(300, self._on_server_toggle)
+        except Exception:
+            self._on_server_toggle()
+
+    def _on_lan_elevate_restart(self) -> None:
+        if os.name != "nt":
+            self._append_log("INFO", "当前系统不是 Windows，无需管理员提权。")
+            return
+        if self._is_windows_admin():
+            self._append_log("INFO", "当前已经是管理员权限，无需重复提权。")
+            self._update_lan_admin_state()
+            if not self.no_popup:
+                messagebox.showinfo("管理员权限", "当前启动器已经是管理员权限。", parent=self.root)
+            return
+        had_server = bool(self.mc_server is not None and self.mc_server.is_running())
+        if had_server:
+            if not self.no_popup:
+                if not messagebox.askyesno("需要管理员权限",
+                                           "重启启动器会先停止当前正在运行的联机服务端（保存世界），然后以管理员身份重启并自动开服，是否继续？",
+                                           parent=self.root):
+                    return
+        self._append_log("STEP", "正在以管理员身份重启启动器…")
+        self._relaunch_elevated(["--server-autostart"] if had_server else [])
+
+    def _on_lan_admin_launch(self) -> None:
+        """以服务器管理员（OP 4 级）身份启动游戏：写入 ops.json，服务端运行中立即 op，再启动 Minecraft。"""
+        if srvmgr is None:
+            self._append_log("ERROR", "服务端模块 pymc_server_manager.py 加载失败，无法设置服务器管理员。")
+            return
+        player = self._effective_player_name()
+        try:
+            server_dir = self._server_dir_path()
+            online = bool(self.server_online_var.get())
+            host_uuid = ""
+            if online and isinstance(self.account_profile, dict):
+                host_uuid = str(self.account_profile.get("uuid") or "")
+            if online and not host_uuid:
+                self._append_log("WARN", "当前开启了正版验证但没有登录正版账号：将使用离线 UUID 写入管理员，正版登录后请重新点击。")
+            info = srvmgr.write_server_ops(server_dir, player, level=4, online_mode=online, profile_uuid=host_uuid)
+            self._append_log("OK", "已将主机玩家「%s」设为服务器管理员（OP 4 级，%s）：%s" %
+                             (player, "正版 UUID" if info.get("used_online_uuid") else "离线 UUID",
+                              Path(str(info.get("path") or (Path(server_dir) / "ops.json")))))
+            srv = getattr(self, "mc_server", None)
+            if srv is not None and srv.is_running():
+                try:
+                    ok = srv.send_command("op %s" % player)
+                    if ok:
+                        self._append_log("OK", "联机服务端正在运行：已立即发送 op %s，进入游戏即为服务器管理员。" % player)
+                    else:
+                        self._append_log("WARN", "联机服务端正在运行，但 op 命令未能写入控制台；请重启服务端或进入游戏后输入 op %s。" % player)
+                except Exception as e:
+                    self._append_log("WARN", "向联机服务端发送 op 命令失败：%s" % friendly_error(e))
+            else:
+                self._append_log("INFO", "联机服务端当前未开启：管理员权限已写入 ops.json，开启服务端后生效。")
+        except Exception as e:
+            self._append_log("ERROR", "设置服务器管理员失败：" + friendly_error(e))
+            if not self.no_popup:
+                messagebox.showerror("以服务器管理员启动游戏", "设置服务器管理员失败：\n" + friendly_error(e), parent=self.root)
+            return
+        self._append_log("STEP", "正在以服务器管理员「%s」身份启动游戏…" % player)
+        try:
+            self._select_tab("home")
+        except Exception:
+            pass
+        try:
+            self.root.after(120, self._on_home_launch)
+        except Exception:
+            self._on_home_launch()
+
     def _on_server_toggle(self) -> None:
         if srvmgr is None:
             msg = "服务端模块 pymc_server_manager.py 加载失败，请确认源码文件完整。"
@@ -8617,6 +9434,8 @@ class PythonMCApp:
                     self.queue.put(("server_state", {"state": "stopped"}))
             threading.Thread(target=stopper, name="pymc-mcserver-stop", daemon=True).start()
             return
+        if not self._ensure_server_admin():
+            return
         if not self._server_installed_matches():
             self._append_log("INFO", "未检测到匹配的服务端（%s · %s），将先自动下载/安装，然后立即开服…" % (self._server_kind_label(), self.server_version_var.get().strip() or "?"))
             self._on_server_install(start_after=True)
@@ -8627,6 +9446,8 @@ class PythonMCApp:
         if srvmgr is None:
             return
         if self._server_installing:
+            return
+        if not self._ensure_server_admin():
             return
         try:
             server_dir = self._server_dir_path()
@@ -8668,14 +9489,30 @@ class PythonMCApp:
             self.server_players_var.set(str(players))
             self.server_mem_var.set(str(mem))
             self._save_config()
+            host_player = self._effective_player_name()
+            host_uuid = ""
+            if online and isinstance(self.account_profile, dict):
+                host_uuid = str(self.account_profile.get("uuid") or "")
+            if online and not host_uuid:
+                self._append_log("WARN", "已勾选正版验证，但当前没有登录正版账号：主机玩家「%s」的管理员（OP）可能无法匹配，请先在启动页登录正版账号，或取消正版验证。" % host_player)
+            ops_info = srvmgr.write_server_ops(server_dir, host_player, level=4, online_mode=online,
+                                               profile_uuid=host_uuid)
             srvmgr.write_server_config(server_dir, port=port, max_players=players,
                                        online_mode=online, motd=motd)
+            self._append_log("INFO", "已将开服电脑的主机玩家「%s」设为服务器管理员（OP 4 级，%s）" %
+                             (host_player, "正版 UUID" if ops_info.get("used_online_uuid") else "离线 UUID"))
+
+            def write_runtime_config() -> None:
+                srvmgr.write_server_ops(server_dir, host_player, level=4, online_mode=online,
+                                        profile_uuid=host_uuid)
+                srvmgr.write_server_config(server_dir, port=port, max_players=players,
+                                           online_mode=online, motd=motd)
+
             proc = srvmgr.ServerProcess(
                 server_dir, java_path, mem_mb=mem,
                 log_cb=lambda line: self.queue.put(("server_console", {"line": line})),
                 state_cb=lambda data: self.queue.put(("server_state", data)),
-                config_cb=lambda: srvmgr.write_server_config(server_dir, port=port, max_players=players,
-                                                              online_mode=online, motd=motd))
+                config_cb=write_runtime_config)
             self.mc_server = proc
             self._server_state = "starting"
             self._append_log("STEP", "正在启动 %s · Minecraft %s（Java：%s）…" % (self._server_kind_label(), mc, java_path))
@@ -8889,7 +9726,7 @@ class PythonMCApp:
         return row
 
     def _build_settings_tab(self) -> None:
-        tab = self.tab_settings
+        tab = self.tab_settings_general
         canvas = tk.Canvas(tab, bg=C["bg"], highlightthickness=0)
         sb = ttk.Scrollbar(tab, orient="vertical", command=canvas.yview, style="Dark.Vertical.TScrollbar")
         canvas.configure(yscrollcommand=sb.set)
@@ -9473,8 +10310,11 @@ def main() -> None:
     root = tk.Tk()
     app = PythonMCApp(root)
     start_tab = os.environ.get("PYMC_START_TAB", "").strip().lower()
-    if start_tab in ("home", "download", "mc", "loader", "mod", "java", "modlib", "skin", "settings"):
+    if start_tab in ("home", "download", "mc", "loader", "mod", "modpack", "java", "modlib", "skin", "settings",
+                     "lan", "server", "lan_settings", "lan_share"):
         root.after(120, lambda: app._select_tab(start_tab))
+    if "--server-autostart" in sys.argv:
+        root.after(1700, app._auto_start_server_after_elevation)
     root.mainloop()
 
 
