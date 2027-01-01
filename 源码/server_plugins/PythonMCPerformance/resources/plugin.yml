@@ -1,0 +1,15 @@
+name: PythonMCPerformance
+main: cn.pymc.perf.PythonMCPerformance
+version: 1.8.5
+api-version: '1.20'
+author: PythonMC
+description: PythonMC 性能优化：把自动清理掉落物、掉落物合并、实体上限、漏斗限流、红石限制、爆炸限制等性能优化功能以插件形式内置，全部集成在 /perf 菜单。
+commands:
+  perf:
+    description: 打开 PythonMC 性能优化菜单
+    usage: /perf
+    aliases: [performance, youhua]
+permissions:
+  pythonmc.perf.admin:
+    description: 修改性能优化开关
+    default: op

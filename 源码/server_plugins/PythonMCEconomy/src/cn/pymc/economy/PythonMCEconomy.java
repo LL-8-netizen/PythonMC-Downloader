@@ -412,6 +412,30 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
         setBalance(id, getBalance(id) + amount);
     }
 
+    public double apiGetBalance(UUID id) {
+        return getBalance(id);
+    }
+
+    public boolean apiWithdraw(UUID id, double amount) {
+        if (id == null || amount <= 0) {
+            return false;
+        }
+        boolean ok = take(id, amount);
+        if (ok) {
+            saveBalances();
+        }
+        return ok;
+    }
+
+    public boolean apiDeposit(UUID id, double amount) {
+        if (id == null || amount <= 0) {
+            return false;
+        }
+        add(id, amount);
+        saveBalances();
+        return true;
+    }
+
     private String money(double value) {
         return fmt.format(value) + " " + CURRENCY;
     }

@@ -8137,6 +8137,7 @@ class PythonMCApp:
         self.btn_lan_copy.pack(side="left", padx=(0, 4))
         self.make_button(b2, "打开页面", self._on_lan_open_page, font_size=8, padx=7, pady=4).pack(side="left", padx=(0, 4))
         self.make_button(b2, "刷新共享列表", self._on_lan_refresh, font_size=8, padx=7, pady=4).pack(side="left")
+        self.make_button(btns, "打开万维网服务器 EXE", self._on_open_web_server, font_size=8, padx=8, pady=4).pack(fill="x", pady=(6, 0))
 
         info = tk.Frame(status, bg=C["panel"])
         info.pack(fill="x", padx=16, pady=(4, 12))
@@ -8621,6 +8622,29 @@ class PythonMCApp:
             webbrowser.open(srv.primary_url())
         except Exception as e:
             self._append_log("ERROR", f"打开浏览器失败：{friendly_error(e)}")
+
+    def _on_open_web_server(self) -> None:
+        try:
+            exe_name = "PythonMC万维网服务器.exe"
+            candidates = [APP_HOME_DIR / exe_name]
+            if getattr(sys, "frozen", False):
+                candidates.append(Path(sys.executable).resolve().parent / exe_name)
+            for p in candidates:
+                if p.is_file():
+                    subprocess.Popen([str(p)], cwd=str(p.parent))
+                    self._append_log("OK", f"已启动独立万维网服务器：{p}")
+                    return
+            script = Path(__file__).resolve().parent / "PythonMC万维网服务器.py"
+            if script.is_file():
+                subprocess.Popen([sys.executable, str(script)], cwd=str(script.parent))
+                self._append_log("OK", f"已启动万维网服务器脚本：{script}")
+                return
+            msg = f"没有找到 {exe_name}。请把它放在启动器同目录，或下载完整压缩包。"
+            self._append_log("ERROR", msg)
+            if not self.no_popup:
+                messagebox.showwarning("万维网服务器", msg, parent=self.root)
+        except Exception as e:
+            self._append_log("ERROR", f"启动万维网服务器失败：{friendly_error(e)}")
 
     def _on_lan_diagnose(self) -> None:
         def worker() -> None:

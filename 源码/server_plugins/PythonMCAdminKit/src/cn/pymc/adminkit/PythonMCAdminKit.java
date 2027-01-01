@@ -14,6 +14,7 @@ import java.util.UUID;
 
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
+import org.bukkit.Chunk;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -963,6 +964,59 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         }
     }
 
+    private static Object getChunkHolderManager(World world) {
+        try {
+            Object handle = world.getClass().getMethod("getHandle").invoke(world);
+            Object scheduler = invokeNoArg(handle, "moonrise$getChunkTaskScheduler");
+            if (scheduler == null) {
+                return null;
+            }
+            return getFieldUp(scheduler, "chunkHolderManager");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void drainUnload(World world, int cx, int cz) {
+        try {
+            Object manager = getChunkHolderManager(world);
+            if (manager != null) {
+                try {
+                    manager.getClass().getMethod("processUnloads").invoke(manager);
+                } catch (Throwable ignored) {
+                }
+            }
+            Object handle = world.getClass().getMethod("getHandle").invoke(world);
+            Object source = invokeNoArg(handle, "getChunkSource");
+            if (source != null) {
+                try {
+                    source.getClass().getMethod("purgeUnload").invoke(source);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isChunkHolderGone(World world, int cx, int cz) {
+        try {
+            Object manager = getChunkHolderManager(world);
+            if (manager != null) {
+                Object holder = manager.getClass().getMethod("getChunkHolder", int.class, int.class)
+                        .invoke(manager, Integer.valueOf(cx), Integer.valueOf(cz));
+                if (holder != null) {
+                    return false;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            return !world.isChunkLoaded(cx, cz);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     private boolean tryRegenerateChunk(World world, int cx, int cz) {
         try {
             Method m = world.getClass().getMethod("regenerateChunk", int.class, int.class);
@@ -982,6 +1036,8 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         private final int cz;
         private final String busyKey;
         private final Map<UUID, Location> displaced = new HashMap<UUID, Location>();
+        private boolean prevKeepSpawn = true;
+        private boolean keepSpawnChanged = false;
 
         ChunkResetJob(Player admin, World world, int cx, int cz) {
             this.admin = admin;
@@ -997,19 +1053,40 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
                 return;
             }
             getLogger().info("区块重置开始：" + busyKey);
-            if (world.isChunkLoaded(cx, cz)) {
-                Location temp = chooseTempLocation(world, cx, cz);
-                int radiusChunks = Bukkit.getViewDistance() + 3;
-                for (Player p : world.getPlayers()) {
-                    int pcx = p.getLocation().getBlockX() >> 4;
-                    int pcz = p.getLocation().getBlockZ() >> 4;
-                    if (Math.abs(pcx - cx) <= radiusChunks && Math.abs(pcz - cz) <= radiusChunks) {
-                        displaced.put(p.getUniqueId(), p.getLocation().clone());
-                        try {
-                            p.teleport(temp, PlayerTeleportEvent.TeleportCause.PLUGIN);
-                        } catch (Throwable ignored) {
+            prevKeepSpawn = world.getKeepSpawnInMemory();
+            int radiusChunks = Bukkit.getViewDistance() + 3;
+            boolean needMove = false;
+            for (Player p : world.getPlayers()) {
+                int pcx = p.getLocation().getBlockX() >> 4;
+                int pcz = p.getLocation().getBlockZ() >> 4;
+                if (Math.abs(pcx - cx) <= radiusChunks && Math.abs(pcz - cz) <= radiusChunks) {
+                    needMove = true;
+                    break;
+                }
+            }
+            if (world.isChunkLoaded(cx, cz) || needMove) {
+                if (prevKeepSpawn) {
+                    try {
+                        world.setKeepSpawnInMemory(false);
+                        keepSpawnChanged = true;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (needMove) {
+                    Location temp = chooseTempLocation(world, cx, cz);
+                    if (temp != null) {
+                        for (Player p : world.getPlayers()) {
+                            int pcx = p.getLocation().getBlockX() >> 4;
+                            int pcz = p.getLocation().getBlockZ() >> 4;
+                            if (Math.abs(pcx - cx) <= radiusChunks && Math.abs(pcz - cz) <= radiusChunks) {
+                                displaced.put(p.getUniqueId(), p.getLocation().clone());
+                                try {
+                                    p.teleport(temp, PlayerTeleportEvent.TeleportCause.PLUGIN);
+                                } catch (Throwable ignored) {
+                                }
+                                p.sendMessage(PREFIX + ChatColor.YELLOW + "管理员正在重置区块 (" + cx + ", " + cz + ")，已暂时将你传送到安全位置，完成后会自动返回。");
+                            }
                         }
-                        p.sendMessage(PREFIX + ChatColor.YELLOW + "管理员正在重置区块 (" + cx + ", " + cz + ")，已暂时将你传送到安全位置，完成后会自动返回。");
                     }
                 }
             }
@@ -1017,36 +1094,35 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         }
 
         private Location chooseTempLocation(World w, int cx, int cz) {
-            int safe = Math.max(256, (Bukkit.getViewDistance() + 4) * 16 + 64);
-            int bx = cx * 16 + 8;
-            int bz = cz * 16 + 8;
-            Location[] candidates = new Location[] {
-                    w.getSpawnLocation(),
-                    new Location(w, bx + safe, 64.0D, bz),
-                    new Location(w, bx - safe, 64.0D, bz),
-                    new Location(w, bx, 64.0D, bz + safe),
-                    new Location(w, bx, 64.0D, bz - safe)
-            };
-            for (Location c : candidates) {
-                if (c == null) {
-                    continue;
+            int need = Bukkit.getViewDistance() + 3;
+            try {
+                for (Chunk ch : w.getLoadedChunks()) {
+                    if (Math.abs(ch.getX() - cx) <= need && Math.abs(ch.getZ() - cz) <= need) {
+                        continue;
+                    }
+                    int x = ch.getX() * 16 + 8;
+                    int z = ch.getZ() * 16 + 8;
+                    int y = w.getHighestBlockYAt(x, z) + 2;
+                    Location out = new Location(w, x + 0.5D, y, z + 0.5D);
+                    if (w.getWorldBorder().isInside(out)) {
+                        return out;
+                    }
                 }
-                if (Math.max(Math.abs(c.getBlockX() - bx), Math.abs(c.getBlockZ() - bz)) < safe) {
-                    continue;
-                }
-                if (!w.getWorldBorder().isInside(c)) {
-                    continue;
-                }
-                int y = w.getHighestBlockYAt(c.getBlockX(), c.getBlockZ()) + 2;
-                Location out = new Location(w, c.getBlockX() + 0.5D, y, c.getBlockZ() + 0.5D);
-                if (w.getWorldBorder().isInside(out)) {
-                    return out;
+            } catch (Throwable ignored) {
+            }
+            Location spawn = w.getSpawnLocation();
+            if (spawn != null) {
+                int scx = spawn.getBlockX() >> 4;
+                int scz = spawn.getBlockZ() >> 4;
+                if (Math.abs(scx - cx) > need || Math.abs(scz - cz) > need) {
+                    int y = w.getHighestBlockYAt(spawn.getBlockX(), spawn.getBlockZ()) + 2;
+                    Location out = new Location(w, spawn.getBlockX() + 0.5D, y, spawn.getBlockZ() + 0.5D);
+                    if (w.getWorldBorder().isInside(out)) {
+                        return out;
+                    }
                 }
             }
-            Location fallback = w.getSpawnLocation().clone();
-            int fy = w.getHighestBlockYAt(fallback.getBlockX(), fallback.getBlockZ()) + 2;
-            fallback.setY(Math.max(fy, w.getMinHeight() + 1));
-            return fallback;
+            return null;
         }
 
         private void waitForUnload() {
@@ -1057,23 +1133,28 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
                 @Override
                 public void run() {
                     if (settleTicks < 0) {
-                        if (!world.isChunkLoaded(cx, cz)) {
-                            settleTicks = 0;
-                            return;
-                        }
-                        if (ticks % 10 == 0) {
+                        if (ticks % 5 == 0) {
                             try {
                                 world.unloadChunkRequest(cx, cz);
                             } catch (Throwable ignored) {
                             }
+                            drainUnload(world, cx, cz);
+                        }
+                        if (isChunkHolderGone(world, cx, cz)) {
+                            settleTicks = 0;
+                            return;
                         }
                         ticks += 5;
-                        if (ticks >= 260) {
+                        if (ticks >= 300) {
                             cancel();
                             fail("区块仍被占用（可能有玩家或插件保持加载），已恢复玩家位置，请稍后重试。");
                         }
                     } else {
                         settleTicks += 5;
+                        try {
+                            drainUnload(world, cx, cz);
+                        } catch (Throwable ignored) {
+                        }
                         if (settleTicks >= 15) {
                             cancel();
                             finishReset();
@@ -1108,6 +1189,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
             new BukkitRunnable() {
                 @Override
                 public void run() {
+                    restoreKeepSpawn();
                     restorePlayers(true);
                     getLogger().info("区块重置完成：" + busyKey);
                     notifyAdmin(admin, ChatColor.GREEN + "区块 (" + cx + ", " + cz + ") 已重置并重新生成。");
@@ -1116,7 +1198,18 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
             }.runTask(PythonMCAdminKit.this);
         }
 
+        private void restoreKeepSpawn() {
+            if (keepSpawnChanged) {
+                keepSpawnChanged = false;
+                try {
+                    world.setKeepSpawnInMemory(prevKeepSpawn);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
         private void fail(String msg) {
+            restoreKeepSpawn();
             restorePlayers(false);
             getLogger().warning("区块重置失败：" + busyKey + " - " + ChatColor.stripColor(msg));
             notifyAdmin(admin, ChatColor.RED + msg);

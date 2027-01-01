@@ -2,7 +2,7 @@
 """PythonMC 全能下载器 v1.8.5.0 服务器插件管理。
 
 功能：
-  * 内置 8 个 PythonMC 服务器插件（交易、PVP、快速地形、管理员工具箱、服务器管家、趣味玩法、幸运方块、功能菜单）
+  * 内置 11 个 PythonMC 服务器插件（交易、PVP、城镇、军火库、性能优化、快速地形、管理员工具箱、服务器管家、趣味玩法、幸运方块、功能菜单）
   * 管理服务端 plugins 目录：查看、启用、停用、删除、安装本地 JAR
   * 通过 Modrinth 搜索并在线下载 Paper / Spigot / Bukkit 插件
   * 冲突检查、安装校验
@@ -91,9 +91,24 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
         "commands": ["/money", "/pay", "/shop", "/sell", "/ah", "/eco"],
     },
     {
-        "id": "pvp", "jar": "PythonMCPvP.jar", "name": "PythonMC PVP 系统", "category": "对战",
-        "desc": "个人 PVP 开关、世界 PVP 管理、击杀统计与排行榜、连杀播报、PVP 套装领取。",
+        "id": "pvp", "jar": "PythonMCPvP.jar", "name": "PythonMC PVP 竞技系统", "category": "对战",
+        "desc": "PVP 竞技菜单：1v1 / 3v3 / 5v5 / 10v10 实时匹配、人机对战、专用竞技场、个人 PVP 开关、胜负战绩、连杀统计、PVP 套装与金币奖励。",
         "commands": ["/pvp"],
+    },
+    {
+        "id": "town", "jar": "PythonMCTown.jar", "name": "PythonMC 城镇系统", "category": "城镇",
+        "desc": "出生点即城镇，8 套可购买房屋，城镇内除自己的房屋外禁止放置和挖掘方块；城镇大楼梯直通顶端华丽 PVP 竞技场，房屋购买接入金币系统。",
+        "commands": ["/town"],
+    },
+    {
+        "id": "guns", "jar": "PythonMCGuns.jar", "name": "PythonMC 军火库", "category": "枪械",
+        "desc": "军火库菜单领取手枪、步枪、狙击枪、霰弹枪、火箭筒，右键开火、无限子弹、独立冷却、弹道粒子、命中反馈与爆炸效果。",
+        "commands": ["/guns"],
+    },
+    {
+        "id": "perf", "jar": "PythonMCPerformance.jar", "name": "PythonMC 性能优化", "category": "性能",
+        "desc": "把常用性能优化 MOD 功能内置为插件：自动清理掉落物、掉落物合并、实体上限、漏斗限流、红石高频限制、TNT 与爆炸限制、滞留箭矢清理，全部在 /perf 菜单开关并实时监控 TPS。",
+        "commands": ["/perf"],
     },
     {
         "id": "terrain", "jar": "PythonMCTerrain.jar", "name": "PythonMC 快速地形", "category": "建筑",
@@ -122,7 +137,7 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     },
     {
         "id": "menu", "jar": "PythonMCMenu.jar", "name": "PythonMC 功能菜单", "category": "菜单",
-        "desc": "统一功能菜单（54 格）：加入服务器自动放入背包，右键、Q 丢弃或 F 交换副手即可打开；内含交易系统、有趣功能、管理员面板、服主面板四大入口，所有子功能无需输入命令。",
+        "desc": "统一功能菜单（54 格）：加入服务器自动放入背包，右键、Q 丢弃或 F 交换副手即可打开；内含城镇、PVP 竞技、军火库、性能优化、交易系统、有趣功能、管理员面板、服主面板，全部点击进入无需输入命令。",
         "commands": ["/b", "/menu", "/pymc"],
     },
 ]

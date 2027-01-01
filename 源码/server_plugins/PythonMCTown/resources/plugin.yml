@@ -1,0 +1,12 @@
+name: PythonMCTown
+main: cn.pymc.town.PythonMCTown
+version: 1.8.5
+author: PythonMC
+description: PythonMC 城镇系统：出生点即城镇，可购买房屋，城镇保护，城镇楼梯通往顶端 PVP 竞技场。
+api-version: '1.20'
+softdepend: [PythonMCEconomy]
+commands:
+  town:
+    description: 打开 PythonMC 城镇菜单
+    usage: /town
+    aliases: [city, chengzhen]

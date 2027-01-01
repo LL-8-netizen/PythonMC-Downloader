@@ -119,60 +119,92 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
         MenuHolder holder = new MenuHolder();
         Inventory inv = Bukkit.createInventory(holder, 54, MAIN_TITLE);
         holder.setInventory(inv);
-        ItemStack pane = pane(" ");
-        for (int i = 0; i < inv.getSize(); i++) {
-            inv.setItem(i, pane);
+
+        String[] edgeColors = new String[] {"CYAN_STAINED_GLASS_PANE", "LIGHT_BLUE_STAINED_GLASS_PANE", "BLUE_STAINED_GLASS_PANE",
+                "PURPLE_STAINED_GLASS_PANE", "MAGENTA_STAINED_GLASS_PANE", "PURPLE_STAINED_GLASS_PANE", "BLUE_STAINED_GLASS_PANE",
+                "LIGHT_BLUE_STAINED_GLASS_PANE", "CYAN_STAINED_GLASS_PANE"};
+        for (int i = 0; i < 54; i++) {
+            boolean edge = i < 9 || i >= 45 || i % 9 == 0 || i % 9 == 8;
+            if (edge) {
+                String color = edgeColors[i % edgeColors.length];
+                inv.setItem(i, makeItem(mat(color, "STAINED_GLASS_PANE"), " "));
+            } else {
+                inv.setItem(i, pane(" "));
+            }
         }
+        inv.setItem(0, makeItem(mat("MAGENTA_STAINED_GLASS_PANE", "STAINED_GLASS_PANE"), " "));
+        inv.setItem(8, makeItem(mat("MAGENTA_STAINED_GLASS_PANE", "STAINED_GLASS_PANE"), " "));
+        inv.setItem(45, makeItem(mat("MAGENTA_STAINED_GLASS_PANE", "STAINED_GLASS_PANE"), " "));
+        inv.setItem(53, makeItem(mat("MAGENTA_STAINED_GLASS_PANE", "STAINED_GLASS_PANE"), " "));
 
-        addButton(inv, 4, "BOOK", "PAPER", ChatColor.AQUA + "欢迎，" + p.getName(),
-                ChatColor.GRAY + "这里是 PythonMC 统一功能菜单",
-                ChatColor.GRAY + "交易、拍卖行、趣味玩法、管理员面板、服主面板",
-                ChatColor.GRAY + "全部点击下方图标进入，无需输入任何命令");
+        addButton(inv, 4, "NETHER_STAR", "BOOK", ChatColor.GOLD + "" + ChatColor.BOLD + "\u2726 \u6b22\u8fce\uff0c" + ChatColor.AQUA + p.getName() + ChatColor.GOLD + " \u2726",
+                ChatColor.GRAY + "\u8fd9\u91cc\u662f PythonMC \u7edf\u4e00\u529f\u80fd\u83dc\u5355",
+                ChatColor.GRAY + "\u57ce\u9547\u3001PVP \u7ade\u6280\u3001\u67aa\u68b0\u3001\u6027\u80fd\u4f18\u5316\u3001\u4ea4\u6613\u3001\u5a31\u4e50\u3001\u7ba1\u7406\u5168\u90e8\u96c6\u4e2d\u5728\u8fd9\u91cc",
+                ChatColor.YELLOW + "\u5168\u90e8\u70b9\u51fb\u56fe\u6807\u8fdb\u5165\uff0c\u65e0\u9700\u8f93\u5165\u4efb\u4f55\u547d\u4ee4");
 
-        // 四大主入口
-        addButton(inv, 19, "GOLD_INGOT", "EMERALD", ChatColor.GOLD + "" + ChatColor.BOLD + "交易系统",
-                ChatColor.GRAY + "普通玩家可用",
-                ChatColor.GREEN + "系统商店：56 种商品自由买卖",
-                ChatColor.GREEN + "拍卖行：玩家寄售 + 系统珍品",
-                ChatColor.GREEN + "附魔书 / 附魔物品 / 特殊道具",
-                ChatColor.YELLOW + "点击进入交易中心");
-        addButton(inv, 21, "FIREWORK_ROCKET", "SLIME_BALL", ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "有趣功能",
-                ChatColor.GRAY + "普通玩家可用",
-                ChatColor.GREEN + "16 种好玩功能：魔法雪球、幸运盲盒",
-                ChatColor.GREEN + "超级英雄、音符盒、幽灵恶作剧、彩带派对",
-                ChatColor.YELLOW + "点击进入有趣功能");
-        addButton(inv, 23, "DIAMOND_CHESTPLATE", "IRON_CHESTPLATE", ChatColor.RED + "" + ChatColor.BOLD + "管理员面板",
-                ChatColor.GRAY + "管理员可用（服主也能使用）",
-                ChatColor.GREEN + "管理员神装一键领取",
-                ChatColor.GREEN + "治疗、飞行、无敌、隐身、游戏模式",
-                ChatColor.GREEN + "天气时间、保存世界、清理药水、回出生点",
-                ChatColor.YELLOW + "点击打开管理员面板");
-        addButton(inv, 25, "NETHER_STAR", "BEACON", ChatColor.GOLD + "" + ChatColor.BOLD + "服主面板",
-                ChatColor.GRAY + "服主专用（开服务器的玩家）",
-                ChatColor.GREEN + "管理员管理：添加 / 移除管理员",
-                ChatColor.GREEN + "维护模式、公告中心、智能诊断",
-                ChatColor.GREEN + "清理掉落物、保存世界、一键优化、自动开关",
-                ChatColor.YELLOW + "点击直接打开服主面板");
+        addButton(inv, 10, "GRASS_BLOCK", "EMERALD", ChatColor.GREEN + "" + ChatColor.BOLD + "\u57ce\u9547\u7cfb\u7edf",
+                ChatColor.GRAY + "\u51fa\u751f\u70b9\u5373\u57ce\u9547\uff0c\u53ef\u8d2d\u4e70\u623f\u5c4b",
+                ChatColor.GREEN + "\u623f\u5c4b\u5185\u53ef\u81ea\u7531\u653e\u7f6e\u548c\u6316\u6398\u65b9\u5757",
+                ChatColor.GREEN + "\u57ce\u9547\u697c\u68af\u76f4\u901a\u9876\u7aef PVP \u7ade\u6280\u573a",
+                ChatColor.YELLOW + "\u70b9\u51fb\u8fdb\u5165\u57ce\u9547");
+        addButton(inv, 12, "NETHERITE_SWORD", "IRON_SWORD", ChatColor.RED + "" + ChatColor.BOLD + "PVP \u7ade\u6280",
+                ChatColor.GRAY + "1v1 / 3v3 / 5v5 / 10v10 \u5b9e\u65f6\u5339\u914d",
+                ChatColor.GREEN + "\u4eba\u673a\u5bf9\u6218\uff1a\u6311\u6218 AI \u673a\u5668\u4eba",
+                ChatColor.GREEN + "\u80dc\u573a / \u8d25\u573a / \u51fb\u6740 / \u8fde\u6740\u7edf\u8ba1",
+                ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00 PVP \u7ade\u6280\u5385");
+        addButton(inv, 14, "CROSSBOW", "BOW", ChatColor.GOLD + "" + ChatColor.BOLD + "\u519b\u706b\u5e93",
+                ChatColor.GRAY + "\u624b\u67aa\u3001\u6b65\u67aa\u3001\u72d9\u51fb\u67aa\u3001\u9730\u5f39\u67aa\u3001\u706b\u7bad\u7b52",
+                ChatColor.GREEN + "\u65e0\u9650\u5b50\u5f39\uff0c\u53f3\u952e\u5f00\u706b",
+                ChatColor.GREEN + "\u4f24\u5bb3\u3001\u5c04\u7a0b\u3001\u51b7\u5374\u3001\u7279\u6548\u5404\u4e0d\u76f8\u540c",
+                ChatColor.YELLOW + "\u70b9\u51fb\u8fdb\u5165\u519b\u706b\u5e93");
+        addButton(inv, 16, "CLOCK", "REDSTONE", ChatColor.AQUA + "" + ChatColor.BOLD + "\u6027\u80fd\u4f18\u5316",
+                ChatColor.GRAY + "\u5185\u7f6e\u670d\u52a1\u7aef\u6027\u80fd\u4f18\u5316\u5957\u4ef6",
+                ChatColor.GREEN + "\u81ea\u52a8\u6e05\u7406\u6389\u843d\u7269\u3001\u6389\u843d\u7269\u5408\u5e76",
+                ChatColor.GREEN + "\u5b9e\u4f53\u4e0a\u9650\u3001\u6f0f\u6597\u9650\u6d41\u3001\u7ea2\u77f3\u4e0e\u7206\u70b8\u9650\u5236",
+                ChatColor.YELLOW + "\u70b9\u51fb\u8fdb\u5165\u6027\u80fd\u4f18\u5316");
 
-        // 快捷入口
-        addButton(inv, 29, "EMERALD", "DIAMOND", ChatColor.GREEN + "快捷：系统商店",
-                ChatColor.GRAY + "直接进入 56 种商品的系统商店",
-                ChatColor.YELLOW + "点击打开");
-        addButton(inv, 30, "GOLDEN_APPLE", "BOOK", ChatColor.GOLD + "快捷：拍卖行",
-                ChatColor.GRAY + "直接打开拍卖行全部商品",
-                ChatColor.YELLOW + "点击打开");
-        addButton(inv, 31, "CHEST", "BOOK", ChatColor.YELLOW + "快捷：我的上架",
-                ChatColor.GRAY + "查看、下架并取回自己寄售的物品",
-                ChatColor.YELLOW + "点击打开");
-        addButton(inv, 32, "NETHERITE_CHESTPLATE", "DIAMOND_CHESTPLATE", ChatColor.RED + "快捷：管理员神装",
-                ChatColor.GRAY + "管理员一键领取整套神装",
-                ChatColor.YELLOW + "点击领取");
-        addButton(inv, 33, "COMPASS", "CLOCK", ChatColor.AQUA + "快捷：智能诊断",
-                ChatColor.GRAY + "服主查看 TPS、内存、实体、掉落物与建议",
-                ChatColor.YELLOW + "点击打开诊断面板");
+        addButton(inv, 19, "GOLD_INGOT", "EMERALD", ChatColor.GOLD + "" + ChatColor.BOLD + "\u4ea4\u6613\u7cfb\u7edf",
+                ChatColor.GRAY + "\u666e\u901a\u73a9\u5bb6\u53ef\u7528",
+                ChatColor.GREEN + "\u7cfb\u7edf\u5546\u5e97\uff1a56 \u79cd\u5546\u54c1\u81ea\u7531\u4e70\u5356",
+                ChatColor.GREEN + "\u62cd\u5356\u884c\uff1a\u73a9\u5bb6\u5bc4\u552e + \u7cfb\u7edf\u73cd\u54c1",
+                ChatColor.GREEN + "\u9644\u9b54\u4e66 / \u9644\u9b54\u7269\u54c1 / \u7279\u6b8a\u9053\u5177",
+                ChatColor.YELLOW + "\u70b9\u51fb\u8fdb\u5165\u4ea4\u6613\u4e2d\u5fc3");
+        addButton(inv, 21, "FIREWORK_ROCKET", "SLIME_BALL", ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "\u6709\u8da3\u529f\u80fd",
+                ChatColor.GRAY + "\u666e\u901a\u73a9\u5bb6\u53ef\u7528",
+                ChatColor.GREEN + "16 \u79cd\u597d\u73a9\u529f\u80fd\uff1a\u9b54\u6cd5\u96ea\u7403\u3001\u5e78\u8fd0\u76f2\u76d2",
+                ChatColor.GREEN + "\u8d85\u7ea7\u82f1\u96c4\u3001\u97f3\u7b26\u76d2\u3001\u5e7d\u7075\u6076\u4f5c\u5267\u3001\u5f69\u5e26\u6d3e\u5bf9",
+                ChatColor.YELLOW + "\u70b9\u51fb\u8fdb\u5165\u6709\u8da3\u529f\u80fd");
+        addButton(inv, 23, "DIAMOND_CHESTPLATE", "IRON_CHESTPLATE", ChatColor.RED + "" + ChatColor.BOLD + "\u7ba1\u7406\u5458\u9762\u677f",
+                ChatColor.GRAY + "\u7ba1\u7406\u5458\u53ef\u7528\uff08\u670d\u4e3b\u4e5f\u80fd\u4f7f\u7528\uff09",
+                ChatColor.GREEN + "\u7ba1\u7406\u5458\u795e\u88c5\u4e00\u952e\u9886\u53d6",
+                ChatColor.GREEN + "\u6cbb\u7597\u3001\u98de\u884c\u3001\u65e0\u654c\u3001\u9690\u8eab\u3001\u6e38\u620f\u6a21\u5f0f",
+                ChatColor.GREEN + "\u5929\u6c14\u65f6\u95f4\u3001\u4fdd\u5b58\u4e16\u754c\u3001\u6e05\u7406\u836f\u6c34\u3001\u56de\u51fa\u751f\u70b9",
+                ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00\u7ba1\u7406\u5458\u9762\u677f");
+        addButton(inv, 25, "NETHER_STAR", "BEACON", ChatColor.GOLD + "" + ChatColor.BOLD + "\u670d\u4e3b\u9762\u677f",
+                ChatColor.GRAY + "\u670d\u4e3b\u4e13\u7528\uff08\u5f00\u670d\u52a1\u5668\u7684\u73a9\u5bb6\uff09",
+                ChatColor.GREEN + "\u7ba1\u7406\u5458\u7ba1\u7406\uff1a\u6dfb\u52a0 / \u79fb\u9664\u7ba1\u7406\u5458",
+                ChatColor.GREEN + "\u7ef4\u62a4\u6a21\u5f0f\u3001\u516c\u544a\u4e2d\u5fc3\u3001\u667a\u80fd\u8bca\u65ad",
+                ChatColor.GREEN + "\u6e05\u7406\u6389\u843d\u7269\u3001\u4fdd\u5b58\u4e16\u754c\u3001\u4e00\u952e\u4f18\u5316\u3001\u81ea\u52a8\u5f00\u5173",
+                ChatColor.YELLOW + "\u70b9\u51fb\u76f4\u63a5\u6253\u5f00\u670d\u4e3b\u9762\u677f");
 
-        addButton(inv, 49, "BARRIER", "LAVA_BUCKET", ChatColor.DARK_GRAY + "关闭菜单",
-                ChatColor.GRAY + "关闭功能菜单");
+        addButton(inv, 29, "EMERALD", "DIAMOND", ChatColor.GREEN + "\u5feb\u6377\uff1a\u7cfb\u7edf\u5546\u5e97",
+                ChatColor.GRAY + "\u76f4\u63a5\u8fdb\u5165 56 \u79cd\u5546\u54c1\u7684\u7cfb\u7edf\u5546\u5e97",
+                ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00");
+        addButton(inv, 30, "GOLDEN_APPLE", "BOOK", ChatColor.GOLD + "\u5feb\u6377\uff1a\u62cd\u5356\u884c",
+                ChatColor.GRAY + "\u76f4\u63a5\u6253\u5f00\u62cd\u5356\u884c\u5168\u90e8\u5546\u54c1",
+                ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00");
+        addButton(inv, 31, "CHEST", "BOOK", ChatColor.YELLOW + "\u5feb\u6377\uff1a\u6211\u7684\u4e0a\u67b6",
+                ChatColor.GRAY + "\u67e5\u770b\u3001\u4e0b\u67b6\u5e76\u53d6\u56de\u81ea\u5df1\u5bc4\u552e\u7684\u7269\u54c1",
+                ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00");
+        addButton(inv, 32, "NETHERITE_CHESTPLATE", "DIAMOND_CHESTPLATE", ChatColor.RED + "\u5feb\u6377\uff1a\u7ba1\u7406\u5458\u795e\u88c5",
+                ChatColor.GRAY + "\u7ba1\u7406\u5458\u4e00\u952e\u9886\u53d6\u6574\u5957\u795e\u88c5",
+                ChatColor.YELLOW + "\u70b9\u51fb\u9886\u53d6");
+        addButton(inv, 33, "COMPASS", "CLOCK", ChatColor.AQUA + "\u5feb\u6377\uff1a\u667a\u80fd\u8bca\u65ad",
+                ChatColor.GRAY + "\u670d\u4e3b\u67e5\u770b TPS\u3001\u5185\u5b58\u3001\u5b9e\u4f53\u3001\u6389\u843d\u7269\u4e0e\u5efa\u8bae",
+                ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00\u8bca\u65ad\u9762\u677f");
+
+        addButton(inv, 49, "BARRIER", "LAVA_BUCKET", ChatColor.DARK_GRAY + "\u5173\u95ed\u83dc\u5355",
+                ChatColor.GRAY + "\u5173\u95ed\u529f\u80fd\u83dc\u5355");
 
         return inv;
     }
@@ -252,6 +284,18 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
         }
         if (raw == 49) {
             p.closeInventory();
+        } else if (raw == 10) {
+            p.closeInventory();
+            runCommand(p, "town", "\u57ce\u9547\u7cfb\u7edf");
+        } else if (raw == 12) {
+            p.closeInventory();
+            runCommand(p, "pvp", "PVP \u7ade\u6280\u5385");
+        } else if (raw == 14) {
+            p.closeInventory();
+            runCommand(p, "guns", "\u519b\u706b\u5e93");
+        } else if (raw == 16) {
+            p.closeInventory();
+            runCommand(p, "perf", "\u6027\u80fd\u4f18\u5316");
         } else if (raw == 19 || raw == 29) {
             p.closeInventory();
             runCommand(p, "shop", "交易系统");

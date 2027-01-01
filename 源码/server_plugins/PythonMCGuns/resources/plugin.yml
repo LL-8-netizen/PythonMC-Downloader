@@ -1,0 +1,12 @@
+name: PythonMCGuns
+main: cn.pymc.guns.PythonMCGuns
+version: 1.8.5
+api-version: '1.20'
+author: PythonMC
+description: PythonMC 军火库：手枪、步枪、狙击枪、霰弹枪、火箭筒，全图形界面领取，右键开火，无限子弹。
+softdepend: [PythonMCTown]
+commands:
+  guns:
+    description: 打开 PythonMC 军火库
+    usage: /guns
+    aliases: [gun, qiang]

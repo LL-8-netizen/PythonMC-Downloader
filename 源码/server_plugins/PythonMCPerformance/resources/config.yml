@@ -1,0 +1,16 @@
+options:
+  auto-clear-items: true
+  merge-items: true
+  entity-cap: true
+  hopper-limit: true
+  redstone-limit: true
+  tnt-limit: true
+  explosion-limit: true
+  cleanup-arrows: true
+limits:
+  entities-per-chunk: 24
+  max-tnt: 30
+  max-explosion-blocks: 48
+  hopper-min-gap-ms: 120
+  redstone-per-second: 12
+  max-entities-after-explosion: 200
