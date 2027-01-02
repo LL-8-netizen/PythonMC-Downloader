@@ -1,7 +1,7 @@
 name: PythonMCArcade
 main: cn.pymc.arcade.PythonMCArcade
 version: 1.8.5
-api-version: '1.20'
+api-version: 1.19
 author: PythonMC
 description: PythonMC 小游戏大厅：TNT 跑酷、TNT 追猎、挖雪球、雪球炮、相扑、一箭封喉、雪球混战、跑酷竞速、躲猫猫、城墙战役、颜色派对、起床战争、做蛋糕、聊天抢答、2048、像素小鸟、记忆节奏 17 种玩法。
 softdepend: [PythonMCTown, PythonMCEconomy]

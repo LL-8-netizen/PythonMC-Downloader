@@ -1,7 +1,7 @@
 name: PythonMCServerGuard
 main: cn.pymc.serverguard.PythonMCServerGuard
 version: 1.8.5
-api-version: 1.20
+api-version: 1.19
 author: PythonMC
 description: PythonMC 服务器管家 - 智能监控、服主面板、管理员管理、维护模式、自动提示与清理掉落物
 commands:

@@ -1,7 +1,7 @@
 name: PythonMCMenu
 main: cn.pymc.menu.PythonMCMenu
 version: 1.8.5
-api-version: 1.20
+api-version: 1.19
 author: PythonMC
 description: PythonMC 统一功能菜单 - /b 打开城镇、PVP 竞技、军火库、性能优化、交易系统、有趣功能、管理员面板、服主面板、小游戏大厅与更多小游戏
 commands:

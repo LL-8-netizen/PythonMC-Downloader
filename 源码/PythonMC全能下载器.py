@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.8.6.0"
+APP_VERSION = "1.8.7.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -9076,7 +9076,7 @@ class PythonMCApp:
         self.make_button(b2, "检测服务器", self._on_server_diagnose, font_size=8, padx=7, pady=4).pack(side="left", padx=(0, 4))
         self.make_button(b2, "打开服务端目录", self._on_server_open_dir, font_size=8, padx=7, pady=4).pack(side="left")
 
-        tk.Label(status, text="「服务端」是真正的 Minecraft 联机服务器（开服后其他玩家可以在游戏「多人游戏 → 添加服务器」里输入上面的地址加入），不是「局域网」页的网页文件下载服务。首次点击「开启服务端」会自动按所选类型和版本下载/安装服务端（原版约 50MB，Fabric / Forge / 混合服会下载核心与依赖库），写入 eula.txt、server.properties 和 ops.json 后后台运行。开服电脑上的玩家（启动页当前玩家名）会自动设为 4 级管理员（OP）。想同时装插件和 MOD，请选择「混合服（插件 + MOD）」：1.20.1 / 1.19.2 / 1.18.2 / 1.16.5 / 1.12.2 使用 Mohist（Forge），1.21.1 使用 Youer（NeoForge），在「插件 / MOD」页分别管理 plugins 和 mods 文件夹。",
+        tk.Label(status, text="「服务端」是真正的 Minecraft 联机服务器（开服后其他玩家可以在游戏「多人游戏 → 添加服务器」里输入上面的地址加入），不是「局域网」页的网页文件下载服务。首次点击「开启服务端」会自动按所选类型和版本下载/安装服务端（原版约 50MB，Fabric / Forge / 混合服会下载核心与依赖库），写入 eula.txt、server.properties 和 ops.json 后后台运行。开服电脑上的玩家（启动页当前玩家名）会自动设为 4 级管理员（OP）。想同时装插件和 MOD，请选择「混合服（插件 + MOD）」：1.20.2 / 1.20.1 / 1.19.4 / 1.19.2 使用 Mohist（Forge），1.20.4 / 1.19.3 使用 Arclight（Forge），1.21.1 使用 Youer（NeoForge），在「插件 / MOD」页分别管理 plugins 和 mods 文件夹。",
                  font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left", wraplength=980).pack(fill="x", padx=16, pady=(0, 10))
 
         # ---- 服务端配置卡片 ----
@@ -10157,7 +10157,7 @@ class PythonMCApp:
         self.smod_loader_cb = ui_combo(msr, self.smod_loader_var, ["自动（Forge/NeoForge）", "Forge", "NeoForge"],
                                       width=13, state="readonly")
         self.smod_loader_cb.grid(row=0, column=1, sticky="ew", padx=(0, 4))
-        self.smod_gv_cb = ui_combo(msr, self.smod_gv_var, ["全部", "1.21.1", "1.20.1", "1.19.2", "1.18.2", "1.16.5", "1.12.2"],
+        self.smod_gv_cb = ui_combo(msr, self.smod_gv_var, ["全部", "1.21.1", "1.20.4", "1.20.2", "1.20.1", "1.19.4", "1.19.3", "1.19.2", "1.18.2", "1.16.5", "1.12.2"],
                                   width=6, state="normal")
         self.smod_gv_cb.grid(row=0, column=2, sticky="ew", padx=(0, 4))
         self.btn_smod_search = self.make_button(msr, "搜索 MOD", self._on_smod_search, kind="accent",
@@ -11177,7 +11177,7 @@ class PythonMCApp:
                 gv = str(evt.get("gv") or "全部")
                 self.smod_ver_hint.configure(
                     text="当前筛选条件下没有匹配的 MOD 版本（版本筛选：%s）。\n"
-                         "混合服 Forge 请选 1.20.1 / 1.19.2 / 1.18.2 / 1.16.5 / 1.12.2，NeoForge 请选 1.21.1；"
+                         "混合服 Forge 请选 1.20.4 / 1.20.2 / 1.20.1 / 1.19.4 / 1.19.3 / 1.19.2（1.18.2 及更早也支持），NeoForge 请选 1.21.1；"
                          "或者把版本改为「全部」再查看可用文件。" % gv)
         except Exception as e:
             self._append_log("ERROR", "显示 MOD 版本失败：%s" % friendly_error(e))

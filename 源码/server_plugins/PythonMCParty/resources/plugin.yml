@@ -1,7 +1,7 @@
 name: PythonMCParty
 main: cn.pymc.party.PythonMCParty
 version: 1.8.5
-api-version: 1.20
+api-version: 1.19
 author: PythonMC
 description: PythonMC 更多小游戏：彩弹大战、炸弹人、红绿灯、玻璃桥、迷宫竞速、天空战争、速建大师、僵尸围城
 softdepend: [PythonMCTown, PythonMCEconomy]

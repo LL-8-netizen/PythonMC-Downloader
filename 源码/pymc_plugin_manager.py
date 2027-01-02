@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PythonMC 全能下载器 v1.8.6.0 服务器插件与 MOD 管理。
+"""PythonMC 全能下载器 v1.8.7.0 服务器插件与 MOD 管理。
 
 功能：
   * 内置 21 个 PythonMC 服务器插件（交易、PVP、城镇、军火库、性能优化、快速地形、管理员工具箱、服务器管家、趣味玩法、幸运方块、功能菜单、机械动力等）
@@ -33,8 +33,8 @@ try:
 except Exception:  # pragma: no cover
     requests = None  # type: ignore
 
-APP_VERSION_PLUGIN = "1.8.6.0"
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.8.6.0"
+APP_VERSION_PLUGIN = "1.8.7.0"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.8.7.0"
 MODRINTH_API = "https://api.modrinth.com/v2"
 GITHUB_REPO = "LL-8-netizen/PythonMC-Downloader"
 GITHUB_BRANCH = "main"

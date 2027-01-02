@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.8.6.0"
+APP_VERSION = "1.8.7.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -4188,9 +4188,10 @@ def cli_server_mods(server_dir: Path) -> None:
         elif sel == "5":
             query = ask("MOD 关键词（英文更准确，留空=浏览热门）", "").strip()
             print("混合服加载器： [1] 自动（Forge / NeoForge） [2] Forge [3] NeoForge")
+            print("  1.19+ 可用版本：1.19.2 / 1.19.4 / 1.20.1 / 1.20.2（Mohist Forge）、1.19.3 / 1.20.4（Arclight Forge）、1.21.1（Youer NeoForge）")
             lsel = ask("选择加载器", "1").strip()
             loader = {"2": "forge", "3": "neoforge"}.get(lsel, "")
-            gv_in = ask("游戏版本（如 1.21.1 / 1.20.1，留空或 全部=不限）", "").strip()
+            gv_in = ask("游戏版本（如 1.21.1 / 1.20.4 / 1.20.2 / 1.20.1 / 1.19.4 / 1.19.3 / 1.19.2，留空或 全部=不限）", "").strip()
             gv = "" if gv_in.lower() in ("", "全部", "all", "*") else gv_in
             print("排序： [1] 相关度 [2] 下载量 [3] 最近更新")
             sort_sel = ask("选择排序", "2").strip()
@@ -4299,7 +4300,7 @@ def cli_main() -> int:
             print("  [6] 下载整合包（Modrinth .mrpack）")
             print("  [7] 删除已安装的 Minecraft 版本")
             print("  [8] 服务器插件管理（内置插件 / 启停 / 删除 / 在线下载）")
-            print("  [9] 服务端 MOD 管理（混合服 Forge / NeoForge · 启停 / 删除 / 在线下载）")
+            print("  [9] 服务端 MOD 管理（混合服 Mohist / Arclight / Youer · 启停 / 删除 / 在线下载）")
             print("  [0] 退出")
             try:
                 sel = input("请输入序号 [0-9]: ").strip()

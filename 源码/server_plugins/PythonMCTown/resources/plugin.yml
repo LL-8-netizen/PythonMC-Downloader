@@ -3,7 +3,7 @@ main: cn.pymc.town.PythonMCTown
 version: 1.8.5
 author: PythonMC
 description: PythonMC 城镇系统：121×121 大城镇、四座城门与城墙、24 套房屋、职业村民与铁傀儡守卫，云端 200 格高塔连接 5 座大型 PVP 擂台。
-api-version: '1.20'
+api-version: 1.19
 softdepend: [PythonMCEconomy]
 commands:
   town:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PythonMC 全能下载器 v1.8.6.0 Minecraft 联机服务端管理。
+"""PythonMC 全能下载器 v1.8.7.0 Minecraft 联机服务端管理。
 
 支持在启动器里选择服务端类型与 Minecraft 版本，一键下载/安装/开服：
   * 原版 Vanilla   —— Mojang 官方 server.jar
@@ -32,7 +32,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
-UA = "PythonMC-Downloader/1.8.6.0 (local desktop app)"
+UA = "PythonMC-Downloader/1.8.7.0 (local desktop app)"
 
 try:  # 可选加速插件，与主程序保持一致
     import requests  # type: ignore
@@ -42,7 +42,7 @@ except Exception:  # pragma: no cover
 SERVER_KINDS: List[Dict[str, str]] = [
     {"key": "vanilla", "label": "原版 Vanilla", "desc": "Mojang 官方服务端 · 最稳定 · 适合原版生存与创造联机"},
     {"key": "paper", "label": "Paper 插件服务端", "desc": "高性能 · 支持 Bukkit / Spigot / Paper 插件 · 适合多人服务器"},
-    {"key": "hybrid", "label": "混合服（插件 + MOD）", "desc": "同一个服务端同时加载插件和 Forge/NeoForge MOD；1.20.1 等版本用 Mohist(Forge)，1.21.1 用 Youer(NeoForge)"},
+    {"key": "hybrid", "label": "混合服（插件 + MOD）", "desc": "同一个服务端同时加载插件和 Forge/NeoForge MOD；支持 1.19.2 及以上：Mohist / Arclight（Forge）、Youer（NeoForge）"},
     {"key": "fabric", "label": "Fabric 模组服务端", "desc": "Fabric 官方安装器 · 支持 Fabric 模组 · 可与朋友共用 MOD"},
     {"key": "forge", "label": "Forge 模组服务端", "desc": "Forge 官方安装器 · 适合大型模组整合包（首次安装较慢）"},
 ]
@@ -59,15 +59,25 @@ FORGE_PROMO_URL = "https://files.minecraftforge.net/net/minecraftforge/forge/pro
 FORGE_MAVEN = "https://maven.minecraftforge.net/net/minecraftforge/forge/{mc}-{ver}/forge-{mc}-{ver}-installer.jar"
 MOHIST_BUILDS_API = "https://api.mohistmc.com/project/{project}/{mc}/builds"
 MOHIST_DOWNLOAD_URL = "https://api.mohistmc.com/project/{project}/{mc}/builds/{build}/download"
-HYBRID_CORE_BY_VERSION: Dict[str, Dict[str, str]] = {
-    "1.21.1": {"project": "youer", "loader": "neoforge", "core_name": "Youer", "loader_name": "NeoForge"},
-    "1.20.1": {"project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
-    "1.19.2": {"project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
-    "1.18.2": {"project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
-    "1.16.5": {"project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
-    "1.12.2": {"project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+ARCLIGHT_RELEASES_API = "https://api.github.com/repos/IzzelAliz/Arclight/releases?per_page=100"
+ARCLIGHT_FALLBACK_BY_VERSION: Dict[str, Dict[str, Any]] = {
+    "1.19.3": {"tag": "GreatHorn", "version": "1.0.3", "filename": "arclight-forge-1.19.3-1.0.3.jar", "size": 5516637},
+    "1.20.4": {"tag": "Whisper", "version": "1.0.4", "filename": "arclight-forge-1.20.4-1.0.4-80ec5df.jar", "size": 6284705},
 }
-HYBRID_SUPPORTED_DESC = "1.21.1（Youer · NeoForge）、1.20.1 / 1.19.2 / 1.18.2 / 1.16.5 / 1.12.2（Mohist · Forge）"
+HYBRID_CORE_BY_VERSION: Dict[str, Dict[str, str]] = {
+    "1.21.1": {"provider": "mohistmc", "project": "youer", "loader": "neoforge", "core_name": "Youer", "loader_name": "NeoForge"},
+    "1.20.4": {"provider": "arclight", "project": "arclight", "loader": "forge", "core_name": "Arclight", "loader_name": "Forge"},
+    "1.20.2": {"provider": "mohistmc", "project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+    "1.20.1": {"provider": "mohistmc", "project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+    "1.19.4": {"provider": "mohistmc", "project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+    "1.19.3": {"provider": "arclight", "project": "arclight", "loader": "forge", "core_name": "Arclight", "loader_name": "Forge"},
+    "1.19.2": {"provider": "mohistmc", "project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+    "1.18.2": {"provider": "mohistmc", "project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+    "1.16.5": {"provider": "mohistmc", "project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+    "1.12.2": {"provider": "mohistmc", "project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+}
+HYBRID_119_PLUS_DESC = "1.21.1（Youer · NeoForge）、1.20.4 / 1.19.3（Arclight · Forge）、1.20.2 / 1.20.1 / 1.19.4 / 1.19.2（Mohist · Forge）"
+HYBRID_SUPPORTED_DESC = HYBRID_119_PLUS_DESC + "；旧版本：1.18.2 / 1.16.5 / 1.12.2（Mohist · Forge）"
 META_FILENAME = "pymc_server.json"
 DEFAULT_SERVER_PORT = 25565
 
@@ -118,7 +128,9 @@ def _http_get_bytes(url: str, timeout: int = 25, headers: Optional[Dict[str, str
         except ServerError:
             raise
         except Exception as e:
-            raise ServerError("网络请求失败：%s（%s）" % (e, url))
+            msg = str(e).upper()
+            if not ("SSL" in msg or "CERTIFICATE" in msg or "TLS" in msg):
+                raise ServerError("网络请求失败：%s（%s）" % (e, url))
     req = urllib.request.Request(url, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -201,17 +213,58 @@ def required_java_for_version(mc_version: str, version_json: Optional[Dict[str, 
 
 
 def hybrid_core_info(mc_version: str) -> Optional[Dict[str, str]]:
-    """返回混合服核心信息（Mohist Forge / Youer NeoForge），该版本暂不支持时返回 None。"""
+    """返回混合服核心信息（Mohist Forge / Youer NeoForge / Arclight Forge），该版本暂不支持时返回 None。"""
     key = str(mc_version or "").strip()
     info = HYBRID_CORE_BY_VERSION.get(key)
     return dict(info) if info else None
 
 
 def hybrid_unsupported_message(mc_version: str) -> str:
-    return ("混合服（插件 + MOD）目前没有 Minecraft %s 的 Forge/NeoForge 混合核心。\n"
+    return ("混合服（插件 + MOD）目前没有 Minecraft %s 可用的 Forge/NeoForge 混合核心。\n"
             "已支持的版本：%s。\n"
+            "1.19 以上目前可用混合核心的版本：1.19.2 / 1.19.3 / 1.19.4 / 1.20.1 / 1.20.2 / 1.20.4 / 1.21.1（1.19、1.19.1、1.20、1.20.3、1.20.5、1.20.6、1.21 及以上暂无稳定混合核心）。\n"
             "请把「Minecraft 版本」改成上面任一版本后重试；如果只想继续使用 Minecraft %s 的插件，请选择「Paper 插件服务端」。"
             % (mc_version or "?", HYBRID_SUPPORTED_DESC, mc_version or "?"))
+
+
+def _resolve_arclight_release(mc_version: str, loader: str = "forge") -> Dict[str, Any]:
+    """从 Arclight GitHub Releases 选取指定 Minecraft 版本的最新稳定构建（跳过 SNAPSHOT）。"""
+    prefix = "arclight-%s-%s-" % (loader, mc_version)
+    try:
+        rels = _http_get_json(ARCLIGHT_RELEASES_API, timeout=25)
+        if isinstance(rels, list):
+            for rel in rels:
+                if not isinstance(rel, dict):
+                    continue
+                tag = str(rel.get("tag_name") or "")
+                candidates: List[Tuple[str, str, int]] = []
+                for a in rel.get("assets") or []:
+                    if not isinstance(a, dict):
+                        continue
+                    name = str(a.get("name") or "")
+                    url = str(a.get("browser_download_url") or "")
+                    if (url and name.startswith(prefix) and name.endswith(".jar")
+                            and "SNAPSHOT" not in name.upper()):
+                        try:
+                            size = int(a.get("size") or 0)
+                        except Exception:
+                            size = 0
+                        candidates.append((name, url, size))
+                if candidates:
+                    candidates.sort(key=lambda x: x[0])
+                    name, url, size = candidates[-1]
+                    raw_ver = name[len(prefix):-4]
+                    return {"url": url, "filename": name, "version": raw_ver,
+                            "tag": tag, "size": size, "core_version": raw_ver.split("-")[0]}
+    except Exception:
+        pass
+    fb = ARCLIGHT_FALLBACK_BY_VERSION.get(str(mc_version))
+    if fb:
+        url = "https://github.com/IzzelAliz/Arclight/releases/download/%s/%s/%s" % (
+            fb["tag"], fb["version"], fb["filename"])
+        return {"url": url, "filename": fb["filename"], "version": fb["version"],
+                "tag": fb["tag"], "size": int(fb.get("size") or 0), "core_version": fb["version"]}
+    raise ServerError("无法获取 Arclight Minecraft %s 的下载地址，请检查网络后重试。" % mc_version)
 
 
 def _resolve_hybrid_download_url(api_url: str) -> str:
@@ -309,22 +362,33 @@ def _download_file(url: str, dest: Path, sha256: Optional[str] = None,
 
     on_bytes = _report
     try:
-        if requests is not None:
-            r = requests.get(url, headers=hdrs, stream=True, timeout=(15, timeout))
-            if r.status_code >= 400:
-                raise ServerError("下载失败：HTTP %s（%s）" % (r.status_code, url))
-            total = int(r.headers.get("Content-Length") or 0)
-            done = 0
-            with open(str(part), "wb") as f:
-                for chunk in r.iter_content(128 * 1024):
-                    if not chunk:
-                        continue
-                    f.write(chunk)
-                    done += len(chunk)
-                    if on_bytes:
-                        on_bytes(done, total)
-            r.close()
-        else:
+        use_urllib = requests is None
+        r = None
+        if not use_urllib:
+            try:
+                r = requests.get(url, headers=hdrs, stream=True, timeout=(15, timeout))
+            except Exception as req_err:
+                msg = str(req_err).upper()
+                if "SSL" in msg or "CERTIFICATE" in msg or "TLS" in msg:
+                    use_urllib = True
+                    r = None
+                else:
+                    raise
+            if r is not None:
+                if r.status_code >= 400:
+                    raise ServerError("下载失败：HTTP %s（%s）" % (r.status_code, url))
+                total = int(r.headers.get("Content-Length") or 0)
+                done = 0
+                with open(str(part), "wb") as f:
+                    for chunk in r.iter_content(128 * 1024):
+                        if not chunk:
+                            continue
+                        f.write(chunk)
+                        done += len(chunk)
+                        if on_bytes:
+                            on_bytes(done, total)
+                r.close()
+        if use_urllib:
             req = urllib.request.Request(url, headers=hdrs)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 total = int(resp.headers.get("Content-Length") or 0)
@@ -554,23 +618,6 @@ def install_server(kind: str, mc_version: str, server_dir: Any, java_exe: Option
         except Exception:
             vj = None
         required_java = required_java_for_version(mc_version, vj)
-        api_url = MOHIST_BUILDS_API.format(project=core["project"], mc=mc_version)
-        try:
-            builds = _http_get_json(api_url)
-        except ServerError as e:
-            raise ServerError("查询 %s Minecraft %s 混合核心失败：%s\n请检查网络，或换一个支持的版本：%s"
-                              % (core["core_name"], mc_version, e, HYBRID_SUPPORTED_DESC))
-        build = _pick_hybrid_build(builds)
-        if not build:
-            raise ServerError("%s 暂时没有 Minecraft %s 的可用构建，请换一个支持的版本：%s"
-                              % (core["core_name"], mc_version, HYBRID_SUPPORTED_DESC))
-        build_id = build.get("id")
-        loader_ver = _hybrid_loader_version(build, core["loader"])
-        sha = str(build.get("file_sha256") or "").strip() or None
-        dl_api_url = MOHIST_DOWNLOAD_URL.format(project=core["project"], mc=mc_version, build=build_id)
-        dl_url = _resolve_hybrid_download_url(dl_api_url)
-        _log_cb(log_cb, "%s 构建 #%s · %s %s · 下载混合核心…"
-                % (core["core_name"], build_id, core["loader_name"], loader_ver or "?"))
         last = [0]
 
         def on_bytes(done: int, total: int) -> None:
@@ -584,27 +631,75 @@ def install_server(kind: str, mc_version: str, server_dir: Any, java_exe: Option
                              core["core_name"], _fmt_size(done),
                              _fmt_size(total) if total else "未知"))
 
-        try:
-            _download_file(dl_url, server_dir / "server.jar", sha256=sha, on_bytes=on_bytes, timeout=60)
-        except ServerError:
-            if dl_url == dl_api_url:
-                raise
-            _download_file(dl_api_url, server_dir / "server.jar", sha256=sha, on_bytes=on_bytes, timeout=60)
-        try:
-            (server_dir / "plugins").mkdir(parents=True, exist_ok=True)
-            (server_dir / "mods").mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
-        meta = {"kind": kind, "label": label, "mc_version": mc_version, "required_java": required_java,
-                "hybrid_core": core["project"], "hybrid_core_name": core["core_name"],
-                "hybrid_loader": core["loader"], "hybrid_loader_name": core["loader_name"],
-                "hybrid_build": build_id, "loader_version": loader_ver,
-                "hybrid_forge_version": str((build.get("loader") or {}).get("forge_version") or ""),
-                "hybrid_neoforge_version": str((build.get("loader") or {}).get("neoforge_version") or ""),
-                "launch": {"mode": "jar", "jar": "server.jar"},
-                "installed_at": time.strftime("%Y-%m-%d %H:%M:%S")}
-        _log_cb(log_cb, "混合核心已就绪：%s %s（%s）+ 内置插件；plugins/ 与 mods/ 会同时加载"
-                % (core["core_name"], loader_ver or "", core["loader_name"]))
+        if core.get("provider") == "arclight":
+            try:
+                ar = _resolve_arclight_release(mc_version, core["loader"])
+            except ServerError as e:
+                raise ServerError("查询 Arclight Minecraft %s 混合核心失败：%s\n请检查网络，或换一个支持的版本：%s"
+                                  % (mc_version, e, HYBRID_119_PLUS_DESC))
+            loader_ver = str(ar.get("version") or ar.get("core_version") or "")
+            _log_cb(log_cb, "Arclight %s · %s %s · 下载混合核心（约 %s）…"
+                    % (loader_ver, core["loader_name"], ar.get("core_version") or "", _fmt_size(ar.get("size"))))
+            _progress_cb(progress_cb, 5, "下载 Arclight 混合核心…")
+            try:
+                _download_file(str(ar["url"]), server_dir / "server.jar", on_bytes=on_bytes, timeout=120)
+            except ServerError as e:
+                raise ServerError("下载 Arclight 混合核心失败：%s" % e)
+            build_id = str(ar.get("core_version") or loader_ver)
+            try:
+                (server_dir / "plugins").mkdir(parents=True, exist_ok=True)
+                (server_dir / "mods").mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
+            meta = {"kind": kind, "label": label, "mc_version": mc_version, "required_java": required_java,
+                    "hybrid_core": "arclight", "hybrid_core_name": core["core_name"],
+                    "hybrid_loader": core["loader"], "hybrid_loader_name": core["loader_name"],
+                    "hybrid_build": build_id, "loader_version": loader_ver,
+                    "hybrid_forge_version": "", "hybrid_neoforge_version": "",
+                    "hybrid_bootstrap": True,
+                    "launch": {"mode": "jar", "jar": "server.jar"},
+                    "installed_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            _log_cb(log_cb, "Arclight 混合核心已就绪（%s %s）；首次开服会自动下载 Forge 与依赖库（约 1~3 分钟），之后直接启动"
+                    % (core["loader_name"], loader_ver))
+        else:
+            api_url = MOHIST_BUILDS_API.format(project=core["project"], mc=mc_version)
+            try:
+                builds = _http_get_json(api_url)
+            except ServerError as e:
+                raise ServerError("查询 %s Minecraft %s 混合核心失败：%s\n请检查网络，或换一个支持的版本：%s"
+                                  % (core["core_name"], mc_version, e, HYBRID_SUPPORTED_DESC))
+            build = _pick_hybrid_build(builds)
+            if not build:
+                raise ServerError("%s 暂时没有 Minecraft %s 的可用构建，请换一个支持的版本：%s"
+                                  % (core["core_name"], mc_version, HYBRID_SUPPORTED_DESC))
+            build_id = build.get("id")
+            loader_ver = _hybrid_loader_version(build, core["loader"])
+            sha = str(build.get("file_sha256") or "").strip() or None
+            dl_api_url = MOHIST_DOWNLOAD_URL.format(project=core["project"], mc=mc_version, build=build_id)
+            dl_url = _resolve_hybrid_download_url(dl_api_url)
+            _log_cb(log_cb, "%s 构建 #%s · %s %s · 下载混合核心…"
+                    % (core["core_name"], build_id, core["loader_name"], loader_ver or "?"))
+            try:
+                _download_file(dl_url, server_dir / "server.jar", sha256=sha, on_bytes=on_bytes, timeout=60)
+            except ServerError:
+                if dl_url == dl_api_url:
+                    raise
+                _download_file(dl_api_url, server_dir / "server.jar", sha256=sha, on_bytes=on_bytes, timeout=60)
+            try:
+                (server_dir / "plugins").mkdir(parents=True, exist_ok=True)
+                (server_dir / "mods").mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
+            meta = {"kind": kind, "label": label, "mc_version": mc_version, "required_java": required_java,
+                    "hybrid_core": core["project"], "hybrid_core_name": core["core_name"],
+                    "hybrid_loader": core["loader"], "hybrid_loader_name": core["loader_name"],
+                    "hybrid_build": build_id, "loader_version": loader_ver,
+                    "hybrid_forge_version": str((build.get("loader") or {}).get("forge_version") or ""),
+                    "hybrid_neoforge_version": str((build.get("loader") or {}).get("neoforge_version") or ""),
+                    "launch": {"mode": "jar", "jar": "server.jar"},
+                    "installed_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            _log_cb(log_cb, "混合核心已就绪：%s %s（%s）+ 内置插件；plugins/ 与 mods/ 会同时加载"
+                    % (core["core_name"], loader_ver or "", core["loader_name"]))
     elif kind == "fabric":
         _progress_cb(progress_cb, 2, "正在查询 Fabric Loader 版本…")
         vj = None

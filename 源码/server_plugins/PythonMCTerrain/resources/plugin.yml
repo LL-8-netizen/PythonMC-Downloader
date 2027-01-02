@@ -1,7 +1,7 @@
 name: PythonMCTerrain
 main: cn.pymc.terrain.PythonMCTerrain
 version: 1.8.5
-api-version: 1.20
+api-version: 1.19
 author: PythonMC
 description: PythonMC 快速地形 - 管理员图形菜单一键生成圆台、地板、立方体、城墙、石柱、玻璃球、树并支持清理与撤销
 commands:

@@ -1,7 +1,7 @@
 name: PythonMCMapArt
 main: cn.pymc.mapart.PythonMCMapArt
 version: 1.8.5
-api-version: '1.20'
+api-version: 1.19
 author: PythonMC
 description: PythonMC 地图画像素艺术馆 - 内置 14 幅精美像素画模板，点击即可领取已绘制完成的收藏地图画。
 commands:
