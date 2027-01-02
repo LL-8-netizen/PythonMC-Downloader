@@ -71,22 +71,33 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
 
     private boolean arenaReady = false;
     private String arenaWorld = "world";
-    private int arenaX, arenaY, arenaZ, arenaRadius = 20;
+    private int arenaX, arenaY, arenaZ, arenaRadius = 50;
+    private int arenaFloorY;
     private int redX, redY, redZ, blueX, blueY, blueZ;
     private int stairX, stairZ;
+    private final Map<Mode, ArenaSpec> modeArenas = new LinkedHashMap<Mode, ArenaSpec>();
+
+    private static class ArenaSpec {
+        Mode mode;
+        int x, z;
+        int floorY, walkY, radius;
+        int redX, redY, redZ, blueX, blueY, blueZ;
+    }
 
     private enum Mode {
-        DUEL_1V1(1, "1v1", Material.IRON_SWORD, "\u5355\u6311\u5bf9\u51b3"),
-        TEAM_3V3(3, "3v3", Material.DIAMOND_SWORD, "\u4e09\u4eba\u5c0f\u961f"),
-        TEAM_5V5(5, "5v5", Material.GOLDEN_SWORD, "\u4e94\u4eba\u56e2\u6218"),
-        TEAM_10V10(10, "10v10", Material.NETHERITE_SWORD, "\u5341\u4eba\u5927\u6218"),
-        BOT(1, "\u4eba\u673a\u5bf9\u6218", Material.ZOMBIE_HEAD, "\u6311\u6218 AI \u673a\u5668\u4eba");
+        DUEL_1V1(1, "DUEL_1V1", "1v1", Material.IRON_SWORD, "\u5355\u6311\u5bf9\u51b3"),
+        TEAM_3V3(3, "TEAM_3V3", "3v3", Material.DIAMOND_SWORD, "\u4e09\u4eba\u5c0f\u961f"),
+        TEAM_5V5(5, "TEAM_5V5", "5v5", Material.GOLDEN_SWORD, "\u4e94\u4eba\u56e2\u6218"),
+        TEAM_10V10(10, "TEAM_10V10", "10v10", Material.NETHERITE_SWORD, "\u5341\u4eba\u5927\u6218"),
+        BOT(1, "BOT", "\u4eba\u673a\u5bf9\u6218", Material.ZOMBIE_HEAD, "\u6311\u6218 AI \u673a\u5668\u4eba");
         final int teamSize;
+        final String key;
         final String label;
         final Material icon;
         final String desc;
-        Mode(int teamSize, String label, Material icon, String desc) {
+        Mode(int teamSize, String key, String label, Material icon, String desc) {
             this.teamSize = teamSize;
+            this.key = key;
             this.label = label;
             this.icon = icon;
             this.desc = desc;
@@ -116,6 +127,7 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
     private class Match {
         int id;
         Mode mode;
+        ArenaSpec arena;
         List<UUID> red = new ArrayList<UUID>();
         List<UUID> blue = new ArrayList<UUID>();
         Set<UUID> alive = new HashSet<UUID>();
@@ -166,6 +178,7 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
 
     private void loadArena() {
         arenaReady = false;
+        modeArenas.clear();
         try {
             if (Bukkit.getPluginManager().getPlugin("PythonMCTown") == null) {
                 return;
@@ -184,9 +197,10 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
                 return;
             }
             arenaX = y.getInt("arena.x");
-            arenaY = y.getInt("arena.walk-y");
             arenaZ = y.getInt("arena.z");
-            arenaRadius = y.getInt("arena.radius", 20);
+            arenaRadius = y.getInt("arena.radius", 50);
+            arenaY = y.getInt("arena.walk-y", y.getInt("arena.floor-y", 0) + 1);
+            arenaFloorY = y.getInt("arena.floor-y", arenaY - 1);
             redX = y.getInt("red.x");
             redY = y.getInt("red.y", arenaY);
             redZ = y.getInt("red.z");
@@ -195,10 +209,62 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
             blueZ = y.getInt("blue.z");
             stairX = y.getInt("stair.x");
             stairZ = y.getInt("stair.z");
+            for (Mode mode : Mode.values()) {
+                ArenaSpec spec = new ArenaSpec();
+                spec.mode = mode;
+                String p = "arena.mode." + mode.key + ".";
+                if (y.isConfigurationSection("arena.mode") && y.contains(p + "x")) {
+                    spec.x = y.getInt(p + "x");
+                    spec.z = y.getInt(p + "z");
+                    spec.floorY = y.getInt(p + "floor-y", arenaFloorY);
+                    spec.walkY = y.getInt(p + "walk-y", spec.floorY + 1);
+                    spec.radius = y.getInt(p + "radius", arenaRadius);
+                    spec.redX = y.getInt(p + "red.x");
+                    spec.redY = y.getInt(p + "red.y", spec.walkY);
+                    spec.redZ = y.getInt(p + "red.z", spec.z);
+                    spec.blueX = y.getInt(p + "blue.x");
+                    spec.blueY = y.getInt(p + "blue.y", spec.walkY);
+                    spec.blueZ = y.getInt(p + "blue.z", spec.z);
+                } else {
+                    spec.x = arenaX;
+                    spec.z = arenaZ;
+                    spec.floorY = arenaFloorY;
+                    spec.walkY = arenaY;
+                    spec.radius = arenaRadius;
+                    spec.redX = redX;
+                    spec.redY = redY;
+                    spec.redZ = redZ;
+                    spec.blueX = blueX;
+                    spec.blueY = blueY;
+                    spec.blueZ = blueZ;
+                }
+                modeArenas.put(mode, spec);
+            }
             arenaReady = true;
         } catch (Throwable ignored) {
             arenaReady = false;
         }
+    }
+
+    private ArenaSpec arenaFor(Mode mode) {
+        ArenaSpec spec = modeArenas.get(mode);
+        if (spec != null) {
+            return spec;
+        }
+        ArenaSpec fallback = new ArenaSpec();
+        fallback.mode = mode;
+        fallback.x = arenaX;
+        fallback.z = arenaZ;
+        fallback.floorY = arenaFloorY;
+        fallback.walkY = arenaY;
+        fallback.radius = arenaRadius;
+        fallback.redX = redX;
+        fallback.redY = redY;
+        fallback.redZ = redZ;
+        fallback.blueX = blueX;
+        fallback.blueY = blueY;
+        fallback.blueZ = blueZ;
+        return fallback;
     }
 
     private PlayerStats getStats(UUID id, String fallbackName) {
@@ -392,24 +458,25 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
         }
     }
 
-    private Location teamSpawn(boolean red, int index, int teamSize) {
+    private Location teamSpawn(Match match, boolean red, int index, int teamSize) {
         World w = Bukkit.getWorld(arenaWorld);
         if (w == null) {
             return null;
         }
+        ArenaSpec a = match != null && match.arena != null ? match.arena : arenaFor(match == null ? Mode.DUEL_1V1 : match.mode);
         int cols = Math.min(5, Math.max(1, teamSize));
         int col = index % cols;
         int row = index / cols;
-        double dx = (col - (cols - 1) / 2.0D) * 2.0D;
+        double dx = (col - (cols - 1) / 2.0D) * 1.8D;
         double dz;
         if (teamSize <= 5) {
             dz = 0.0D;
         } else {
             dz = row == 0 ? -2.0D : 2.0D;
         }
-        double bx = red ? redX : blueX;
-        double by = red ? redY : blueY;
-        double bz = red ? redZ : blueZ;
+        double bx = red ? a.redX : a.blueX;
+        double by = red ? a.redY : a.blueY;
+        double bz = red ? a.redZ : a.blueZ;
         Location loc = new Location(w, bx + dx + 0.5D, by, bz + dz + 0.5D, red ? -90.0F : 90.0F, 0.0F);
         return loc;
     }
@@ -457,6 +524,7 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
         Match m = new Match();
         m.id = nextMatchId++;
         m.mode = mode;
+        m.arena = arenaFor(mode);
         m.botMatch = botMatch;
         m.startedAt = System.currentTimeMillis();
         World w = Bukkit.getWorld(arenaWorld);
@@ -475,7 +543,7 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
             playerMatch.put(p.getUniqueId(), m);
             matches.put(Integer.valueOf(m.id), m);
             loadKit(p, mode);
-            Location sp = teamSpawn(true, 0, 1);
+            Location sp = teamSpawn(m, true, 0, 1);
             if (sp != null) {
                 p.teleport(sp);
             }
@@ -510,7 +578,7 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
             saveSnapshot(p, m);
             playerMatch.put(id, m);
             loadKit(p, mode);
-            Location sp = teamSpawn(red, idx, n);
+            Location sp = teamSpawn(m, red, idx, n);
             if (sp != null) {
                 p.teleport(sp);
             }
@@ -526,7 +594,7 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
 
     private void spawnBot(Match m, Player target) {
         World w = Bukkit.getWorld(arenaWorld);
-        Location loc = teamSpawn(false, 0, 1);
+        Location loc = teamSpawn(m, false, 0, 1);
         if (w == null || loc == null) {
             return;
         }
@@ -610,11 +678,17 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
                         m.alive.remove(pid);
                     } else if (p.getGameMode() == GameMode.SPECTATOR) {
                         continue;
-                    } else if (arenaReady && p.getWorld().getName().equals(arenaWorld)) {
-                        double dx = p.getLocation().getX() - (arenaX + 0.5D);
-                        double dz = p.getLocation().getZ() - (arenaZ + 0.5D);
-                        if (dx * dx + dz * dz > (arenaRadius + 8) * (arenaRadius + 8) && p.getLocation().getY() < arenaY - 3) {
+                    } else if (m.arena != null && p.getWorld().getName().equals(arenaWorld)) {
+                        double dx = p.getLocation().getX() - (m.arena.x + 0.5D);
+                        double dz = p.getLocation().getZ() - (m.arena.z + 0.5D);
+                        boolean out = dx * dx + dz * dz > (m.arena.radius + 10) * (m.arena.radius + 10);
+                        boolean below = p.getLocation().getY() < m.arena.floorY - 4;
+                        if (out || below) {
+                            m.alive.remove(pid);
                             p.setFallDistance(0);
+                            p.setGameMode(GameMode.SPECTATOR);
+                            p.sendTitle(ChatColor.RED + "" + ChatColor.BOLD + "\u5760\u843d\u51fa\u573a", ChatColor.GRAY + "\u4f60\u6389\u51fa\u4e86\u64c2\u53f0\uff0c\u8fdb\u5165\u89c2\u6218", 5, 40, 10);
+                            p.sendMessage(PREFIX + ChatColor.YELLOW + "\u4f60\u5760\u843d\u51fa\u64c2\u53f0\uff0c\u5df2\u8fdb\u5165\u89c2\u6218\uff0c\u5bf9\u6218\u7ed3\u675f\u540e\u81ea\u52a8\u6062\u590d\u3002");
                         }
                     }
                 }
@@ -1034,6 +1108,10 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
         boolean inQ = q != null && q.contains(p.getUniqueId());
         List<String> lore = new ArrayList<String>();
         lore.add(ChatColor.GRAY + mode.desc);
+        ArenaSpec a = modeArenas.get(mode);
+        if (a != null) {
+            lore.add(ChatColor.DARK_GRAY + "\u64c2\u53f0\u4f4d\u7f6e\uff1a\u4e91\u7aef " + a.floorY + " \u683c\u9ad8\u7a7a \u00b7 \u534a\u5f84 " + a.radius + " \u683c");
+        }
         if (mode == Mode.BOT) {
             lore.add(ChatColor.LIGHT_PURPLE + "1 \u540d\u73a9\u5bb6 vs 1 \u540d AI \u673a\u5668\u4eba");
             lore.add(ChatColor.GREEN + "\u80dc\u5229\u5956\u52b1\uff1a150 \u91d1\u5e01");

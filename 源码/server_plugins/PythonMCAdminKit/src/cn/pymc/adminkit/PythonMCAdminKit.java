@@ -197,6 +197,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         guiActions.put(47, "tnt_menu");
         guiActions.put(49, "close");
         guiActions.put(51, "chunk_menu");
+        guiActions.put(53, "terrain_menu");
         tntActions.clear();
         tntActions.put(10, "give_tnt");
         tntActions.put(12, "give_throw");
@@ -293,6 +294,11 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
                 ChatColor.GRAY + "清除区块方块和实体并重新生成地形",
                 ChatColor.DARK_RED + "操作不可撤销，仅管理员可用",
                 ChatColor.YELLOW + "点击打开"));
+        inv.setItem(53, button(icon("BRICKS", "STONE_BRICKS", "COBBLESTONE"), ChatColor.AQUA + "" + ChatColor.BOLD + "快速地形",
+                ChatColor.GRAY + "圆台 / 地板 / 立方体 / 城墙 / 石柱 / 球体 / 树",
+                ChatColor.GRAY + "点击图标一键在你脚下生成地形",
+                ChatColor.GREEN + "支持撤销，破坏性管理员工具",
+                ChatColor.YELLOW + "点击打开快速地形菜单"));
         return inv;
     }
 
@@ -418,6 +424,11 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
             p.openInventory(createTntGui(p));
         } else if (action.equals("chunk_menu")) {
             p.openInventory(createChunkGui(p));
+        } else if (action.equals("terrain_menu")) {
+            p.closeInventory();
+            if (!Bukkit.dispatchCommand(p, "terrain")) {
+                p.sendMessage(PREFIX + ChatColor.RED + "快速地形插件未启用。");
+            }
         } else {
             runAction(p, action, p);
             p.openInventory(createGui(p));

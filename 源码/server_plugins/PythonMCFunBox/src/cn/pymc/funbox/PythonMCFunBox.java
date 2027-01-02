@@ -26,6 +26,8 @@ import org.bukkit.entity.Firework;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
+import org.bukkit.entity.Wolf;
+import org.bukkit.inventory.meta.LeatherArmorMeta;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
@@ -87,7 +89,7 @@ public class PythonMCFunBox extends JavaPlugin implements CommandExecutor, Liste
                 tickTrail();
             }
         }, 5L, 5L);
-        getLogger().info("趣味玩法盒已加载：/fun 打开 16 项玩法");
+        getLogger().info("趣味玩法盒已加载：/fun 打开 20 项玩法并附带小游戏入口");
     }
 
     @Override
@@ -264,8 +266,8 @@ public class PythonMCFunBox extends JavaPlugin implements CommandExecutor, Liste
             inv.setItem(i, glass(" "));
         }
         inv.setItem(4, button(mat("NETHER_STAR", "COMPASS"), ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "趣味玩法盒 · " + p.getName(),
-                ChatColor.GRAY + "普通玩家可自由使用，全部点击图标即可体验",
-                ChatColor.GRAY + "共 16 种好玩功能，无需输入任何命令",
+                ChatColor.GRAY + "普通玩家可自由使用，低破坏玩法集中在这里",
+                ChatColor.GRAY + "共 20 种玩法 + 幸运方块与小游戏入口，无需输入命令",
                 ChatColor.GRAY + "粒子拖尾：" + (trailPlayers.contains(p.getUniqueId()) ? ChatColor.GREEN + "已开启" : ChatColor.RED + "未开启")));
         // 第一排
         inv.setItem(10, button(mat("ENDER_PEARL", "COMPASS"), ChatColor.AQUA + "随机传送",
@@ -324,8 +326,27 @@ public class PythonMCFunBox extends JavaPlugin implements CommandExecutor, Liste
         // 底部
         inv.setItem(45, button(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回主菜单",
                 ChatColor.GRAY + "返回 PythonMC 功能菜单"));
+        inv.setItem(46, button(mat("BONE", "WOLF_SPAWN_EGG"), ChatColor.GOLD + "宠物伙伴",
+                ChatColor.GRAY + "召唤一只永不受伤的专属小狗跟着你",
+                ChatColor.YELLOW + "点击召唤 / 更换"));
+        inv.setItem(47, button(mat("LEATHER_CHESTPLATE", "IRON_CHESTPLATE"), ChatColor.LIGHT_PURPLE + "彩虹盔甲",
+                ChatColor.GRAY + "免费获得并穿上一套随机配色的皮革盔甲",
+                ChatColor.YELLOW + "点击换装"));
+        inv.setItem(48, button(mat("SPONGE", "CHEST"), ChatColor.YELLOW + "幸运方块",
+                ChatColor.GRAY + "领取 1 个幸运方块，挖开有惊喜也有恶作剧",
+                ChatColor.GRAY + "冷却 12 秒",
+                ChatColor.YELLOW + "点击领取"));
         inv.setItem(49, button(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭",
                 ChatColor.GRAY + "关闭趣味玩法菜单"));
+        inv.setItem(50, button(mat("ENDER_CHEST", "CHEST"), ChatColor.DARK_AQUA + "随身末影箱",
+                ChatColor.GRAY + "随时打开你的末影箱存取物品",
+                ChatColor.YELLOW + "点击打开"));
+        inv.setItem(51, button(mat("FIREWORK_STAR", "NETHER_STAR"), ChatColor.LIGHT_PURPLE + "小游戏大厅",
+                ChatColor.GRAY + "打开 17 种小游戏的集合大厅",
+                ChatColor.YELLOW + "点击打开"));
+        inv.setItem(52, button(mat("SNOWBALL", "TNT"), ChatColor.AQUA + "更多小游戏",
+                ChatColor.GRAY + "彩弹大战、炸弹人、玻璃桥等 8 种新玩法",
+                ChatColor.YELLOW + "点击打开"));
         return inv;
     }
 
@@ -748,11 +769,105 @@ public class PythonMCFunBox extends JavaPlugin implements CommandExecutor, Liste
         } else if (raw == 45) {
             p.closeInventory();
             openMainMenu(p);
+        } else if (raw == 46) {
+            petCompanion(p);
+        } else if (raw == 47) {
+            rainbowArmor(p);
+        } else if (raw == 48) {
+            giveLuckyBlock(p);
         } else if (raw == 49) {
             p.closeInventory();
+        } else if (raw == 50) {
+            p.closeInventory();
+            p.openInventory(p.getEnderChest());
+        } else if (raw == 51) {
+            p.closeInventory();
+            Bukkit.dispatchCommand(p, "arcade");
+        } else if (raw == 52) {
+            p.closeInventory();
+            Bukkit.dispatchCommand(p, "party");
         }
     }
 
+
+    private static final String PET_META = "pymc_fun_pet_owner";
+
+    private void petCompanion(Player p) {
+        if (actionCooling(p, "pet", 8)) {
+            return;
+        }
+        for (Entity e : p.getWorld().getEntities()) {
+            if (e.hasMetadata(PET_META)) {
+                try {
+                    String owner = e.getMetadata(PET_META).get(0).asString();
+                    if (owner != null && owner.equals(p.getUniqueId().toString())) {
+                        e.remove();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        try {
+            Wolf wolf = p.getWorld().spawn(p.getLocation().add(1.0, 0, 0), Wolf.class);
+            wolf.setBaby();
+            wolf.setTamed(true);
+            wolf.setOwner(p);
+            wolf.setCustomName(ChatColor.GOLD + p.getName() + " 的小狗");
+            wolf.setCustomNameVisible(true);
+            wolf.setInvulnerable(true);
+            wolf.setPersistent(true);
+            wolf.setRemoveWhenFarAway(false);
+            wolf.setMetadata(PET_META, new FixedMetadataValue(this, p.getUniqueId().toString()));
+            particles(wolf.getLocation().add(0, 0.6, 0), 22, 0.5, "HEART", "VILLAGER_HAPPY", "HAPPY_VILLAGER");
+            sound(p, "entity.wolf.ambient", 1.0f, 1.3f);
+            msg(p, ChatColor.GOLD + "宠物伙伴已召唤！它会一直跟着你，而且不会受伤。");
+        } catch (Throwable t) {
+            msg(p, ChatColor.RED + "召唤宠物失败，请换个空旷的位置再试。");
+        }
+    }
+
+    private void rainbowArmor(Player p) {
+        if (actionCooling(p, "rainbowarmor", 5)) {
+            return;
+        }
+        Material[] mats = new Material[] {mat("LEATHER_HELMET", "IRON_HELMET"), mat("LEATHER_CHESTPLATE", "IRON_CHESTPLATE"),
+                mat("LEATHER_LEGGINGS", "IRON_LEGGINGS"), mat("LEATHER_BOOTS", "IRON_BOOTS")};
+        ItemStack[] armor = new ItemStack[4];
+        for (int i = 0; i < mats.length; i++) {
+            ItemStack item = new ItemStack(mats[i]);
+            if (item.getItemMeta() instanceof LeatherArmorMeta) {
+                LeatherArmorMeta meta = (LeatherArmorMeta) item.getItemMeta();
+                meta.setColor(Color.fromRGB(80 + (int) (Math.random() * 176), 80 + (int) (Math.random() * 176), 80 + (int) (Math.random() * 176)));
+                meta.setDisplayName(ChatColor.LIGHT_PURPLE + "彩虹盔甲");
+                item.setItemMeta(meta);
+            }
+            armor[i] = item;
+        }
+        p.getInventory().setHelmet(armor[0]);
+        p.getInventory().setChestplate(armor[1]);
+        p.getInventory().setLeggings(armor[2]);
+        p.getInventory().setBoots(armor[3]);
+        sound(p, "item.armor.equip_leather", 1.0f, 1.2f);
+        particles(p.getLocation().add(0, 1.0, 0), 30, 0.6, "VILLAGER_HAPPY", "HAPPY_VILLAGER", "CRIT");
+        msg(p, ChatColor.LIGHT_PURPLE + "你换上了一套随机配色的彩虹皮革盔甲！");
+    }
+
+    private void giveLuckyBlock(Player p) {
+        if (actionCooling(p, "luckygrant", 12)) {
+            return;
+        }
+        boolean ok = false;
+        try {
+            ok = Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "luckyblock give " + p.getName() + " 1");
+        } catch (Throwable ignored) {
+        }
+        if (ok) {
+            sound(p, "entity.experience_orb.pickup", 1.0f, 1.2f);
+            msg(p, ChatColor.YELLOW + "已领取 1 个幸运方块，放到地上挖开试试手气！");
+        } else {
+            msg(p, ChatColor.RED + "幸运方块插件当前不可用。");
+        }
+    }
 
     @EventHandler
     public void onProjectileLaunch(ProjectileLaunchEvent e) {

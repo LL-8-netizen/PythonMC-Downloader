@@ -23,6 +23,13 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
@@ -30,7 +37,7 @@ import org.bukkit.util.Vector;
 /**
  * PythonMC 快速地形：管理员用命令快速生成平台、墙、立方体、球体、柱子和树，并支持撤销。
  */
-public class PythonMCTerrain extends JavaPlugin implements CommandExecutor, TabCompleter {
+public class PythonMCTerrain extends JavaPlugin implements CommandExecutor, TabCompleter, Listener {
 
     private static final String PREFIX = ChatColor.AQUA + "[快速地形] " + ChatColor.RESET;
     private static final int MAX_VOLUME = 20000;
@@ -73,6 +80,7 @@ public class PythonMCTerrain extends JavaPlugin implements CommandExecutor, TabC
             getCommand("terrain").setExecutor(this);
             getCommand("terrain").setTabCompleter(this);
         }
+        getServer().getPluginManager().registerEvents(this, this);
         getLogger().info("快速地形已加载：/terrain");
     }
 
@@ -88,10 +96,14 @@ public class PythonMCTerrain extends JavaPlugin implements CommandExecutor, TabC
         }
         Player p = (Player) sender;
         if (args.length == 0) {
-            showHelp(p);
+            openGui(p);
             return true;
         }
         String sub = args[0].toLowerCase(Locale.ENGLISH);
+        if (sub.equals("help")) {
+            showHelp(p);
+            return true;
+        }
         if (sub.equals("undo")) {
             undo(p);
             return true;
@@ -292,6 +304,128 @@ public class PythonMCTerrain extends JavaPlugin implements CommandExecutor, TabC
         }
         showHelp(p);
         return true;
+    }
+
+    private static class TerrainHolder implements InventoryHolder {
+        @Override
+        public Inventory getInventory() {
+            return null;
+        }
+    }
+
+    private ItemStack guiButton(Material mat, String name, String... lore) {
+        ItemStack item = new ItemStack(mat, 1);
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(name);
+            List<String> list = new ArrayList<String>();
+            for (String s : lore) list.add(s);
+            meta.setLore(list);
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    private void openGui(Player p) {
+        Inventory inv = Bukkit.createInventory(new TerrainHolder(), 54, ChatColor.DARK_GREEN + "✦ 快速地形 · 管理员工具 ✦");
+        ItemStack pane = guiButton(Material.GRAY_STAINED_GLASS_PANE, " ");
+        for (int i = 0; i < 54; i++) inv.setItem(i, pane);
+        inv.setItem(4, guiButton(Material.GRASS_BLOCK, ChatColor.GREEN + "" + ChatColor.BOLD + "快速地形",
+                ChatColor.GRAY + "点击图标在你脚下快速生成或清理地形",
+                ChatColor.GRAY + "每次操作都可撤销，破坏性较大仅管理员可用",
+                ChatColor.GRAY + "当前位置：" + p.getLocation().getBlockX() + ", " + p.getLocation().getBlockY() + ", " + p.getLocation().getBlockZ()));
+        inv.setItem(10, guiButton(Material.STONE, ChatColor.YELLOW + "圆形平台 · 半径 8", ChatColor.GRAY + "在你脚下生成石头圆台", ChatColor.GREEN + "适合搭建擂台或建筑地基"));
+        inv.setItem(12, guiButton(Material.COBBLESTONE, ChatColor.YELLOW + "方形地板 · 半径 8", ChatColor.GRAY + "生成 17×17 圆石地板", ChatColor.GREEN + "适合铺设广场或平台"));
+        inv.setItem(14, guiButton(Material.BRICKS, ChatColor.YELLOW + "实心立方体 · 边长 20", ChatColor.GRAY + "生成 20×20×20 石头立方体", ChatColor.RED + "会覆盖已有方块"));
+        inv.setItem(16, guiButton(Material.STONE_BRICKS, ChatColor.YELLOW + "城墙 · 长 20 高 8", ChatColor.GRAY + "沿你面朝的方向生成石砖墙", ChatColor.GREEN + "适合快速围出场地"));
+        inv.setItem(20, guiButton(Material.QUARTZ_PILLAR, ChatColor.YELLOW + "石柱 · 高 20", ChatColor.GRAY + "在脚下生成 20 格高的石英柱", ChatColor.GREEN + "适合做地标或灯柱"));
+        inv.setItem(22, guiButton(Material.GLASS, ChatColor.YELLOW + "玻璃球 · 半径 8", ChatColor.GRAY + "生成半径 8 的空心玻璃球", ChatColor.GREEN + "适合做穹顶或装饰建筑"));
+        inv.setItem(24, guiButton(Material.OAK_SAPLING, ChatColor.YELLOW + "快速种树 · 高 6", ChatColor.GRAY + "在脚下种出一棵橡树", ChatColor.GREEN + "绿化城镇与场地"));
+        inv.setItem(28, guiButton(Material.TNT, ChatColor.RED + "" + ChatColor.BOLD + "清理区域 · 半径 5 高 8", ChatColor.GRAY + "把你周围半径 5 内 8 格高变成空气", ChatColor.RED + "破坏性操作，可撤销"));
+        inv.setItem(30, guiButton(Material.EMERALD, ChatColor.AQUA + "" + ChatColor.BOLD + "撤销上一步", ChatColor.GRAY + "恢复上一次快速地形操作", ChatColor.GREEN + "支持连续撤销最多 3 步"));
+        inv.setItem(49, guiButton(Material.BARRIER, ChatColor.RED + "关闭", ChatColor.GRAY + "关闭快速地形菜单"));
+        p.openInventory(inv);
+    }
+
+    @EventHandler
+    public void onGuiClick(InventoryClickEvent e) {
+        Inventory top = e.getView().getTopInventory();
+        if (top == null || !(top.getHolder() instanceof TerrainHolder)) return;
+        e.setCancelled(true);
+        if (!(e.getWhoClicked() instanceof Player)) return;
+        Player p = (Player) e.getWhoClicked();
+        if (!p.hasPermission("pythonmc.terrain")) {
+            p.sendMessage(PREFIX + ChatColor.RED + "你没有权限使用快速地形。");
+            p.closeInventory();
+            return;
+        }
+        int slot = e.getRawSlot();
+        if (slot == 49) {
+            p.closeInventory();
+            return;
+        }
+        if (slot == 30) {
+            undo(p);
+            p.closeInventory();
+            return;
+        }
+        int bx = p.getLocation().getBlockX();
+        int by = p.getLocation().getBlockY();
+        int bz = p.getLocation().getBlockZ();
+        Map<Pos, Material> changes = new LinkedHashMap<Pos, Material>();
+        String label = null;
+        if (slot == 10) {
+            label = "圆形平台";
+            for (int dx = -8; dx <= 8; dx++) for (int dz = -8; dz <= 8; dz++) {
+                if (dx * dx + dz * dz <= 64) changes.put(new Pos(bx + dx, by - 1, bz + dz), Material.STONE);
+            }
+        } else if (slot == 12) {
+            label = "方形地板";
+            for (int dx = -8; dx <= 8; dx++) for (int dz = -8; dz <= 8; dz++) changes.put(new Pos(bx + dx, by - 1, bz + dz), Material.COBBLESTONE);
+        } else if (slot == 14) {
+            label = "实心立方体";
+            for (int dx = 0; dx < 20; dx++) for (int dy = 0; dy < 20; dy++) for (int dz = 0; dz < 20; dz++) {
+                changes.put(new Pos(bx - 10 + dx, by + dy, bz - 10 + dz), Material.STONE);
+            }
+        } else if (slot == 16) {
+            label = "城墙";
+            Vector dir = p.getLocation().getDirection();
+            double dx = dir.getX(), dz = dir.getZ();
+            double norm = Math.sqrt(dx * dx + dz * dz);
+            if (norm < 0.0001) { dx = 0; dz = 1; norm = 1; }
+            double px = -dz / norm, pz = dx / norm;
+            for (int i = 0; i < 20; i++) {
+                double off = i - 9.5;
+                int ox = (int) Math.round(px * off);
+                int oz = (int) Math.round(pz * off);
+                for (int h = 0; h < 8; h++) changes.put(new Pos(bx + ox, by + h, bz + oz), Material.STONE_BRICKS);
+            }
+        } else if (slot == 20) {
+            label = "石柱";
+            for (int h = 0; h < 20; h++) changes.put(new Pos(bx, by + h, bz), Material.QUARTZ_PILLAR);
+        } else if (slot == 22) {
+            label = "空心球体";
+            int radius = 8;
+            for (int x = -radius; x <= radius; x++) for (int y = -radius; y <= radius; y++) for (int z = -radius; z <= radius; z++) {
+                double dist = Math.sqrt(x * x + y * y + z * z);
+                if (dist <= radius + 0.35 && dist >= radius - 0.65) changes.put(new Pos(bx + x, by + 1 + y, bz + z), Material.GLASS);
+            }
+        } else if (slot == 24) {
+            p.closeInventory();
+            buildTree(p, 6);
+            return;
+        } else if (slot == 28) {
+            label = "清理区域";
+            int radius = 5, height = 8;
+            for (int x = -radius; x <= radius; x++) for (int z = -radius; z <= radius; z++) {
+                if (x * x + z * z > radius * radius) continue;
+                for (int dy = -1; dy < height; dy++) changes.put(new Pos(bx + x, by + dy, bz + z), Material.AIR);
+            }
+        } else {
+            return;
+        }
+        p.closeInventory();
+        if (label != null) startOperation(p, changes, label);
     }
 
     private void showHelp(Player p) {

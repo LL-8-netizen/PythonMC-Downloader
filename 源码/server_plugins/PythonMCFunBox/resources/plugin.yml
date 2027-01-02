@@ -3,7 +3,7 @@ main: cn.pymc.funbox.PythonMCFunBox
 version: 1.8.5
 api-version: 1.20
 author: PythonMC
-description: PythonMC 趣味玩法盒 - 16 种普通玩家可用的趣味功能：传送、烟花、魔法雪球、幸运盲盒、超级英雄、音符盒等
+description: PythonMC 趣味玩法盒 - 20 种普通玩家可玩的低破坏玩法，另含宠物伙伴、彩虹盔甲、幸运方块、随身末影箱与小游戏入口
 commands:
   fun:
     description: 打开趣味玩法菜单

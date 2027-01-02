@@ -143,19 +143,19 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
                 ChatColor.YELLOW + "\u5168\u90e8\u70b9\u51fb\u56fe\u6807\u8fdb\u5165\uff0c\u65e0\u9700\u8f93\u5165\u4efb\u4f55\u547d\u4ee4");
 
         addButton(inv, 10, "GRASS_BLOCK", "EMERALD", ChatColor.GREEN + "" + ChatColor.BOLD + "\u57ce\u9547\u7cfb\u7edf",
-                ChatColor.GRAY + "\u51fa\u751f\u70b9\u5373\u57ce\u9547\uff0c\u53ef\u8d2d\u4e70\u623f\u5c4b",
-                ChatColor.GREEN + "\u623f\u5c4b\u5185\u53ef\u81ea\u7531\u653e\u7f6e\u548c\u6316\u6398\u65b9\u5757",
-                ChatColor.GREEN + "\u57ce\u9547\u697c\u68af\u76f4\u901a\u9876\u7aef PVP \u7ade\u6280\u573a",
+                ChatColor.GRAY + "\u5927\u57ce\u9547\uff1a121\u00d7121 \u683c\uff0c\u56db\u5ea7\u57ce\u95e8\u4e0e\u57ce\u5899",
+                ChatColor.GREEN + "24 \u5957\u623f\u5c4b\u53ef\u8d2d\u4e70\uff0c\u57ce\u9547\u5185\u6709\u6751\u6c11\u4e0e\u5b88\u536b",
+                ChatColor.GREEN + "200 \u683c\u4e91\u7aef\u591a\u64c2\u53f0\uff1a5 \u5ea7\u5927\u578b PVP \u64c2\u53f0",
                 ChatColor.YELLOW + "\u70b9\u51fb\u8fdb\u5165\u57ce\u9547");
         addButton(inv, 12, "NETHERITE_SWORD", "IRON_SWORD", ChatColor.RED + "" + ChatColor.BOLD + "PVP \u7ade\u6280",
-                ChatColor.GRAY + "1v1 / 3v3 / 5v5 / 10v10 \u5b9e\u65f6\u5339\u914d",
+                ChatColor.GRAY + "1v1 / 3v3 / 5v5 / 10v10 \u72ec\u7acb\u591a\u64c2\u53f0\u5b9e\u65f6\u5339\u914d",
                 ChatColor.GREEN + "\u4eba\u673a\u5bf9\u6218\uff1a\u6311\u6218 AI \u673a\u5668\u4eba",
-                ChatColor.GREEN + "\u80dc\u573a / \u8d25\u573a / \u51fb\u6740 / \u8fde\u6740\u7edf\u8ba1",
+                ChatColor.GREEN + "\u5760\u843d\u64c2\u53f0\u81ea\u52a8\u89c2\u6218\uff0c\u80dc\u5229\u5956\u52b1\u91d1\u5e01",
                 ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00 PVP \u7ade\u6280\u5385");
         addButton(inv, 14, "CROSSBOW", "BOW", ChatColor.GOLD + "" + ChatColor.BOLD + "\u519b\u706b\u5e93",
                 ChatColor.GRAY + "\u624b\u67aa\u3001\u6b65\u67aa\u3001\u72d9\u51fb\u67aa\u3001\u9730\u5f39\u67aa\u3001\u706b\u7bad\u7b52",
-                ChatColor.GREEN + "\u65e0\u9650\u5b50\u5f39\uff0c\u53f3\u952e\u5f00\u706b",
-                ChatColor.GREEN + "\u4f24\u5bb3\u3001\u5c04\u7a0b\u3001\u51b7\u5374\u3001\u7279\u6548\u5404\u4e0d\u76f8\u540c",
+                ChatColor.GREEN + "\u65e0\u9650\u5b50\u5f39\uff0c\u53f3\u952e\u5f00\u706b\uff0c\u547d\u4e2d\u663e\u793a\u4f24\u5bb3\u63d0\u793a",
+                ChatColor.GREEN + "\u771f\u5b9e\u5c04\u7ebf\u5224\u5b9a\uff0c\u4f24\u5bb3\u7a33\u5b9a\u751f\u6548",
                 ChatColor.YELLOW + "\u70b9\u51fb\u8fdb\u5165\u519b\u706b\u5e93");
         addButton(inv, 16, "CLOCK", "REDSTONE", ChatColor.AQUA + "" + ChatColor.BOLD + "\u6027\u80fd\u4f18\u5316",
                 ChatColor.GRAY + "\u5185\u7f6e\u670d\u52a1\u7aef\u6027\u80fd\u4f18\u5316\u5957\u4ef6",
@@ -170,15 +170,14 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
                 ChatColor.GREEN + "\u9644\u9b54\u4e66 / \u9644\u9b54\u7269\u54c1 / \u7279\u6b8a\u9053\u5177",
                 ChatColor.YELLOW + "\u70b9\u51fb\u8fdb\u5165\u4ea4\u6613\u4e2d\u5fc3");
         addButton(inv, 21, "FIREWORK_ROCKET", "SLIME_BALL", ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "\u6709\u8da3\u529f\u80fd",
-                ChatColor.GRAY + "\u666e\u901a\u73a9\u5bb6\u53ef\u7528",
-                ChatColor.GREEN + "16 \u79cd\u597d\u73a9\u529f\u80fd\uff1a\u9b54\u6cd5\u96ea\u7403\u3001\u5e78\u8fd0\u76f2\u76d2",
-                ChatColor.GREEN + "\u8d85\u7ea7\u82f1\u96c4\u3001\u97f3\u7b26\u76d2\u3001\u5e7d\u7075\u6076\u4f5c\u5267\u3001\u5f69\u5e26\u6d3e\u5bf9",
+                ChatColor.GRAY + "\u666e\u901a\u73a9\u5bb6\u53ef\u7528\uff0c\u4f4e\u7834\u574f\u73a9\u6cd5\u96c6\u4e2d\u5728\u8fd9\u91cc",
+                ChatColor.GREEN + "20 \u79cd\u597d\u73a9\u529f\u80fd\uff1a\u5ba0\u7269\u4f19\u4f34\u3001\u5f69\u8679\u76d4\u7532\u3001\u9b54\u6cd5\u96ea\u7403\u3001\u798f\u5229\u76f2\u76d2",
+                ChatColor.GREEN + "\u8d85\u7ea7\u82f1\u96c4\u3001\u97f3\u7b26\u76d2\u3001\u70df\u82b1\u79c0\u3001\u5f69\u5e26\u6d3e\u5bf9\u4e0e\u5c0f\u6e38\u620f\u5165\u53e3",
                 ChatColor.YELLOW + "\u70b9\u51fb\u8fdb\u5165\u6709\u8da3\u529f\u80fd");
         addButton(inv, 23, "DIAMOND_CHESTPLATE", "IRON_CHESTPLATE", ChatColor.RED + "" + ChatColor.BOLD + "\u7ba1\u7406\u5458\u9762\u677f",
-                ChatColor.GRAY + "\u7ba1\u7406\u5458\u53ef\u7528\uff08\u670d\u4e3b\u4e5f\u80fd\u4f7f\u7528\uff09",
-                ChatColor.GREEN + "\u7ba1\u7406\u5458\u795e\u88c5\u4e00\u952e\u9886\u53d6",
-                ChatColor.GREEN + "\u6cbb\u7597\u3001\u98de\u884c\u3001\u65e0\u654c\u3001\u9690\u8eab\u3001\u6e38\u620f\u6a21\u5f0f",
-                ChatColor.GREEN + "\u5929\u6c14\u65f6\u95f4\u3001\u4fdd\u5b58\u4e16\u754c\u3001\u6e05\u7406\u836f\u6c34\u3001\u56de\u51fa\u751f\u70b9",
+                ChatColor.GRAY + "\u7ba1\u7406\u5458\u53ef\u7528\uff08\u670d\u4e3b\u4e5f\u80fd\u4f7f\u7528\uff09\uff0c\u7834\u574f\u6027\u5de5\u5177\u96c6\u4e2d\u7ba1\u7406",
+                ChatColor.GREEN + "\u7ba1\u7406\u5458\u795e\u88c5\u3001\u6253\u578bTNT\u3001\u53ef\u6295\u63b7TNT\u3001\u533a\u5757\u91cd\u7f6e\u3001\u5feb\u901f\u5730\u5f62",
+                ChatColor.GREEN + "\u6cbb\u7597\u3001\u98de\u884c\u3001\u65e0\u654c\u3001\u9690\u8eab\u3001\u6e38\u620f\u6a21\u5f0f\u3001\u5929\u6c14\u65f6\u95f4\u3001\u4fdd\u5b58\u4e16\u754c",
                 ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00\u7ba1\u7406\u5458\u9762\u677f");
         addButton(inv, 25, "NETHER_STAR", "BEACON", ChatColor.GOLD + "" + ChatColor.BOLD + "\u670d\u4e3b\u9762\u677f",
                 ChatColor.GRAY + "\u670d\u4e3b\u4e13\u7528\uff08\u5f00\u670d\u52a1\u5668\u7684\u73a9\u5bb6\uff09",
@@ -207,6 +206,11 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
                 ChatColor.GREEN + "\u8dd1\u9177\u3001\u8d2d\u7269\u3001\u5e8a\u6218\u3001\u8e29\u96ea\u7403\u3001\u8ffd\u730e\u3001\u5c04\u7bad",
                 ChatColor.GREEN + "2048 / \u50cf\u7d20\u5c0f\u9e1f / \u8bb0\u5fc6\u8282\u594f\u7b49\u624b\u673a\u5c0f\u6e38\u620f",
                 ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00\u5c0f\u6e38\u620f\u5927\u5385");
+        addButton(inv, 35, "SNOWBALL", "TNT", ChatColor.AQUA + "" + ChatColor.BOLD + "\u66f4\u591a\u5c0f\u6e38\u620f",
+                ChatColor.GRAY + "\u65b0\u589e 8 \u79cd\u70ed\u95e8\u73a9\u6cd5\uff0c\u5355\u4eba\u5373\u53ef\u5f00\u5c40",
+                ChatColor.GREEN + "\u5f69\u5f39\u5927\u6218\u3001\u70b8\u5f39\u4eba\u3001\u7ea2\u7eff\u706f\u3001\u73bb\u7483\u6865",
+                ChatColor.GREEN + "\u8ff7\u5bab\u7ade\u901f\u3001\u5929\u7a7a\u6218\u4e89\u3001\u901f\u5efa\u5927\u5e08\u3001\u50f5\u5c38\u56f4\u57ce",
+                ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00\u66f4\u591a\u5c0f\u6e38\u620f");
 
         addButton(inv, 49, "BARRIER", "LAVA_BUCKET", ChatColor.DARK_GRAY + "\u5173\u95ed\u83dc\u5355",
                 ChatColor.GRAY + "\u5173\u95ed\u529f\u80fd\u83dc\u5355");
@@ -328,6 +332,9 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
         } else if (raw == 34) {
             p.closeInventory();
             runCommand(p, "arcade", "小游戏大厅");
+        } else if (raw == 35) {
+            p.closeInventory();
+            runCommand(p, "party", "更多小游戏");
         }
     }
 

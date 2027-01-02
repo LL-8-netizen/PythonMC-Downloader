@@ -3,7 +3,7 @@ main: cn.pymc.guns.PythonMCGuns
 version: 1.8.5
 api-version: '1.20'
 author: PythonMC
-description: PythonMC 军火库：手枪、步枪、狙击枪、霰弹枪、火箭筒，全图形界面领取，右键开火，无限子弹。
+description: PythonMC 军火库：手枪、步枪、狙击枪、霰弹枪、火箭筒，全图形界面领取，右键开火，真实命中伤害与范围爆炸。
 softdepend: [PythonMCTown]
 commands:
   guns:

@@ -92,17 +92,17 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     },
     {
         "id": "pvp", "jar": "PythonMCPvP.jar", "name": "PythonMC PVP 竞技系统", "category": "对战",
-        "desc": "PVP 竞技菜单：1v1 / 3v3 / 5v5 / 10v10 实时匹配、人机对战、专用竞技场、个人 PVP 开关、胜负战绩、连杀统计、PVP 套装与金币奖励。",
+        "desc": "PVP 竞技菜单：1v1 / 3v3 / 5v5 / 10v10 实时匹配、人机对战，每种模式拥有独立的 200 格高空大型擂台，坠落自动淘汰观战，带个人 PVP 开关、胜负战绩与金币奖励。",
         "commands": ["/pvp"],
     },
     {
         "id": "town", "jar": "PythonMCTown.jar", "name": "PythonMC 城镇系统", "category": "城镇",
-        "desc": "出生点即城镇，8 套可购买房屋，城镇内除自己的房屋外禁止放置和挖掘方块；城镇大楼梯直通顶端华丽 PVP 竞技场，房屋购买接入金币系统。",
+        "desc": "出生点就是 121×121 大城镇：四座带塔楼的城门、城墙、中心广场、24 套可购买房屋、市场摊位、16 个职业村民与 4 个铁傀儡守卫；东门 200 格螺旋高塔直通云端 5 座大型 PVP 擂台。",
         "commands": ["/town"],
     },
     {
         "id": "guns", "jar": "PythonMCGuns.jar", "name": "PythonMC 军火库", "category": "枪械",
-        "desc": "军火库菜单领取手枪、步枪、狙击枪、霰弹枪、火箭筒，右键开火、无限子弹、独立冷却、弹道粒子、命中反馈与爆炸效果。",
+        "desc": "军火库菜单领取沙漠之鹰、AK-47、AWM、SPAS-12、RPG-7，右键开火、无限子弹、独立冷却、精确包围盒命中判定、命中伤害反馈与火箭范围爆炸。",
         "commands": ["/guns"],
     },
     {
@@ -112,7 +112,7 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     },
     {
         "id": "terrain", "jar": "PythonMCTerrain.jar", "name": "PythonMC 快速地形", "category": "建筑",
-        "desc": "管理员快速放置地形：圆形平台、方形地板、立方体、墙体、柱子、空心球、树，支持清理与撤销。",
+        "desc": "管理员快速地形图形菜单：一键生成圆形平台、方形地板、立方体、城墙、石柱、玻璃球、树，支持清理区域与最多 3 步撤销。",
         "commands": ["/terrain", "/ft"],
     },
     {
@@ -127,7 +127,7 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     },
     {
         "id": "funbox", "jar": "PythonMCFunBox.jar", "name": "PythonMC 趣味玩法盒", "category": "趣味",
-        "desc": "统一功能菜单内的有趣功能（54 格）：16 种普通玩家玩法——随机传送、烟花秀、戴帽子、抛硬币、掷骰子、粒子拖尾、弹跳起飞、魔法雪球、幸运盲盒、超级英雄、缓降跳跳乐、音符盒、彩虹烟花、幽灵恶作剧、无害雷电、彩带派对，全部点击即可体验。",
+        "desc": "统一功能菜单内的有趣功能（54 格）：20 种普通玩家低破坏玩法，并新增宠物伙伴、彩虹盔甲、幸运方块、随身末影箱，底部可直达小游戏大厅与更多小游戏。",
         "commands": ["/fun", "/funbox"],
     },
     {
@@ -137,13 +137,18 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     },
     {
         "id": "menu", "jar": "PythonMCMenu.jar", "name": "PythonMC 功能菜单", "category": "菜单",
-        "desc": "统一功能菜单（54 格）：加入服务器自动放入背包，右键、Q 丢弃或 F 交换副手即可打开；内含城镇、PVP 竞技、军火库、性能优化、交易系统、有趣功能、管理员面板、服主面板、小游戏大厅，全部点击进入无需输入命令。",
+        "desc": "统一功能菜单（54 格）：加入服务器自动放入背包，右键、Q 丢弃或 F 交换副手即可打开；内含城镇、PVP 竞技、军火库、性能优化、交易系统、有趣功能、管理员面板、服主面板、小游戏大厅与更多小游戏，全部点击进入无需输入命令。",
         "commands": ["/b", "/menu", "/pymc"],
     },
     {
         "id": "arcade", "jar": "PythonMCArcade.jar", "name": "PythonMC 小游戏大厅", "category": "小游戏",
         "desc": "54 格小游戏大厅弹窗，17 种可点击玩法：TNT 跑酷、TNT 追逐、一招致命雪仗、掘一死战、丢蛋雪仗、相扑擂台、一箭一命、雪球大战、跑酷、躲猫猫、城墙之战、颜色派对、起床战争、做蛋糕、聊天抢答，以及 2048、像素小鸟、记忆节奏三款手机小游戏。单人自动补机器人，结束自动恢复位置背包并奖励金币。",
         "commands": ["/arcade", "/minigame", "/mg", "/arcadehall"],
+    },
+    {
+        "id": "party", "jar": "PythonMCParty.jar", "name": "PythonMC 更多小游戏", "category": "小游戏",
+        "desc": "54 格更多小游戏大厅，8 种新玩法：彩弹大战、炸弹人竞技场、红绿灯、玻璃桥、迷宫竞速、天空战争、速建大师、僵尸围城。每局独立高空场地、单人自动补 AI 对手、结束自动恢复状态并发放金币。",
+        "commands": ["/party", "/moregames", "/play", "/minihub"],
     },
 ]
 BUILTIN_BY_ID: Dict[str, Dict[str, Any]] = {x["id"]: x for x in BUILTIN_PLUGINS}

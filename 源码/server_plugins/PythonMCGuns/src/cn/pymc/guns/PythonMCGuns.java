@@ -19,7 +19,11 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import net.md_5.bungee.api.ChatMessageType;
+import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
@@ -325,46 +329,19 @@ public class PythonMCGuns extends JavaPlugin implements CommandExecutor, Listene
                 maxDist = eye.toVector().distance(blockHit.getHitPosition());
                 impact = blockHit.getHitPosition().toLocation(world);
             }
-            Player target = null;
-            double bestAlong = maxDist + 1.0D;
-            for (Player o : world.getPlayers()) {
-                if (o.getUniqueId().equals(p.getUniqueId()) || o.isDead() || o.getGameMode() == org.bukkit.GameMode.SPECTATOR) {
-                    continue;
-                }
-                Vector to = o.getEyeLocation().toVector().subtract(eye.toVector());
-                double along = to.dot(dir);
-                if (along < 0.5D || along > maxDist) {
-                    continue;
-                }
-                double perp = to.clone().subtract(dir.clone().multiply(along)).length();
-                if (perp <= 0.75D && along < bestAlong) {
-                    bestAlong = along;
-                    target = o;
-                }
-            }
+            LivingEntity target = findTarget(p, world, eye, dir, maxDist);
             if (target != null) {
                 hitAnyone = true;
-                Location hitLoc = target.getEyeLocation().clone().add(0, -0.25D, 0);
+                Location hitLoc = target.getLocation().clone().add(0, target.getHeight() * 0.55D, 0);
                 impact = hitLoc;
-                final Player ft = target;
-                final double dmg = g.damage;
-                try {
-                    if (g.explosive) {
-                        world.createExplosion(hitLoc, 3.2F, false, false, p);
-                        ft.damage(dmg * 0.55D, p);
-                    } else {
-                        ft.damage(dmg, p);
-                    }
-                    world.spawnParticle(Particle.CRIT, hitLoc, 12, 0.2D, 0.2D, 0.2D, 0.1D);
-                    p.playSound(p.getLocation(), Sound.ENTITY_ARROW_HIT_PLAYER, 1.0F, 1.2F);
-                } catch (Throwable ignored) {
+                if (g.explosive) {
+                    explodeArea(world, hitLoc, p, g.damage * 1.6D, 4.8D);
+                } else {
+                    applyHit(p, target, g.damage, hitLoc, world);
                 }
             } else if (g.explosive) {
                 Location explodeLoc = impact != null ? impact : eye.clone().add(dir.clone().multiply(maxDist));
-                try {
-                    world.createExplosion(explodeLoc, 3.2F, false, false, p);
-                } catch (Throwable ignored) {
-                }
+                explodeArea(world, explodeLoc, p, g.damage, 4.5D);
                 impact = explodeLoc;
             } else if (impact == null) {
                 impact = eye.clone().add(dir.clone().multiply(maxDist));
@@ -378,6 +355,99 @@ public class PythonMCGuns extends JavaPlugin implements CommandExecutor, Listene
         if (!hitAnyone && g.id.equals("shotgun")) {
             p.playSound(p.getLocation(), Sound.ITEM_SHIELD_BLOCK, 0.4F, 1.6F);
         }
+    }
+
+    private LivingEntity findTarget(Player shooter, World world, Location eye, Vector dir, double maxDist) {
+        Vector origin = eye.toVector();
+        LivingEntity best = null;
+        double bestDist = maxDist + 0.05D;
+        for (Entity e : world.getEntities()) {
+            if (!(e instanceof LivingEntity) || e.getUniqueId().equals(shooter.getUniqueId())) {
+                continue;
+            }
+            LivingEntity le = (LivingEntity) e;
+            if (le.isDead() || !le.isValid()) {
+                continue;
+            }
+            if (le instanceof Player) {
+                Player op = (Player) le;
+                if (op.getGameMode() == org.bukkit.GameMode.SPECTATOR || op.getGameMode() == org.bukkit.GameMode.CREATIVE) {
+                    continue;
+                }
+            }
+            try {
+                org.bukkit.util.BoundingBox box = le.getBoundingBox().clone().expand(0.18D);
+                RayTraceResult rr = box.rayTrace(origin, dir, maxDist + 0.05D);
+                if (rr != null && rr.getHitPosition() != null) {
+                    double d = origin.distance(rr.getHitPosition());
+                    if (d < bestDist) {
+                        bestDist = d;
+                        best = le;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return best;
+    }
+
+    private void applyHit(Player shooter, LivingEntity target, double damage, Location hitLoc, World world) {
+        try {
+            target.setNoDamageTicks(0);
+            target.damage(damage, shooter);
+            world.spawnParticle(Particle.CRIT, hitLoc, 14, 0.25D, 0.25D, 0.25D, 0.12D);
+            world.spawnParticle(Particle.DAMAGE_INDICATOR, hitLoc, 5, 0.2D, 0.2D, 0.2D, 0.05D);
+            shooter.playSound(shooter.getLocation(), Sound.ENTITY_ARROW_HIT_PLAYER, 1.0F, 1.2F);
+            try {
+                shooter.spigot().sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacyText(
+                        ChatColor.RED + "\u547d\u4e2d " + ChatColor.YELLOW + target.getName() + ChatColor.RED + "  -" + trimDamage(damage)));
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void explodeArea(World world, Location loc, Player shooter, double baseDamage, double radius) {
+        try {
+            world.playSound(loc, Sound.ENTITY_GENERIC_EXPLODE, 1.6F, 1.0F);
+            world.spawnParticle(Particle.FLAME, loc, 90, radius * 0.3D, radius * 0.25D, radius * 0.3D, 0.08D);
+            world.spawnParticle(Particle.SMOKE_LARGE, loc, 50, radius * 0.3D, radius * 0.25D, radius * 0.3D, 0.05D);
+            world.spawnParticle(Particle.CRIT, loc, 40, radius * 0.3D, radius * 0.25D, radius * 0.3D, 0.2D);
+        } catch (Throwable ignored) {
+        }
+        for (Entity e : world.getEntities()) {
+            if (!(e instanceof LivingEntity) || e.getUniqueId().equals(shooter.getUniqueId())) {
+                continue;
+            }
+            LivingEntity le = (LivingEntity) e;
+            if (le.isDead() || !le.isValid()) {
+                continue;
+            }
+            if (le instanceof Player) {
+                Player op = (Player) le;
+                if (op.getGameMode() == org.bukkit.GameMode.SPECTATOR || op.getGameMode() == org.bukkit.GameMode.CREATIVE) {
+                    continue;
+                }
+            }
+            double d = le.getLocation().distance(loc);
+            if (d > radius) {
+                continue;
+            }
+            double factor = Math.max(0.35D, 1.0D - d / (radius + 0.5D));
+            double dmg = baseDamage * factor;
+            try {
+                le.setNoDamageTicks(0);
+                le.damage(dmg, shooter);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static String trimDamage(double d) {
+        if (Math.abs(d - Math.rint(d)) < 0.05D) {
+            return String.valueOf((int) Math.rint(d));
+        }
+        return String.format(java.util.Locale.US, "%.1f", d);
     }
 
     private void drawTrail(World world, Location from, Location to, Gun g) {
