@@ -2,6 +2,19 @@
 
 本文件专门记录 PythonMC 全能下载器每个版本更新了什么，启动器界面内不再写更新说明或需求注释。
 
+## v1.8.8.0（2027-01-02）
+
+新增 1 项功能（第三位 +1：`1.8.7.0 + 1 → 1.8.8.0`，第四位归零）：**混合服（插件 + MOD）新增 Minecraft 1.20.6 支持**。1.20.6 没有 Mohist / Arclight / Youer 的 Forge 或 NeoForge 混合核心，因此使用 **Cardboard（Fabric 模组实现的 Bukkit / Spigot / Paper API 桥）**：服务端可以同时加载 `plugins/` 里的 Spigot / Paper 插件与 `mods/` 里的 Fabric MOD。21 个内置插件保持插件版本号 1.8.5 不变，只更新兼容性。
+
+- **Cardboard 1.20.6 一键安装**：在「局域网设置 → 联机服务端」选择「混合服（插件 + MOD）」与 `1.20.6`，启动器会先安装 Fabric 1.20.6 基础服务端，再把固定实测可用的组合一次性装入 `mods/` 并做 SHA-512 校验：Cardboard 1.20.6-1（`Cardboard-1.20.6.jar`）、iCommon（`iCommon-Fabric-bundle.jar`）、Fabric API 0.100.8+1.20.6（`fabric-api-0.100.8+1.20.6.jar`）以及 1.20.6 兼容补丁 `pymc-cardboard-fix-1.20.6.jar`；同时自动补齐全部 21 个内置插件并写入 `pymc_server.json`。所需 Java 自动匹配为 Java 21。首次开服 Cardboard 会自动下载 Paper API 等依赖库并生成世界（约 1~3 分钟），之后启动约 35~40 秒。
+- **Cardboard 1.20.6 兼容补丁 `pymc-cardboard-fix-1.20.6.jar`**：Cardboard 1.20.6 的库列表缺少 `adventure-text-logger-slf4j`，会导致所有 Bukkit 插件注册事件时报 `net/kyori/adventure/text/logger/slf4j/ComponentLogger` 类不存在、事件监听全部失效；补丁以 Fabric 小模组形式内置该库的类，安装时自动放入 `mods/`，21 个插件的事件监听全部恢复正常。补丁同时随 GUI / CLI / 完整压缩包 / GitHub 仓库分发。
+- **21 个内置插件适配 1.20.6 Paper API**：`PythonMCGuns`、`PythonMCParty`、`PythonMCArcade`、`PythonMCFunBox`、`PythonMCCreate` 等插件对 1.20.6 移除或改名的粒子与附魔常量（`SMOKE_NORMAL` → `SMOKE`、`SMOKE_LARGE` → `LARGE_SMOKE`、`CRIT_MAGIC` → `ENCHANTED_HIT`、`EXPLOSION_LARGE` → `EXPLOSION_EMITTER`，以及 `DIG_SPEED` / `DURABILITY`）增加按名称回退查找，旧版本与新版本都能正常运行；重新编译并替换全部 21 个 `assets/server_plugins/*.jar`。
+- **GUI / CLI 界面更新**：服务端 MOD 管理的加载器下拉框新增「Fabric」，默认项改为「自动（Forge/NeoForge/Fabric）」；游戏版本筛选新增 `1.20.6`；混合服说明与命令行 `[9] 服务端 MOD 管理` 文案补充 1.20.6 Cardboard（Fabric）及 `[4] Fabric` 选项；选择 1.20.6 时可从 Modrinth 搜索下载 Fabric MOD 安装到 `mods/`。
+- **真实验证（全部通过）**：
+  - 真实 Cardboard 1.20.6 服务端 + 兼容补丁 + 21 个内置插件：`Done (37.318s)!`，21 个插件全部启用，事件注册报错消失，日志 0 ERROR / 0 Exception / 0 NoSuchField。
+  - 通过启动器 `install_server(kind="hybrid", mc_version="1.20.6")` 全新目录端到端安装：Fabric 1.20.6 服务端 + 3 个 Cardboard 组件 SHA-512 校验 + 兼容补丁 + 21 个插件全部就绪，服务器元数据识别为 Cardboard / Fabric、Java 21，真实启动成功并可进入联机。
+  - GUI / CLI EXE 自检全部通过。
+
 ## v1.8.7.0（2027-01-02）
 
 新增 1 项功能（第三位 +1：`1.8.6.0 + 1 → 1.8.7.0`，第四位归零）：**混合服（插件 + MOD）适配 Minecraft 1.19 及以上所有存在稳定混合核心的版本**，同时把 21 个内置插件调整为 1.19+ 通用。21 个内置插件本身只更新兼容性，插件版本号仍保持 1.8.5，不增加版本号。

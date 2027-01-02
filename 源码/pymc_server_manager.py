@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""PythonMC 全能下载器 v1.8.7.0 Minecraft 联机服务端管理。
+"""PythonMC 全能下载器 v1.8.8.0 Minecraft 联机服务端管理。
 
 支持在启动器里选择服务端类型与 Minecraft 版本，一键下载/安装/开服：
   * 原版 Vanilla   —— Mojang 官方 server.jar
   * Paper          —— PaperMC 高性能插件服务端（Fill API v3）
-  * 混合服 Hybrid  —— 插件 + MOD 同服运行（Mohist Forge / Youer NeoForge）
+  * 混合服 Hybrid  —— 插件 + MOD 同服运行（Mohist / Arclight / Youer / Cardboard）
   * Fabric         —— Fabric 官方安装器 + fabric-server-launch.jar 模组服务端
   * Forge          —— Forge 官方安装器（--installServer）模组服务端
 
@@ -23,6 +23,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -32,7 +33,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
-UA = "PythonMC-Downloader/1.8.7.0 (local desktop app)"
+UA = "PythonMC-Downloader/1.8.8.0 (local desktop app)"
 
 try:  # 可选加速插件，与主程序保持一致
     import requests  # type: ignore
@@ -42,7 +43,7 @@ except Exception:  # pragma: no cover
 SERVER_KINDS: List[Dict[str, str]] = [
     {"key": "vanilla", "label": "原版 Vanilla", "desc": "Mojang 官方服务端 · 最稳定 · 适合原版生存与创造联机"},
     {"key": "paper", "label": "Paper 插件服务端", "desc": "高性能 · 支持 Bukkit / Spigot / Paper 插件 · 适合多人服务器"},
-    {"key": "hybrid", "label": "混合服（插件 + MOD）", "desc": "同一个服务端同时加载插件和 Forge/NeoForge MOD；支持 1.19.2 及以上：Mohist / Arclight（Forge）、Youer（NeoForge）"},
+    {"key": "hybrid", "label": "混合服（插件 + MOD）", "desc": "同一个服务端同时加载插件和 MOD；1.20.6 使用 Cardboard（Fabric + Bukkit 插件桥），其余版本使用 Mohist / Arclight（Forge）、Youer（NeoForge）"},
     {"key": "fabric", "label": "Fabric 模组服务端", "desc": "Fabric 官方安装器 · 支持 Fabric 模组 · 可与朋友共用 MOD"},
     {"key": "forge", "label": "Forge 模组服务端", "desc": "Forge 官方安装器 · 适合大型模组整合包（首次安装较慢）"},
 ]
@@ -64,8 +65,39 @@ ARCLIGHT_FALLBACK_BY_VERSION: Dict[str, Dict[str, Any]] = {
     "1.19.3": {"tag": "GreatHorn", "version": "1.0.3", "filename": "arclight-forge-1.19.3-1.0.3.jar", "size": 5516637},
     "1.20.4": {"tag": "Whisper", "version": "1.0.4", "filename": "arclight-forge-1.20.4-1.0.4-80ec5df.jar", "size": 6284705},
 }
+# Minecraft 1.20.6 使用 Fabric 服务端 + Cardboard（Bukkit/Spigot/Paper 插件桥）+ iCommon + Fabric API。
+# 版本固定为与 Cardboard 1.20.6-1 同日期发布、已实测通过的组合，文件均带 Modrinth SHA-512 校验。
+CARD_1206_BUILD = "1.20.6-1"
+CARD_1206_COMPONENTS: List[Dict[str, Any]] = [
+    {
+        "name": "Cardboard",
+        "url": "https://cdn.modrinth.com/data/MLYQ9VGP/versions/xQx43YGK/Cardboard-1.20.6.jar",
+        "filename": "Cardboard-1.20.6.jar",
+        "size": 4797421,
+        "sha512": "24de9276ba2f5cb08cc0f60111bdf3b2858a70914330156374ea7d582d894469a0ceffb279f12b9399acde730140550095948bad98a6a9d222b372cd9c5244f1",
+        "label": "Cardboard 混合核心",
+    },
+    {
+        "name": "iCommon",
+        "url": "https://cdn.modrinth.com/data/SVKv1SZo/versions/QfjOYPl1/iCommon-Fabric-bundle.jar",
+        "filename": "iCommon-Fabric-bundle.jar",
+        "size": 631535,
+        "sha512": "75a0941690630fb0d28b6bd2505026bae59e899615f721cdf04869769b6d136190278e10327d87e99d5d2e9235a2e5d9727a092bc5548c14bc30d369f8b29c73",
+        "label": "iCommon 依赖库",
+    },
+    {
+        "name": "Fabric API",
+        "url": "https://cdn.modrinth.com/data/P7dR8mSH/versions/ocg4hG3t/fabric-api-0.100.8%2B1.20.6.jar",
+        "filename": "fabric-api-0.100.8+1.20.6.jar",
+        "size": 2249380,
+        "sha512": "414f19f903a093c39006e1919a81bea43c3b6728b88e358dc2611ab44b8087e25abc504c66926f245342fa2a245c07462ed62897f15d6c84006b7acf6214ca46",
+        "label": "Fabric API",
+    },
+]
+CARD_1206_FIX_JAR = "pymc-cardboard-fix-1.20.6.jar"
 HYBRID_CORE_BY_VERSION: Dict[str, Dict[str, str]] = {
     "1.21.1": {"provider": "mohistmc", "project": "youer", "loader": "neoforge", "core_name": "Youer", "loader_name": "NeoForge"},
+    "1.20.6": {"provider": "cardboard", "project": "cardboard", "loader": "fabric", "core_name": "Cardboard", "loader_name": "Fabric"},
     "1.20.4": {"provider": "arclight", "project": "arclight", "loader": "forge", "core_name": "Arclight", "loader_name": "Forge"},
     "1.20.2": {"provider": "mohistmc", "project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
     "1.20.1": {"provider": "mohistmc", "project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
@@ -76,7 +108,7 @@ HYBRID_CORE_BY_VERSION: Dict[str, Dict[str, str]] = {
     "1.16.5": {"provider": "mohistmc", "project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
     "1.12.2": {"provider": "mohistmc", "project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
 }
-HYBRID_119_PLUS_DESC = "1.21.1（Youer · NeoForge）、1.20.4 / 1.19.3（Arclight · Forge）、1.20.2 / 1.20.1 / 1.19.4 / 1.19.2（Mohist · Forge）"
+HYBRID_119_PLUS_DESC = "1.21.1（Youer · NeoForge）、1.20.6（Cardboard · Fabric）、1.20.4 / 1.19.3（Arclight · Forge）、1.20.2 / 1.20.1 / 1.19.4 / 1.19.2（Mohist · Forge）"
 HYBRID_SUPPORTED_DESC = HYBRID_119_PLUS_DESC + "；旧版本：1.18.2 / 1.16.5 / 1.12.2（Mohist · Forge）"
 META_FILENAME = "pymc_server.json"
 DEFAULT_SERVER_PORT = 25565
@@ -213,16 +245,17 @@ def required_java_for_version(mc_version: str, version_json: Optional[Dict[str, 
 
 
 def hybrid_core_info(mc_version: str) -> Optional[Dict[str, str]]:
-    """返回混合服核心信息（Mohist Forge / Youer NeoForge / Arclight Forge），该版本暂不支持时返回 None。"""
+    """返回混合服核心信息（Mohist / Youer / Arclight / Cardboard），该版本暂不支持时返回 None。"""
     key = str(mc_version or "").strip()
     info = HYBRID_CORE_BY_VERSION.get(key)
     return dict(info) if info else None
 
 
 def hybrid_unsupported_message(mc_version: str) -> str:
-    return ("混合服（插件 + MOD）目前没有 Minecraft %s 可用的 Forge/NeoForge 混合核心。\n"
+    return ("混合服（插件 + MOD）目前没有 Minecraft %s 可用的混合核心。\n"
             "已支持的版本：%s。\n"
-            "1.19 以上目前可用混合核心的版本：1.19.2 / 1.19.3 / 1.19.4 / 1.20.1 / 1.20.2 / 1.20.4 / 1.21.1（1.19、1.19.1、1.20、1.20.3、1.20.5、1.20.6、1.21 及以上暂无稳定混合核心）。\n"
+            "1.19 以上目前可用混合核心的版本：1.19.2 / 1.19.3 / 1.19.4 / 1.20.1 / 1.20.2 / 1.20.4 / 1.20.6 / 1.21.1"
+            "（1.20.6 使用 Cardboard，加载 Fabric MOD + Bukkit 插件；1.19、1.19.1、1.20、1.20.3、1.20.5、1.21 及以上暂无稳定混合核心）。\n"
             "请把「Minecraft 版本」改成上面任一版本后重试；如果只想继续使用 Minecraft %s 的插件，请选择「Paper 插件服务端」。"
             % (mc_version or "?", HYBRID_SUPPORTED_DESC, mc_version or "?"))
 
@@ -330,15 +363,58 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _sha512_file(path: Path) -> str:
+    h = hashlib.sha512()
+    with open(str(path), "rb") as f:
+        while True:
+            b = f.read(256 * 1024)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def _find_cardboard_fix_jar() -> Optional[Path]:
+    """定位随启动器/完整压缩包附带的 Cardboard 1.20.6 Adventure 兼容补丁 MOD。"""
+    roots: List[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(str(meipass)))
+    try:
+        here = Path(__file__).resolve().parent
+        roots.append(here)
+        roots.append(here.parent)
+    except Exception:
+        pass
+    try:
+        roots.append(Path.cwd())
+    except Exception:
+        pass
+    for root in roots:
+        for cand in (root / "assets" / "cardboard_fix" / CARD_1206_FIX_JAR,
+                     root / "cardboard_fix" / CARD_1206_FIX_JAR):
+            try:
+                if cand.is_file():
+                    return cand
+            except Exception:
+                continue
+    return None
+
+
 def _download_file(url: str, dest: Path, sha256: Optional[str] = None,
                    on_bytes: Optional[Callable[[int, int], Any]] = None,
-                   timeout: int = 30) -> int:
-    """下载到 dest（先写 .part 再替换），返回字节数。"""
+                   timeout: int = 30, sha512: Optional[str] = None) -> int:
+    """下载到 dest（先写 .part 再替换），支持 SHA-256 / SHA-512 校验，返回字节数。"""
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if sha256 and dest.is_file():
+    if (sha256 or sha512) and dest.is_file():
         try:
-            if _sha256_file(dest).lower() == str(sha256).lower():
+            ok = True
+            if sha256 and _sha256_file(dest).lower() != str(sha256).lower():
+                ok = False
+            if sha512 and _sha512_file(dest).lower() != str(sha512).lower():
+                ok = False
+            if ok:
                 if on_bytes:
                     on_bytes(dest.stat().st_size, dest.stat().st_size)
                 return dest.stat().st_size
@@ -422,6 +498,14 @@ def _download_file(url: str, dest: Path, sha256: Optional[str] = None,
             except Exception:
                 pass
             raise ServerError("下载文件校验失败（SHA-256 不匹配），请重试：%s" % url)
+    if sha512:
+        got = _sha512_file(part).lower()
+        if got != str(sha512).lower():
+            try:
+                part.unlink()
+            except Exception:
+                pass
+            raise ServerError("下载文件校验失败（SHA-512 不匹配），请重试：%s" % url)
     try:
         if dest.exists():
             dest.unlink()
@@ -631,7 +715,69 @@ def install_server(kind: str, mc_version: str, server_dir: Any, java_exe: Option
                              core["core_name"], _fmt_size(done),
                              _fmt_size(total) if total else "未知"))
 
-        if core.get("provider") == "arclight":
+        if core.get("provider") == "cardboard":
+            # 1.20.6：先按 Fabric 官方方式安装服务端与依赖库，再把 Cardboard 插件桥、
+            # iCommon、Fabric API 和 Adventure 兼容补丁放进 mods/。
+            def fabric_progress(pct: float, text: str) -> None:
+                try:
+                    _progress_cb(progress_cb, 4.0 + float(pct) * 0.5, text)
+                except Exception:
+                    _progress_cb(progress_cb, pct, text)
+
+            _progress_cb(progress_cb, 4, "正在安装 Fabric 1.20.6 基础服务端…")
+            _log_cb(log_cb, "Minecraft 1.20.6 混合服将使用 Fabric + Cardboard（Bukkit 插件桥），先安装 Fabric 服务端基础环境…")
+            base_meta = install_server("fabric", mc_version, server_dir, java_exe=java_exe,
+                                       progress_cb=fabric_progress, log_cb=log_cb)
+            required_java = int(base_meta.get("required_java") or required_java or 21)
+            mods_dir = server_dir / "mods"
+            mods_dir.mkdir(parents=True, exist_ok=True)
+            (server_dir / "plugins").mkdir(parents=True, exist_ok=True)
+            for idx, comp in enumerate(CARD_1206_COMPONENTS):
+                comp_name = str(comp.get("label") or comp.get("name") or "组件")
+                _progress_cb(progress_cb, 55 + idx * 10, "下载 %s…" % comp_name)
+                _log_cb(log_cb, "下载 %s（%s）…" % (comp_name, _fmt_size(comp.get("size"))))
+                base_pct = 55.0 + idx * 10.0
+
+                def on_comp_bytes(done: int, total: int, _base: float = base_pct,
+                                  _comp: Dict[str, Any] = comp) -> None:
+                    tot = total or int(_comp.get("size") or 0)
+                    pct = _base + (done * 9.0 / tot if tot else 4.0)
+                    _progress_cb(progress_cb, min(88.0, pct),
+                                 "下载 %s %s / %s" % (
+                                     str(_comp.get("label") or "组件"),
+                                     _fmt_size(done),
+                                     _fmt_size(tot) if tot else "未知"))
+
+                try:
+                    _download_file(str(comp["url"]), mods_dir / str(comp["filename"]),
+                                   sha512=str(comp.get("sha512") or "") or None,
+                                   on_bytes=on_comp_bytes, timeout=120)
+                except ServerError as e:
+                    raise ServerError("下载 Cardboard 1.20.6 混合服组件「%s」失败：%s" % (comp_name, e))
+            fix_src = _find_cardboard_fix_jar()
+            if fix_src is None:
+                raise ServerError("缺少 Cardboard 1.20.6 兼容补丁 MOD：assets/cardboard_fix/%s。"
+                                  "请重新下载完整启动器或完整压缩包后再安装 1.20.6 混合服。" % CARD_1206_FIX_JAR)
+            try:
+                shutil.copy2(str(fix_src), str(mods_dir / CARD_1206_FIX_JAR))
+            except Exception as e:
+                raise ServerError("写入 Cardboard 兼容补丁 MOD 失败：%s" % e)
+            _progress_cb(progress_cb, 90, "Cardboard 混合服组件下载完成，正在补齐内置插件…")
+            meta = {
+                "kind": kind, "label": label, "mc_version": mc_version,
+                "required_java": required_java,
+                "hybrid_core": "cardboard", "hybrid_core_name": core["core_name"],
+                "hybrid_loader": core["loader"], "hybrid_loader_name": core["loader_name"],
+                "hybrid_mod_loader": "fabric", "hybrid_plugin_bridge": "cardboard",
+                "hybrid_build": CARD_1206_BUILD,
+                "loader_version": str(base_meta.get("fabric_loader") or ""),
+                "hybrid_forge_version": "", "hybrid_neoforge_version": "",
+                "launch": base_meta.get("launch") or {"mode": "jar", "jar": "fabric-server-launch.jar"},
+                "installed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            _log_cb(log_cb, "Cardboard 1.20.6 混合核心已就绪：mods/ 放 Fabric MOD（Cardboard 插件桥、iCommon、Fabric API 和兼容补丁已自动安装），"
+                            "plugins/ 放 Bukkit 插件；首次开服 Cardboard 会自动下载 Paper API 与依赖库（约 1~3 分钟），之后直接启动")
+        elif core.get("provider") == "arclight":
             try:
                 ar = _resolve_arclight_release(mc_version, core["loader"])
             except ServerError as e:

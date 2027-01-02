@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""PythonMC 全能下载器 v1.8.7.0 服务器插件与 MOD 管理。
+"""PythonMC 全能下载器 v1.8.8.0 服务器插件与 MOD 管理。
 
 功能：
   * 内置 21 个 PythonMC 服务器插件（交易、PVP、城镇、军火库、性能优化、快速地形、管理员工具箱、服务器管家、趣味玩法、幸运方块、功能菜单、机械动力等）
   * 管理服务端 plugins 目录：查看、启用、停用、删除、安装本地 JAR
   * 通过 Modrinth 搜索并在线下载 Paper / Spigot / Bukkit 插件
   * 管理混合服的 mods 目录：查看、启用、停用、删除、安装本地 MOD
-  * 通过 Modrinth 搜索并在线下载 Forge / NeoForge 服务端 MOD
+  * 通过 Modrinth 搜索并在线下载 Forge / NeoForge / Fabric 服务端 MOD
   * 冲突检查、安装校验
   * 版本号进位规则：第 3 位大于 10 向第 2 位进 1，第 2 位大于 100 向第 1 位进 1
 """
@@ -33,8 +33,8 @@ try:
 except Exception:  # pragma: no cover
     requests = None  # type: ignore
 
-APP_VERSION_PLUGIN = "1.8.7.0"
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.8.7.0"
+APP_VERSION_PLUGIN = "1.8.8.0"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.8.8.0"
 MODRINTH_API = "https://api.modrinth.com/v2"
 GITHUB_REPO = "LL-8-netizen/PythonMC-Downloader"
 GITHUB_BRANCH = "main"
@@ -42,7 +42,7 @@ GITHUB_REPO_URL = "https://github.com/%s" % GITHUB_REPO
 GITHUB_PLUGINS_DIR_URL = "https://github.com/%s/tree/%s/assets/server_plugins" % (GITHUB_REPO, GITHUB_BRANCH)
 GITHUB_RAW_PLUGINS_URL = "https://raw.githubusercontent.com/%s/%s/assets/server_plugins" % (GITHUB_REPO, GITHUB_BRANCH)
 PLUGIN_LOADERS = ["paper", "spigot", "bukkit", "purpur", "folia"]
-SERVER_MOD_LOADERS = ["forge", "neoforge"]
+SERVER_MOD_LOADERS = ["forge", "neoforge", "fabric"]
 DISABLED_SUFFIX = ".disabled"
 
 
@@ -1079,7 +1079,7 @@ def get_plugin_versions(project_id: str, mc_version: str = "") -> List[Dict[str,
 
 def search_server_mods(query: str = "", mc_version: str = "", loader: str = "",
                        limit: int = 15, index: str = "downloads") -> List[Dict[str, Any]]:
-    """在 Modrinth 搜索 Forge / NeoForge 服务端 MOD。"""
+    """在 Modrinth 搜索 Forge / NeoForge / Fabric 服务端 MOD。"""
     ld = str(loader or "").strip().lower()
     if ld in SERVER_MOD_LOADERS:
         mod_facet = ["categories:%s" % ld]
@@ -1120,7 +1120,7 @@ def search_server_mods(query: str = "", mc_version: str = "", loader: str = "",
 
 
 def get_server_mod_versions(project_id: str, mc_version: str = "", loader: str = "") -> List[Dict[str, Any]]:
-    """获取项目可用服务端 MOD 版本，过滤为 Forge / NeoForge 加载器与指定 MC 版本。"""
+    """获取项目可用服务端 MOD 版本，过滤为 Forge / NeoForge / Fabric 加载器与指定 MC 版本。"""
     ld = str(loader or "").strip().lower()
     loaders = [ld] if ld in SERVER_MOD_LOADERS else list(SERVER_MOD_LOADERS)
     return _modrinth_project_versions(project_id, mc_version, loaders)

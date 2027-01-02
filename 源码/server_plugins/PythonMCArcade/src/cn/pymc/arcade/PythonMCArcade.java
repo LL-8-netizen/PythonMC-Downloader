@@ -77,6 +77,31 @@ import org.bukkit.util.Vector;
  * PythonMC 小游戏大厅：17 种可点击游玩的小游戏、AI 机器人补位、奖励金币与战绩。
  */
 public class PythonMCArcade extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
+    private static Particle particle(String... names) {
+        for (String n : names) {
+            try {
+                return Particle.valueOf(n);
+            } catch (Throwable ignored) {
+            }
+        }
+        return Particle.FLAME;
+    }
+
+    private static Enchantment ench(String key, String legacyName) {
+        try {
+            Enchantment e = Enchantment.getByKey(org.bukkit.NamespacedKey.minecraft(key));
+            if (e != null) {
+                return e;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            return Enchantment.getByName(legacyName);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static final String PREFIX = ChatColor.GOLD + "[小游戏] " + ChatColor.RESET;
     private static final Material[] PARTY_COLORS = new Material[] {
             Material.RED_CONCRETE, Material.BLUE_CONCRETE, Material.GREEN_CONCRETE,
@@ -1000,8 +1025,10 @@ public class PythonMCArcade extends JavaPlugin implements Listener, CommandExecu
         switch (g.type) {
             case SPLEEF: {
                 ItemStack sh = new ItemStack(Material.DIAMOND_SHOVEL);
-                sh.addUnsafeEnchantment(Enchantment.DIG_SPEED, 3);
-                sh.addUnsafeEnchantment(Enchantment.DURABILITY, 2);
+                org.bukkit.enchantments.Enchantment eff = ench("efficiency", "DIG_SPEED");
+                org.bukkit.enchantments.Enchantment unb = ench("unbreaking", "DURABILITY");
+                if (eff != null) sh.addUnsafeEnchantment(eff, 3);
+                if (unb != null) sh.addUnsafeEnchantment(unb, 2);
                 p.getInventory().addItem(sh);
                 break;
             }
@@ -1342,7 +1369,7 @@ public class PythonMCArcade extends JavaPlugin implements Listener, CommandExecu
             UUID boom = g.tagHolder;
             Entity holder = entityOf(boom);
             Location hl = holder != null ? holder.getLocation() : new Location(g.world, g.cx, g.ay, g.cz);
-            g.world.spawnParticle(Particle.EXPLOSION_LARGE, hl, 1);
+            g.world.spawnParticle(particle("EXPLOSION_EMITTER", "EXPLOSION_LARGE", "EXPLOSION_HUGE"), hl, 1);
             g.world.playSound(hl, Sound.ENTITY_GENERIC_EXPLODE, 1.0f, 1.0f);
             broadcast(g, ChatColor.RED + "炸弹爆炸！" + nameOf(g, boom) + " 被淘汰！");
             eliminateAny(g, boom, "被炸弹炸飞");

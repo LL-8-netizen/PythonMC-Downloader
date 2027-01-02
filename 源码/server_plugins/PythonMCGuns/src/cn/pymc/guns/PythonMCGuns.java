@@ -90,12 +90,22 @@ public class PythonMCGuns extends JavaPlugin implements CommandExecutor, Listene
         getLogger().info("\u519b\u706b\u5e93\u5df2\u52a0\u8f7d\uff1a/guns");
     }
 
+    private static Particle particle(String... names) {
+        for (String n : names) {
+            try {
+                return Particle.valueOf(n);
+            } catch (Throwable ignored) {
+            }
+        }
+        return Particle.FLAME;
+    }
+
     private void registerGuns() {
         guns.put("pistol", new Gun("pistol", "\u624b\u67aa \u00b7 \u6c99\u6f20\u4e4b\u9e70", Material.CROSSBOW, Material.CROSSBOW,
                 7.0D, 280L, 40.0D, 1, 0.015D, false, 0.04F, Sound.ENTITY_ARROW_SHOOT, Particle.CRIT,
                 "\u7cbe\u51c6\u5355\u53d1\uff0c\u540e\u5750\u529b\u5c0f\uff0c\u9002\u5408\u8fd1\u4e2d\u8ddd\u70b9\u5c04"));
         guns.put("rifle", new Gun("rifle", "\u6b65\u67aa \u00b7 AK-47", Material.CROSSBOW, Material.TRIDENT,
-                5.5D, 130L, 55.0D, 1, 0.035D, false, 0.05F, Sound.ENTITY_FIREWORK_ROCKET_BLAST, Particle.SMOKE_NORMAL,
+                5.5D, 130L, 55.0D, 1, 0.035D, false, 0.05F, Sound.ENTITY_FIREWORK_ROCKET_BLAST, particle("SMOKE", "SMOKE_NORMAL"),
                 "\u5168\u81ea\u52a8\u9023\u5c04\uff0c\u5c04\u901f\u5feb\uff0c\u4e2d\u8ddd\u79bb\u538b\u5236\u529b\u5f3a"));
         guns.put("sniper", new Gun("sniper", "\u72d9\u51fb\u67aa \u00b7 AWM", Material.SPYGLASS, Material.SPYGLASS,
                 18.0D, 1400L, 110.0D, 1, 0.0D, false, 0.18F, Sound.ENTITY_LIGHTNING_BOLT_IMPACT, Particle.END_ROD,
@@ -411,7 +421,7 @@ public class PythonMCGuns extends JavaPlugin implements CommandExecutor, Listene
         try {
             world.playSound(loc, Sound.ENTITY_GENERIC_EXPLODE, 1.6F, 1.0F);
             world.spawnParticle(Particle.FLAME, loc, 90, radius * 0.3D, radius * 0.25D, radius * 0.3D, 0.08D);
-            world.spawnParticle(Particle.SMOKE_LARGE, loc, 50, radius * 0.3D, radius * 0.25D, radius * 0.3D, 0.05D);
+            world.spawnParticle(particle("LARGE_SMOKE", "SMOKE_LARGE"), loc, 50, radius * 0.3D, radius * 0.25D, radius * 0.3D, 0.05D);
             world.spawnParticle(Particle.CRIT, loc, 40, radius * 0.3D, radius * 0.25D, radius * 0.3D, 0.2D);
         } catch (Throwable ignored) {
         }

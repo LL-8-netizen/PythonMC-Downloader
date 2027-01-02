@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.8.7.0"
+APP_VERSION = "1.8.8.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -4087,7 +4087,7 @@ def cli_plugins(base: Path) -> None:
 
 
 def cli_server_mods(server_dir: Path) -> None:
-    """服务端 MOD 管理（混合服 mods 目录：Forge / NeoForge）。"""
+    """服务端 MOD 管理（混合服 mods 目录：Forge / NeoForge / Fabric）。"""
     if pluginmgr is None:
         print("[失败] 插件管理模块加载失败。")
         return
@@ -4129,7 +4129,7 @@ def cli_server_mods(server_dir: Path) -> None:
         return None
 
     while True:
-        print("\n服务端 MOD 管理（混合服 Forge / NeoForge）—— 目录：%s" % mdir)
+        print("\n服务端 MOD 管理（混合服 Forge / NeoForge / Fabric）—— 目录：%s" % mdir)
         print("  [1] 查看已安装 MOD 与冲突检查")
         print("  [2] 启用 / 停用 MOD")
         print("  [3] 删除 MOD")
@@ -4187,11 +4187,11 @@ def cli_server_mods(server_dir: Path) -> None:
                 print("[失败] " + friendly_error(e))
         elif sel == "5":
             query = ask("MOD 关键词（英文更准确，留空=浏览热门）", "").strip()
-            print("混合服加载器： [1] 自动（Forge / NeoForge） [2] Forge [3] NeoForge")
-            print("  1.19+ 可用版本：1.19.2 / 1.19.4 / 1.20.1 / 1.20.2（Mohist Forge）、1.19.3 / 1.20.4（Arclight Forge）、1.21.1（Youer NeoForge）")
+            print("混合服加载器： [1] 自动（Forge / NeoForge / Fabric） [2] Forge [3] NeoForge [4] Fabric")
+            print("  1.19+ 可用版本：1.19.2 / 1.19.4 / 1.20.1 / 1.20.2（Mohist Forge）、1.19.3 / 1.20.4（Arclight Forge）、1.20.6（Cardboard Fabric）、1.21.1（Youer NeoForge）")
             lsel = ask("选择加载器", "1").strip()
-            loader = {"2": "forge", "3": "neoforge"}.get(lsel, "")
-            gv_in = ask("游戏版本（如 1.21.1 / 1.20.4 / 1.20.2 / 1.20.1 / 1.19.4 / 1.19.3 / 1.19.2，留空或 全部=不限）", "").strip()
+            loader = {"2": "forge", "3": "neoforge", "4": "fabric"}.get(lsel, "")
+            gv_in = ask("游戏版本（如 1.21.1 / 1.20.6 / 1.20.4 / 1.20.2 / 1.20.1 / 1.19.4 / 1.19.3 / 1.19.2，留空或 全部=不限）", "").strip()
             gv = "" if gv_in.lower() in ("", "全部", "all", "*") else gv_in
             print("排序： [1] 相关度 [2] 下载量 [3] 最近更新")
             sort_sel = ask("选择排序", "2").strip()
@@ -4225,7 +4225,7 @@ def cli_server_mods(server_dir: Path) -> None:
                 print("[失败] " + friendly_error(e))
                 continue
             if not versions:
-                print("当前筛选条件下没有兼容的 Forge / NeoForge 版本，可把游戏版本改为「全部」再试。")
+                print("当前筛选条件下没有兼容的 Forge / NeoForge / Fabric 版本，可把游戏版本改为「全部」再试。")
                 continue
             for i, v in enumerate(versions[:25], 1):
                 f = pluginmgr.pick_server_mod_file(v) or {}
@@ -4300,7 +4300,7 @@ def cli_main() -> int:
             print("  [6] 下载整合包（Modrinth .mrpack）")
             print("  [7] 删除已安装的 Minecraft 版本")
             print("  [8] 服务器插件管理（内置插件 / 启停 / 删除 / 在线下载）")
-            print("  [9] 服务端 MOD 管理（混合服 Mohist / Arclight / Youer · 启停 / 删除 / 在线下载）")
+            print("  [9] 服务端 MOD 管理（混合服 Mohist / Arclight / Youer / Cardboard · 启停 / 删除 / 在线下载）")
             print("  [0] 退出")
             try:
                 sel = input("请输入序号 [0-9]: ").strip()

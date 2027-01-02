@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.8.7.0"
+APP_VERSION = "1.8.8.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -3713,7 +3713,7 @@ class PythonMCApp:
         self._plugin_github_busy = False
         # v1.8.6.0 混合服服务端 MOD 管理
         self.smod_query_var = tk.StringVar(value="")
-        self.smod_loader_var = tk.StringVar(value="自动（Forge/NeoForge）")
+        self.smod_loader_var = tk.StringVar(value="自动（Forge/NeoForge/Fabric）")
         self.smod_gv_var = tk.StringVar(value="全部")
         self.smod_sort_var = tk.StringVar(value="下载量")
         self.smod_version_var = tk.StringVar(value="")
@@ -9076,7 +9076,7 @@ class PythonMCApp:
         self.make_button(b2, "检测服务器", self._on_server_diagnose, font_size=8, padx=7, pady=4).pack(side="left", padx=(0, 4))
         self.make_button(b2, "打开服务端目录", self._on_server_open_dir, font_size=8, padx=7, pady=4).pack(side="left")
 
-        tk.Label(status, text="「服务端」是真正的 Minecraft 联机服务器（开服后其他玩家可以在游戏「多人游戏 → 添加服务器」里输入上面的地址加入），不是「局域网」页的网页文件下载服务。首次点击「开启服务端」会自动按所选类型和版本下载/安装服务端（原版约 50MB，Fabric / Forge / 混合服会下载核心与依赖库），写入 eula.txt、server.properties 和 ops.json 后后台运行。开服电脑上的玩家（启动页当前玩家名）会自动设为 4 级管理员（OP）。想同时装插件和 MOD，请选择「混合服（插件 + MOD）」：1.20.2 / 1.20.1 / 1.19.4 / 1.19.2 使用 Mohist（Forge），1.20.4 / 1.19.3 使用 Arclight（Forge），1.21.1 使用 Youer（NeoForge），在「插件 / MOD」页分别管理 plugins 和 mods 文件夹。",
+        tk.Label(status, text="「服务端」是真正的 Minecraft 联机服务器（开服后其他玩家可以在游戏「多人游戏 → 添加服务器」里输入上面的地址加入），不是「局域网」页的网页文件下载服务。首次点击「开启服务端」会自动按所选类型和版本下载/安装服务端（原版约 50MB，Fabric / Forge / 混合服会下载核心与依赖库），写入 eula.txt、server.properties 和 ops.json 后后台运行。开服电脑上的玩家（启动页当前玩家名）会自动设为 4 级管理员（OP）。想同时装插件和 MOD，请选择「混合服（插件 + MOD）」：1.20.6 使用 Cardboard（Fabric 模组 + 插件），1.20.2 / 1.20.1 / 1.19.4 / 1.19.2 使用 Mohist（Forge），1.20.4 / 1.19.3 使用 Arclight（Forge），1.21.1 使用 Youer（NeoForge），在「插件 / MOD」页分别管理 plugins 和 mods 文件夹。",
                  font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left", wraplength=980).pack(fill="x", padx=16, pady=(0, 10))
 
         # ---- 服务端配置卡片 ----
@@ -10154,10 +10154,10 @@ class PythonMCApp:
         msr.grid_columnconfigure(0, weight=1)
         self.smod_query_entry = ui_entry(msr, self.smod_query_var, width=12)
         self.smod_query_entry.grid(row=0, column=0, sticky="ew", padx=(0, 4), ipady=3)
-        self.smod_loader_cb = ui_combo(msr, self.smod_loader_var, ["自动（Forge/NeoForge）", "Forge", "NeoForge"],
+        self.smod_loader_cb = ui_combo(msr, self.smod_loader_var, ["自动（Forge/NeoForge/Fabric）", "Forge", "NeoForge", "Fabric"],
                                       width=13, state="readonly")
         self.smod_loader_cb.grid(row=0, column=1, sticky="ew", padx=(0, 4))
-        self.smod_gv_cb = ui_combo(msr, self.smod_gv_var, ["全部", "1.21.1", "1.20.4", "1.20.2", "1.20.1", "1.19.4", "1.19.3", "1.19.2", "1.18.2", "1.16.5", "1.12.2"],
+        self.smod_gv_cb = ui_combo(msr, self.smod_gv_var, ["全部", "1.21.1", "1.20.6", "1.20.4", "1.20.2", "1.20.1", "1.19.4", "1.19.3", "1.19.2", "1.18.2", "1.16.5", "1.12.2"],
                                   width=6, state="normal")
         self.smod_gv_cb.grid(row=0, column=2, sticky="ew", padx=(0, 4))
         self.btn_smod_search = self.make_button(msr, "搜索 MOD", self._on_smod_search, kind="accent",
@@ -10169,7 +10169,7 @@ class PythonMCApp:
         mrw.grid(row=1, column=0, sticky="nsew", pady=(0, 3))
         self.smod_results_tree = ttk.Treeview(mrw, columns=("downloads",), show="tree headings",
                                              style="Dark.Treeview", selectmode="browse", height=3)
-        self.smod_results_tree.heading("#0", text="MOD 名称（Modrinth · Forge / NeoForge）", anchor="w")
+        self.smod_results_tree.heading("#0", text="MOD 名称（Modrinth · Forge / NeoForge / Fabric）", anchor="w")
         self.smod_results_tree.column("#0", width=310, minwidth=160, stretch=True, anchor="w")
         self.smod_results_tree.heading("downloads", text="下载量", anchor="e")
         self.smod_results_tree.column("downloads", width=64, minwidth=52, stretch=False, anchor="e")
@@ -10180,7 +10180,7 @@ class PythonMCApp:
         mrsb.pack(side="right", fill="y")
         self.smod_results_tree.bind("<<TreeviewSelect>>", self._on_smod_result_select)
 
-        self.smod_ver_hint = tk.Label(mo, text="输入关键词和版本后点「搜索 MOD」，再选择对应 Forge / NeoForge 版本下载安装。",
+        self.smod_ver_hint = tk.Label(mo, text="输入关键词和版本后点「搜索 MOD」，再选择对应 Forge / NeoForge / Fabric 版本下载安装。",
                                          font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w",
                                          justify="left", wraplength=540, height=2)
         self.smod_ver_hint.grid(row=2, column=0, sticky="ew", pady=(0, 3))
@@ -10268,7 +10268,7 @@ class PythonMCApp:
             try:
                 if self._selected_server_kind() == "hybrid":
                     core = srvmgr.hybrid_core_info(self.server_version_var.get().strip()) if srvmgr is not None else None
-                    core_txt = ("%s %s" % (core.get("core_name"), core.get("loader_name"))) if core else "Forge / NeoForge"
+                    core_txt = ("%s %s" % (core.get("core_name"), core.get("loader_name"))) if core else "Forge / NeoForge / Fabric"
                     txt = ("服务端类型：%s（%s 混合核心：Bukkit/Spigot/Paper 插件放 plugins/，MOD 放 mods/，两类同时加载）"
                            % (kind_label, core_txt))
                 else:
@@ -10930,7 +10930,7 @@ class PythonMCApp:
                 self._on_smod_select()
             else:
                 self.smod_detail.configure(
-                    text="mods 目录里还没有 MOD。混合服可以同时加载 plugins/ 里的插件和 mods/ 里的 Forge/NeoForge MOD；可在右侧「在线下载 MOD」搜索安装，或点击下方「安装本地 MOD」。")
+                    text="mods 目录里还没有 MOD。混合服可以同时加载 plugins/ 里的插件和 mods/ 里的 Forge / NeoForge / Fabric MOD；可在右侧「在线下载 MOD」搜索安装，或点击下方「安装本地 MOD」。")
         except Exception as e:
             self._append_log("ERROR", "读取服务端 MOD 列表失败：%s" % friendly_error(e))
 
@@ -11009,7 +11009,7 @@ class PythonMCApp:
             return
         cur = str(pluginmgr.mods_dir(self._plugin_server_dir(), True))
         chosen = filedialog.askopenfilename(
-            title="选择要安装的服务端 MOD JAR（Forge / NeoForge）",
+            title="选择要安装的服务端 MOD JAR（Forge / NeoForge / Fabric）",
             initialdir=cur if os.path.isdir(cur) else str(APP_HOME_DIR), parent=self.root,
             filetypes=[("Minecraft MOD", "*.jar"), ("所有文件", "*.*")])
         if not chosen:
@@ -11032,6 +11032,8 @@ class PythonMCApp:
             return "forge"
         if txt == "NeoForge":
             return "neoforge"
+        if txt == "Fabric":
+            return "fabric"
         return ""
 
     def _on_smod_search(self, _e=None) -> None:
@@ -11053,7 +11055,7 @@ class PythonMCApp:
             self.smod_hits = {}
             self.smod_version_cb["values"] = []
             self.smod_version_var.set("")
-            self.smod_ver_hint.configure(text="正在搜索 Modrinth 的 Forge / NeoForge 服务端 MOD…")
+            self.smod_ver_hint.configure(text="正在搜索 Modrinth 的 Forge / NeoForge / Fabric 服务端 MOD…")
         except Exception:
             pass
 
@@ -11100,7 +11102,7 @@ class PythonMCApp:
             else:
                 gv = str(evt.get("gv") or "全部")
                 self.smod_ver_hint.configure(
-                    text="没有找到匹配的 MOD。可以换关键词、把游戏版本改为「全部」，或加载器改为「自动（Forge/NeoForge）」再试；"
+                    text="没有找到匹配的 MOD。可以换关键词、把游戏版本改为「全部」，或加载器改为「自动（Forge/NeoForge/Fabric）」再试；"
                          "当前筛选版本：%s。" % gv)
         except Exception as e:
             self._append_log("ERROR", "显示 MOD 搜索结果失败：%s" % friendly_error(e))
@@ -11128,7 +11130,7 @@ class PythonMCApp:
         desc = str(hit.get("description") or "")
         try:
             self.smod_version_cb["values"] = []
-            self.smod_ver_hint.configure(text=("正在获取「%s」的 Forge / NeoForge 版本…\n" % title) + desc[:120])
+            self.smod_ver_hint.configure(text=("正在获取「%s」的 Forge / NeoForge / Fabric 版本…\n" % title) + desc[:120])
         except Exception:
             pass
 
@@ -11167,7 +11169,7 @@ class PythonMCApp:
                 f = pluginmgr.pick_server_mod_file(v) or {}
                 size = pluginmgr._fmt_size(f.get("size"))
                 label = str(v.get("version_number") or v.get("name") or "版本")
-                labels.append("%s  ·  %s  ·  %s  ·  %s" % (label, loaders or "forge/neoforge", size, dt))
+                labels.append("%s  ·  %s  ·  %s  ·  %s" % (label, loaders or "forge/neoforge/fabric", size, dt))
             self.smod_version_cb["values"] = labels
             if self.smod_versions_list:
                 self.smod_version_cb.current(0)
@@ -11177,7 +11179,8 @@ class PythonMCApp:
                 gv = str(evt.get("gv") or "全部")
                 self.smod_ver_hint.configure(
                     text="当前筛选条件下没有匹配的 MOD 版本（版本筛选：%s）。\n"
-                         "混合服 Forge 请选 1.20.4 / 1.20.2 / 1.20.1 / 1.19.4 / 1.19.3 / 1.19.2（1.18.2 及更早也支持），NeoForge 请选 1.21.1；"
+                         "混合服 Forge 请选 1.20.4 / 1.20.2 / 1.20.1 / 1.19.4 / 1.19.3 / 1.19.2（1.18.2 及更早也支持），"
+                         "NeoForge 请选 1.21.1，Fabric 请选 1.20.6（Cardboard 混合核心）；"
                          "或者把版本改为「全部」再查看可用文件。" % gv)
         except Exception as e:
             self._append_log("ERROR", "显示 MOD 版本失败：%s" % friendly_error(e))

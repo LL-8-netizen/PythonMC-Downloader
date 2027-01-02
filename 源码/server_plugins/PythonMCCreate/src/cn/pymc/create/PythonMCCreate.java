@@ -643,7 +643,21 @@ public class PythonMCCreate extends JavaPlugin implements Listener, CommandExecu
 
     private void particle(World w, String particleName, Location loc, int count) {
         try {
-            org.bukkit.Particle pt = org.bukkit.Particle.valueOf(particleName);
+            org.bukkit.Particle pt = null;
+            try {
+                pt = org.bukkit.Particle.valueOf(particleName);
+            } catch (Throwable ignored) {
+            }
+            if (pt == null) {
+                String modern = particleName;
+                if ("SMOKE_NORMAL".equals(particleName)) modern = "SMOKE";
+                else if ("SMOKE_LARGE".equals(particleName)) modern = "LARGE_SMOKE";
+                else if ("CRIT_MAGIC".equals(particleName)) modern = "ENCHANTED_HIT";
+                else if ("EXPLOSION_LARGE".equals(particleName)) modern = "EXPLOSION_EMITTER";
+                else if ("EXPLOSION_HUGE".equals(particleName)) modern = "EXPLOSION_EMITTER";
+                else if ("EXPLOSION_NORMAL".equals(particleName)) modern = "POOF";
+                pt = org.bukkit.Particle.valueOf(modern);
+            }
             w.spawnParticle(pt, loc, count, 0.35D, 0.35D, 0.35D, 0.02D);
         } catch (Throwable ignored) {
         }

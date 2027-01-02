@@ -58,6 +58,16 @@ import net.md_5.bungee.api.chat.TextComponent;
  * PythonMC 更多小游戏：8 个可在服务器内直接点击开始的小游戏。
  */
 public class PythonMCParty extends JavaPlugin implements Listener, CommandExecutor {
+    private static org.bukkit.Particle particle(String... names) {
+        for (String n : names) {
+            try {
+                return org.bukkit.Particle.valueOf(n);
+            } catch (Throwable ignored) {
+            }
+        }
+        return org.bukkit.Particle.FLAME;
+    }
+
     private static final String PREFIX = ChatColor.AQUA + "[更多小游戏] " + ChatColor.RESET;
     private static final String TITLE = ChatColor.DARK_AQUA + "✦ " + ChatColor.AQUA + "" + ChatColor.BOLD + "PythonMC 更多小游戏" + ChatColor.DARK_AQUA + " ✦";
     private static final String META_SID = "pymc_party_sid";
@@ -832,7 +842,7 @@ public class PythonMCParty extends JavaPlugin implements Listener, CommandExecut
         b.x = bx; b.y = by; b.z = bz; b.fuse = 13;
         s.bombs.add(b);
         p.playSound(p.getLocation(), org.bukkit.Sound.ENTITY_TNT_PRIMED, 1.0F, 1.0F);
-        p.getWorld().spawnParticle(org.bukkit.Particle.SMOKE_NORMAL, bx + 0.5, by + 1.2, bz + 0.5, 6, 0.2, 0.2, 0.2, 0.02);
+        p.getWorld().spawnParticle(particle("SMOKE", "SMOKE_NORMAL"), bx + 0.5, by + 1.2, bz + 0.5, 6, 0.2, 0.2, 0.2, 0.02);
         s.bombCount++;
     }
 
@@ -841,7 +851,7 @@ public class PythonMCParty extends JavaPlugin implements Listener, CommandExecut
         if (w.getBlockAt(b.x, b.y, b.z).getType() == Material.TNT) w.getBlockAt(b.x, b.y, b.z).setType(Material.AIR, false);
         Location c = new Location(w, b.x + 0.5, b.y + 1.0, b.z + 0.5);
         w.spawnParticle(org.bukkit.Particle.FLAME, c, 70, 1.4, 1.2, 1.4, 0.08);
-        w.spawnParticle(org.bukkit.Particle.SMOKE_LARGE, c, 40, 1.5, 1.2, 1.5, 0.05);
+        w.spawnParticle(particle("LARGE_SMOKE", "SMOKE_LARGE"), c, 40, 1.5, 1.2, 1.5, 0.05);
         w.playSound(c, org.bukkit.Sound.ENTITY_GENERIC_EXPLODE, 1.5F, 1.0F);
         for (UUID id : new ArrayList<UUID>(s.bots)) {
             Entity e = Bukkit.getEntity(id);
@@ -1318,7 +1328,7 @@ public class PythonMCParty extends JavaPlugin implements Listener, CommandExecut
                 le.setNoDamageTicks(0);
                 try { le.damage(target.mode == PartyMode.PAINTBALL ? 5.0D : 6.0D, p); } catch (Throwable ignored) {}
                 Location hl = le.getLocation().add(0, le.getHeight() * 0.6, 0);
-                target.world.spawnParticle(org.bukkit.Particle.CRIT_MAGIC, hl, 18, 0.3, 0.3, 0.3, 0.15);
+                target.world.spawnParticle(particle("ENCHANTED_HIT", "CRIT_MAGIC"), hl, 18, 0.3, 0.3, 0.3, 0.15);
                 p.playSound(p.getLocation(), org.bukkit.Sound.ENTITY_ARROW_HIT_PLAYER, 1.0F, 1.3F);
             }
         } else if (hit != null && hit.getUniqueId().equals(p.getUniqueId())) {

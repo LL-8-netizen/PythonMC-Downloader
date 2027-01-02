@@ -131,11 +131,28 @@ public class PythonMCFunBox extends JavaPlugin implements CommandExecutor, Liste
         return button(m, name);
     }
 
+    private static String modernParticleName(String n) {
+        if ("SMOKE_NORMAL".equals(n)) return "SMOKE";
+        if ("SMOKE_LARGE".equals(n)) return "LARGE_SMOKE";
+        if ("CRIT_MAGIC".equals(n)) return "ENCHANTED_HIT";
+        if ("EXPLOSION_LARGE".equals(n)) return "EXPLOSION_EMITTER";
+        if ("EXPLOSION_HUGE".equals(n)) return "EXPLOSION_EMITTER";
+        if ("EXPLOSION_NORMAL".equals(n)) return "POOF";
+        return null;
+    }
+
     private Particle findParticle(String... names) {
         for (String n : names) {
             try {
                 return Particle.valueOf(n);
             } catch (Throwable ignored) {
+            }
+            String modern = modernParticleName(n);
+            if (modern != null) {
+                try {
+                    return Particle.valueOf(modern);
+                } catch (Throwable ignored) {
+                }
             }
         }
         return null;
@@ -662,7 +679,7 @@ public class PythonMCFunBox extends JavaPlugin implements CommandExecutor, Liste
             if (target.getLocation().distanceSquared(p.getLocation()) <= 64.0) {
                 effect(target, "blindness", 4, 0, "BLINDNESS");
                 sound(target, "entity.enderman.stare", 0.8f, 0.7f);
-                particles(target.getLocation().add(0, 1, 0), 25, 0.5, "SMOKE_LARGE", "LARGE_SMOKE", "SMOKE_NORMAL");
+                particles(target.getLocation().add(0, 1, 0), 25, 0.5, "SMOKE_LARGE", "LARGE_SMOKE", "SMOKE_NORMAL", "SMOKE");
                 target.sendMessage(PREFIX + ChatColor.DARK_GRAY + "一阵阴风吹过，好像有幽灵在附近……");
                 count++;
             }
