@@ -1,0 +1,11 @@
+name: PythonMCCreate
+main: cn.pymc.create.PythonMCCreate
+version: 1.8.5
+api-version: 1.20
+author: PythonMC
+description: PythonMC 机械动力 - 应力网络、水车风车、齿轮传动与加工机器
+commands:
+  create:
+    description: 打开机械动力菜单
+    usage: /create
+    aliases: [mech, jixie, machines]

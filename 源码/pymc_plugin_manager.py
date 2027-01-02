@@ -97,7 +97,7 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     },
     {
         "id": "town", "jar": "PythonMCTown.jar", "name": "PythonMC 城镇系统", "category": "城镇",
-        "desc": "出生点就是 121×121 大城镇：四座带塔楼的城门、城墙、中心广场、24 套可购买房屋、市场摊位、16 个职业村民与 4 个铁傀儡守卫；东门 200 格螺旋高塔直通云端 5 座大型 PVP 擂台。",
+        "desc": "出生点就是 121×121 大城镇：四座带塔楼的城门、城墙、中心广场、24 套可购买房屋、市场摊位、16 个职业村民与 4 个铁傀儡守卫；东门机械动力电梯直达 200 格云端 5 座大型 PVP 擂台，塔内站 1 秒或右键呼叫面板即可升降。",
         "commands": ["/town"],
     },
     {
@@ -137,7 +137,7 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     },
     {
         "id": "menu", "jar": "PythonMCMenu.jar", "name": "PythonMC 功能菜单", "category": "菜单",
-        "desc": "统一功能菜单（54 格）：加入服务器自动放入背包，右键、Q 丢弃或 F 交换副手即可打开；内含城镇、PVP 竞技、军火库、性能优化、交易系统、有趣功能、管理员面板、服主面板、小游戏大厅、更多小游戏、职业、每日任务、银行、领地、抽奖宝箱、宠物伙伴与地图画艺术馆，20 个内置插件全部点击进入无需输入命令。",
+        "desc": "统一功能菜单（54 格）：加入服务器自动放入背包，右键、Q 丢弃或 F 交换副手即可打开；内含城镇、PVP 竞技、军火库、性能优化、交易系统、机械动力、有趣功能、管理员面板、服主面板、小游戏大厅、更多小游戏、职业、每日任务、银行、领地、抽奖宝箱、宠物伙伴与地图画艺术馆，21 个内置插件全部点击进入无需输入命令。",
         "commands": ["/b", "/menu", "/pymc"],
     },
     {
@@ -184,6 +184,11 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
         "id": "mapart", "jar": "PythonMCMapArt.jar", "name": "PythonMC 地图画艺术馆", "category": "趣味",
         "desc": "内置 14 幅 128×128 像素画模板（苦力怕、钻石、爱心、落日、星夜、海浪、橘猫、钻石剑、钻石镐、蘑菇、彩虹、星河、绿宝石、末影之眼），点击即可领取已绘制完成的地图画，支持随机领取与重复领取。",
         "commands": ["/mapart", "/artmap"],
+    },
+    {
+        "id": "create", "jar": "PythonMCCreate.jar", "name": "PythonMC 机械动力", "category": "玩法",
+        "desc": "类 Create 应力机械玩法（54 格菜单，/create）：水车、风车、手摇曲柄提供应力，传动杆、齿轮、机壳自动连接应力网络；机械压力机、搅拌器、机械锯、粉碎轮可加工 40 余种配方（原木锯木板、圆石粉碎成砂砾、矿石翻倍等），右键机器查看应力供需，应力不足给出解决方法，带加工配方手册与网络诊断，机器放置数据自动保存。",
+        "commands": ["/create", "/mech", "/jixie", "/machines"],
     },
 ]
 BUILTIN_BY_ID: Dict[str, Dict[str, Any]] = {x["id"]: x for x in BUILTIN_PLUGINS}

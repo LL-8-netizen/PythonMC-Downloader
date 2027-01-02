@@ -140,7 +140,7 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
         addButton(inv, 4, "NETHER_STAR", "BOOK", ChatColor.GOLD + "" + ChatColor.BOLD + "\u2726 \u6b22\u8fce\uff0c" + ChatColor.AQUA + p.getName() + ChatColor.GOLD + " \u2726",
                 ChatColor.GRAY + "\u8fd9\u91cc\u662f PythonMC \u7edf\u4e00\u529f\u80fd\u83dc\u5355",
                 ChatColor.GRAY + "\u57ce\u9547\u3001PVP \u7ade\u6280\u3001\u67aa\u68b0\u3001\u6027\u80fd\u4f18\u5316\u3001\u4ea4\u6613\u3001\u5a31\u4e50\u3001\u7ba1\u7406\u5168\u90e8\u96c6\u4e2d\u5728\u8fd9\u91cc",
-                ChatColor.GREEN + "内置 20 个服务器插件：职业、任务、银行、领地、抽奖、宠物、地图画全部可点击进入",
+                ChatColor.GREEN + "内置 21 个服务器插件：机械动力、职业、任务、银行、领地、抽奖、宠物、地图画全部可点击进入",
                 ChatColor.YELLOW + "\u5168\u90e8\u70b9\u51fb\u56fe\u6807\u8fdb\u5165\uff0c\u65e0\u9700\u8f93\u5165\u4efb\u4f55\u547d\u4ee4");
 
         addButton(inv, 10, "GRASS_BLOCK", "EMERALD", ChatColor.GREEN + "" + ChatColor.BOLD + "\u57ce\u9547\u7cfb\u7edf",
@@ -170,6 +170,11 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
                 ChatColor.GREEN + "\u62cd\u5356\u884c\uff1a\u73a9\u5bb6\u5bc4\u552e + \u7cfb\u7edf\u73cd\u54c1",
                 ChatColor.GREEN + "\u9644\u9b54\u4e66 / \u9644\u9b54\u7269\u54c1 / \u7279\u6b8a\u9053\u5177",
                 ChatColor.YELLOW + "\u70b9\u51fb\u8fdb\u5165\u4ea4\u6613\u4e2d\u5fc3");
+        addButton(inv, 20, "GOLDEN_PICKAXE", "REDSTONE", ChatColor.AQUA + "" + ChatColor.BOLD + "\u673a\u68b0\u52a8\u529b",
+                ChatColor.GRAY + "\u6c34\u8f66\u3001\u98ce\u8f66\u3001\u624b\u6447\u66f2\u67c4\u63d0\u4f9b\u5e94\u529b\uff0c\u9f7f\u8f6e\u4e0e\u4f20\u52a8\u6746\u81ea\u52a8\u8fde\u7f51",
+                ChatColor.GREEN + "\u538b\u529b\u673a\u3001\u6405\u62cc\u5668\u3001\u673a\u68b0\u952f\u3001\u7c89\u788e\u8f6e\u56db\u5927\u52a0\u5de5\u673a\u5668",
+                ChatColor.GREEN + "\u65b0\u624b\u5957\u88c5\u4e00\u952e\u9886\u53d6\uff0c\u53f3\u952e\u673a\u5668\u67e5\u770b\u5e94\u529b\u4f9b\u9700",
+                ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00\u673a\u68b0\u52a8\u529b\u83dc\u5355");
         addButton(inv, 21, "FIREWORK_ROCKET", "SLIME_BALL", ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "\u6709\u8da3\u529f\u80fd",
                 ChatColor.GRAY + "\u666e\u901a\u73a9\u5bb6\u53ef\u7528\uff0c\u4f4e\u7834\u574f\u73a9\u6cd5\u96c6\u4e2d\u5728\u8fd9\u91cc",
                 ChatColor.GREEN + "20 \u79cd\u597d\u73a9\u529f\u80fd\uff1a\u5ba0\u7269\u4f19\u4f34\u3001\u5f69\u8679\u76d4\u7532\u3001\u9b54\u6cd5\u96ea\u7403\u3001\u798f\u5229\u76f2\u76d2",
@@ -338,6 +343,9 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
         } else if (raw == 19 || raw == 29) {
             p.closeInventory();
             runCommand(p, "shop", "交易系统");
+        } else if (raw == 20) {
+            p.closeInventory();
+            runCommand(p, "create", "机械动力");
         } else if (raw == 21) {
             p.closeInventory();
             runCommand(p, "fun", "有趣功能");

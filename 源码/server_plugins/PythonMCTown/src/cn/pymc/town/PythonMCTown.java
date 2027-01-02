@@ -5,13 +5,16 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Particle;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -40,17 +43,22 @@ import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.player.PlayerBucketEmptyEvent;
 import org.bukkit.event.player.PlayerBucketFillEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
+
+import net.md_5.bungee.api.ChatMessageType;
+import net.md_5.bungee.api.chat.TextComponent;
 
 public class PythonMCTown extends JavaPlugin implements Listener, CommandExecutor {
     private static final String TITLE_MAIN = ChatColor.DARK_AQUA + "\u2726 " + ChatColor.AQUA + "" + ChatColor.BOLD + "PythonMC \u57ce\u9547" + ChatColor.DARK_AQUA + " \u2726";
     private static final String TITLE_HOUSES = ChatColor.DARK_GREEN + "\u2726 " + ChatColor.GREEN + "" + ChatColor.BOLD + "\u623f\u5c4b\u5e02\u573a" + ChatColor.DARK_GREEN + " \u2726";
     private static final String TITLE_CONFIRM = ChatColor.GOLD + "\u2726 " + ChatColor.YELLOW + "" + ChatColor.BOLD + "\u786e\u8ba4\u8d2d\u4e70" + ChatColor.GOLD + " \u2726";
-    private static final int LAYOUT_VERSION = 2;
+    private static final int LAYOUT_VERSION = 3;
     private static final int TOWN_HALF = 60;
     private static final int ARENA_HEIGHT = 200;
     private static final int ARENA_TOTAL_RADIUS = 50;
@@ -86,6 +94,9 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
 
     private final Map<UUID, Long> denyCooldown = new HashMap<UUID, Long>();
     private final Map<UUID, Integer> pendingHouse = new HashMap<UUID, Integer>();
+    private final Map<UUID, Long> elevatorCooldown = new HashMap<UUID, Long>();
+    private final Map<UUID, Integer> elevatorStand = new HashMap<UUID, Integer>();
+    private BukkitTask elevatorTask;
 
     private File dataFile;
     private YamlConfiguration data;
@@ -95,7 +106,7 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
     private int townHalf = TOWN_HALF;
     private int arenaX, arenaZ, arenaRadius = ARENA_TOTAL_RADIUS, arenaFloorY, arenaWalkY;
     private int towerX, towerZ, towerRadius = 5;
-    private int stairStartX, stairZ;
+    private int elevatorX, elevatorZ, elevatorBottomY, elevatorTopY;
 
     @Override
     public void onEnable() {
@@ -115,6 +126,7 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
         }
         boolean needBuild = true;
         boolean upgrade = false;
+        boolean elevatorUpgrade = false;
         String[] oldOwners = new String[24];
         if (data.getBoolean("built", false) && world.getName().equals(data.getString("world-name", ""))) {
             String uid = data.getString("world-uid", "");
@@ -122,6 +134,9 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
                 int ver = data.getInt("layout-version", 1);
                 if (ver >= LAYOUT_VERSION) {
                     needBuild = false;
+                } else if (ver == 2) {
+                    needBuild = false;
+                    elevatorUpgrade = true;
                 } else {
                     upgrade = true;
                     ConfigurationSection hs = data.getConfigurationSection("houses");
@@ -148,9 +163,13 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
             buildTown(world, upgrade ? oldOwners : null);
         } else {
             loadTown(world);
+            if (elevatorUpgrade) {
+                upgradeSkyTowerV3(world);
+            }
             applyWorldSpawn(world);
         }
         built = true;
+        startElevatorTask();
         getLogger().info("\u57ce\u9547\u5df2\u5c31\u7eea\uff1a\u4e2d\u5fc3 " + centerX + "," + baseY + "," + centerZ
                 + " | \u57ce\u9547\u534a\u5f84 " + townHalf + " | PVP\u4e91\u7aef\u7ade\u6280\u573a " + arenaX + "," + arenaFloorY + "," + arenaZ);
     }
@@ -175,8 +194,10 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
         arenaWalkY = data.getInt("arena.walk-y", arenaFloorY + 1);
         towerX = data.getInt("tower.x", centerX + townHalf + 8);
         towerZ = data.getInt("tower.z", centerZ);
-        stairStartX = data.getInt("stair.x", towerX);
-        stairZ = data.getInt("stair.z", towerZ);
+        elevatorX = data.getInt("elevator.x", towerX);
+        elevatorZ = data.getInt("elevator.z", towerZ);
+        elevatorBottomY = data.getInt("elevator.bottom-y", baseY);
+        elevatorTopY = data.getInt("elevator.top-y", arenaWalkY);
         if (!data.isConfigurationSection("houses")) {
             writeHouseData(world, null);
             saveData();
@@ -279,8 +300,10 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
         arenaWalkY = arenaFloorY + 1;
         towerX = centerX + townHalf + 8;
         towerZ = centerZ;
-        stairStartX = towerX;
-        stairZ = towerZ;
+        elevatorX = towerX;
+        elevatorZ = towerZ;
+        elevatorBottomY = baseY;
+        elevatorTopY = arenaWalkY;
         getLogger().info("\u6b63\u5728\u751f\u6210\u5168\u65b0\u5927\u57ce\u9547\u4e0e 200 \u683c\u4e91\u7aef\u591a\u64c2\u53f0...");
         removeNpcs(world);
         buildGround(world);
@@ -310,6 +333,10 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
         data.set("tower.z", towerZ);
         data.set("stair.x", towerX);
         data.set("stair.z", towerZ);
+        data.set("elevator.x", elevatorX);
+        data.set("elevator.z", elevatorZ);
+        data.set("elevator.bottom-y", elevatorBottomY);
+        data.set("elevator.top-y", elevatorTopY);
         writeArenaData();
         writeHouseData(world, oldOwners);
         applyWorldSpawn(world);
@@ -683,6 +710,32 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
     private void buildSkyTower(World world) {
         int tx = towerX, tz = towerZ;
         int radius = towerRadius;
+        for (int dx = -radius - 1; dx <= radius + 1; dx++) {
+            for (int dz = -radius - 1; dz <= radius + 1; dz++) {
+                double d = Math.sqrt(dx * dx + dz * dz);
+                if (d <= radius - 0.5D) {
+                    for (int y = baseY; y <= arenaFloorY + 6; y++) {
+                        setAir(world, tx + dx, y, tz + dz);
+                    }
+                } else if (d <= radius + 0.9D) {
+                    for (int y = arenaFloorY - 1; y <= arenaFloorY + 6; y++) {
+                        setAir(world, tx + dx, y, tz + dz);
+                    }
+                }
+            }
+        }
+        int pathStartX = centerX + townHalf - 3;
+        int pathEndX = tx - radius - 1;
+        for (int x = pathStartX; x <= pathEndX; x++) {
+            for (int z = tz - 2; z <= tz + 2; z++) {
+                for (int y = baseY; y <= baseY + 2; y++) {
+                    setAir(world, x, y, z);
+                }
+                setBlock(world, x, baseY - 1, z, Material.SMOOTH_STONE);
+                setBlock(world, x, baseY - 2, z, Material.STONE_BRICKS);
+                setBlock(world, x, baseY - 3, z, Material.STONE);
+            }
+        }
         for (int y = baseY; y <= arenaFloorY + 5; y++) {
             for (int dx = -radius - 1; dx <= radius + 1; dx++) {
                 for (int dz = -radius - 1; dz <= radius + 1; dz++) {
@@ -691,8 +744,13 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
                     boolean inside = d < radius - 1.0D;
                     if (wall) {
                         Material m = Material.QUARTZ_BLOCK;
-                        if ((y - baseY) % 16 >= 6 && (y - baseY) % 16 <= 9) m = Material.LIGHT_BLUE_STAINED_GLASS;
-                        if ((y - baseY) % 20 == 0) m = Material.SEA_LANTERN;
+                        int rel = y - baseY;
+                        if (rel > 0 && rel % 50 == 0) {
+                            m = Material.GOLD_BLOCK;
+                        } else {
+                            if (rel % 16 >= 6 && rel % 16 <= 9) m = Material.LIGHT_BLUE_STAINED_GLASS;
+                            if (rel % 20 == 0) m = Material.SEA_LANTERN;
+                        }
                         setBlock(world, tx + dx, y, tz + dz, m);
                     } else if (inside) {
                         setBlock(world, tx + dx, y, tz + dz, Material.AIR);
@@ -700,14 +758,15 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
                 }
             }
         }
-        for (int i = 0; i < ARENA_HEIGHT; i++) {
-            double ang = i * (Math.PI * 2.0D / 22.0D);
-            int sx = tx + (int) Math.round(Math.cos(ang) * 2.8D);
-            int sz = tz + (int) Math.round(Math.sin(ang) * 2.8D);
-            int sy = baseY + i;
-            setBlock(world, sx, sy, sz, Material.SMOOTH_QUARTZ);
-            if (i % 11 == 0) {
-                setBlock(world, sx + (int) Math.round(Math.cos(ang + 0.6D) * 1.4D), sy + 2, sz + (int) Math.round(Math.sin(ang + 0.6D) * 1.4D), Material.SEA_LANTERN);
+        int groundRadius = radius + 1;
+        for (int dx = -groundRadius; dx <= groundRadius; dx++) {
+            for (int dz = -groundRadius; dz <= groundRadius; dz++) {
+                if (dx * dx + dz * dz > groundRadius * groundRadius) continue;
+                Material floor = ((Math.abs(dx) + Math.abs(dz)) % 4 == 0) ? Material.SMOOTH_QUARTZ : Material.POLISHED_ANDESITE;
+                setBlock(world, tx + dx, baseY - 1, tz + dz, floor);
+                setBlock(world, tx + dx, baseY - 2, tz + dz, Material.STONE_BRICKS);
+                setBlock(world, tx + dx, baseY - 3, tz + dz, Material.STONE);
+                setBlock(world, tx + dx, baseY - 4, tz + dz, Material.STONE);
             }
         }
         for (int dx = -radius; dx <= radius; dx++) {
@@ -718,21 +777,222 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
                 }
             }
         }
-        for (int y = baseY; y <= baseY + 3; y++) {
-            for (int dz = -2; dz <= 2; dz++) {
-                setBlock(world, tx - radius - 1, y, tz + dz, Material.AIR);
-                setBlock(world, tx + radius + 1, y, tz + dz, Material.AIR);
-            }
-        }
-        fill(world, centerX + townHalf + 2, baseY - 1, centerZ - 2, tx - radius - 2, baseY - 1, centerZ + 2, Material.SMOOTH_STONE);
-        for (int x = centerX + townHalf + 2; x < tx - radius - 1; x++) {
-            for (int z = centerZ - 2; z <= centerZ + 2; z++) {
-                for (int y = baseY; y <= baseY + 2; y++) {
-                    setBlock(world, x, y, z, Material.AIR);
+        for (int x = tx - radius; x <= tx - radius + 1; x++) {
+            for (int z = tz - 1; z <= tz + 1; z++) {
+                for (int y = baseY; y <= baseY + 3; y++) {
+                    setAir(world, x, y, z);
                 }
             }
         }
+        for (int x = tx + radius - 1; x <= tx + radius; x++) {
+            for (int z = tz - 1; z <= tz + 1; z++) {
+                for (int y = arenaWalkY; y <= arenaWalkY + 2; y++) {
+                    setAir(world, x, y, z);
+                }
+            }
+        }
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                boolean edge = Math.abs(dx) == 2 || Math.abs(dz) == 2;
+                if (dx == 0 && dz == 0) continue;
+                for (int y = baseY; y <= arenaFloorY + 3; y++) {
+                    if (!edge) {
+                        if (y <= arenaFloorY - 1 || y >= arenaFloorY + 1) {
+                            setAir(world, tx + dx, y, tz + dz);
+                        }
+                    } else {
+                        Material m;
+                        boolean corner = Math.abs(dx) == 2 && Math.abs(dz) == 2;
+                        if (corner) {
+                            m = Material.IRON_BLOCK;
+                        } else if ((y - baseY) % 40 == 0) {
+                            m = Material.GOLD_BLOCK;
+                        } else {
+                            m = Material.LIGHT_BLUE_STAINED_GLASS;
+                        }
+                        setBlock(world, tx + dx, y, tz + dz, m);
+                    }
+                }
+            }
+        }
+        for (int y = baseY; y <= arenaFloorY - 1; y++) {
+            setAir(world, tx, y, tz);
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                boolean center = dx == 0 && dz == 0;
+                setBlock(world, tx + dx, baseY - 1, tz + dz, center ? Material.GOLD_BLOCK : Material.POLISHED_ANDESITE);
+                setBlock(world, tx + dx, arenaFloorY, tz + dz, center ? Material.GOLD_BLOCK : Material.SMOOTH_QUARTZ);
+            }
+        }
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int y = baseY; y <= baseY + 2; y++) {
+                setAir(world, tx - 2, y, tz + dz);
+            }
+            for (int y = arenaWalkY; y <= arenaWalkY + 2; y++) {
+                setAir(world, tx + 2, y, tz + dz);
+            }
+        }
+        for (int x = tx + radius - 1; x <= tx + radius + 1; x++) {
+            for (int z = tz - 1; z <= tz + 1; z++) {
+                setBlock(world, x, arenaFloorY, z, Material.SMOOTH_QUARTZ);
+                setBlock(world, x, arenaFloorY - 1, z, Material.QUARTZ_PILLAR);
+                for (int y = arenaWalkY; y <= arenaWalkY + 2; y++) {
+                    setAir(world, x, y, z);
+                }
+            }
+        }
+        setBlock(world, tx - 3, baseY, tz - 2, Material.GOLD_BLOCK);
+        setBlock(world, tx - 3, baseY + 1, tz - 2, Material.TARGET);
+        setBlock(world, tx + 3, arenaFloorY, tz - 2, Material.GOLD_BLOCK);
+        setBlock(world, tx + 3, arenaFloorY + 1, tz - 2, Material.TARGET);
+        elevatorX = tx;
+        elevatorZ = tz;
+        elevatorBottomY = baseY;
+        elevatorTopY = arenaWalkY;
+        data.set("elevator.x", elevatorX);
+        data.set("elevator.z", elevatorZ);
+        data.set("elevator.bottom-y", elevatorBottomY);
+        data.set("elevator.top-y", elevatorTopY);
         buildBridge(world, tx + radius + 1, tz, arenaX - MODE_RADIUS[3] - 1, arenaZ, arenaFloorY, Material.SMOOTH_QUARTZ, Material.LIGHT_BLUE_STAINED_GLASS);
+    }
+
+    private void upgradeSkyTowerV3(World world) {
+        int tx = towerX, tz = towerZ;
+        int radius = towerRadius;
+        for (int dx = -radius - 1; dx <= radius + 1; dx++) {
+            for (int dz = -radius - 1; dz <= radius + 1; dz++) {
+                double d = Math.sqrt(dx * dx + dz * dz);
+                if (d > radius + 0.5D) continue;
+                for (int y = baseY; y <= arenaFloorY + 6; y++) {
+                    setAir(world, tx + dx, y, tz + dz);
+                }
+            }
+        }
+        int bx1 = tx + radius;
+        int bx2 = arenaX - MODE_RADIUS[3] - 1;
+        for (int x = bx1; x <= bx2; x++) {
+            for (int z = tz - 3; z <= tz + 3; z++) {
+                for (int y = arenaFloorY - 1; y <= arenaFloorY + 4; y++) {
+                    setAir(world, x, y, z);
+                }
+            }
+        }
+        buildSkyTower(world);
+        data.set("layout-version", LAYOUT_VERSION);
+        data.set("elevator.x", elevatorX);
+        data.set("elevator.z", elevatorZ);
+        data.set("elevator.bottom-y", elevatorBottomY);
+        data.set("elevator.top-y", elevatorTopY);
+        saveData();
+        getLogger().info("\u4e91\u7aef\u5854\u697c\u5df2\u5347\u7ea7\uff1a\u87ba\u65cb\u697c\u68af\u6539\u4e3a\u673a\u68b0\u52a8\u529b\u7535\u68af\u3002");
+    }
+
+    private void startElevatorTask() {
+        if (elevatorTask != null) {
+            elevatorTask.cancel();
+            elevatorTask = null;
+        }
+        elevatorTask = Bukkit.getScheduler().runTaskTimer(this, new Runnable() {
+            @Override
+            public void run() {
+                tickElevator();
+            }
+        }, 20L, 10L);
+    }
+
+    @Override
+    public void onDisable() {
+        if (elevatorTask != null) {
+            elevatorTask.cancel();
+            elevatorTask = null;
+        }
+    }
+
+    private void actionBar(Player p, String text) {
+        try {
+            p.spigot().sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacyText(text));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void tickElevator() {
+        if (!built) return;
+        World w = Bukkit.getWorld(worldName);
+        if (w == null) return;
+        long now = System.currentTimeMillis();
+        double cx = elevatorX + 0.5D;
+        double cz = elevatorZ + 0.5D;
+        for (Player p : w.getPlayers()) {
+            UUID id = p.getUniqueId();
+            Long cd = elevatorCooldown.get(id);
+            if (cd != null && now - cd.longValue() < 3500L) {
+                elevatorStand.remove(id);
+                continue;
+            }
+            Location loc = p.getLocation();
+            int by = loc.getBlockY();
+            boolean atBottom = by == elevatorBottomY && Math.abs(loc.getX() - cx) <= 0.85D && Math.abs(loc.getZ() - cz) <= 0.85D;
+            boolean atTop = by == elevatorTopY && Math.abs(loc.getX() - cx) <= 0.85D && Math.abs(loc.getZ() - cz) <= 0.85D;
+            if (!atBottom && !atTop) {
+                elevatorStand.remove(id);
+                continue;
+            }
+            Integer t = elevatorStand.get(id);
+            int nt = (t == null ? 0 : t.intValue()) + 10;
+            if (nt >= 20) {
+                elevatorStand.put(id, Integer.valueOf(0));
+                useElevator(p, atBottom);
+            } else {
+                elevatorStand.put(id, Integer.valueOf(nt));
+                actionBar(p, ChatColor.AQUA + "\u673a\u68b0\u7535\u68af\u542f\u52a8\u4e2d...");
+            }
+        }
+    }
+
+    private void useElevator(Player p) {
+        if (p == null) return;
+        boolean fromBottom = p.getLocation().getBlockY() <= elevatorBottomY + 5;
+        useElevator(p, fromBottom);
+    }
+
+    private void useElevator(Player p, boolean fromBottom) {
+        if (!built || p == null) return;
+        long now = System.currentTimeMillis();
+        Long last = elevatorCooldown.get(p.getUniqueId());
+        if (last != null && now - last.longValue() < 3000L) return;
+        World w = Bukkit.getWorld(worldName);
+        if (w == null) return;
+        Location dest;
+        if (fromBottom) {
+            dest = new Location(w, elevatorX + 3.5D, elevatorTopY, elevatorZ + 0.5D, p.getLocation().getYaw(), 0.0F);
+        } else {
+            dest = new Location(w, elevatorX - 3.5D, elevatorBottomY, elevatorZ + 0.5D, p.getLocation().getYaw(), 0.0F);
+        }
+        int bx = dest.getBlockX();
+        int by = dest.getBlockY();
+        int bz = dest.getBlockZ();
+        if (!w.getBlockAt(bx, by - 1, bz).getType().isSolid()) {
+            setBlock(w, bx, by - 1, bz, Material.SMOOTH_QUARTZ);
+        }
+        setAir(w, bx, by, bz);
+        setAir(w, bx, by + 1, bz);
+        setAir(w, bx, by + 2, bz);
+        elevatorCooldown.put(p.getUniqueId(), Long.valueOf(now));
+        elevatorStand.remove(p.getUniqueId());
+        p.teleport(dest);
+        try {
+            p.playSound(dest, "block.beacon.activate", 1.0F, fromBottom ? 1.5F : 0.8F);
+            p.playSound(dest, "block.piston.extend", 0.8F, 1.2F);
+        } catch (Throwable ignored) {
+        }
+        p.sendTitle(fromBottom ? ChatColor.AQUA + "" + ChatColor.BOLD + "\u25b2 \u673a\u68b0\u7535\u68af \u00b7 \u4e0a\u5347" : ChatColor.AQUA + "" + ChatColor.BOLD + "\u25bc \u673a\u68b0\u7535\u68af \u00b7 \u4e0b\u964d",
+                ChatColor.GRAY + "200 \u683c\u4e91\u7aef\u64c2\u53f0 \u00b7 \u9ad8\u901f\u5347\u964d\u5e73\u53f0", 5, 30, 8);
+        actionBar(p, ChatColor.AQUA + "\u5df2\u62b5\u8fbe " + (fromBottom ? "\u4e91\u7aef PVP \u64c2\u53f0\u5c42" : "\u57ce\u9547\u5730\u9762\u5c42"));
+        try {
+            w.spawnParticle(Particle.END_ROD, dest.clone().add(0.0D, 1.0D, 0.0D), 24, 0.5D, 0.8D, 0.5D, 0.02D);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void buildBridge(World world, int x1, int z1, int x2, int z2, int floorY, Material deck, Material rail) {
@@ -1107,6 +1367,15 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
     public void onInteract(PlayerInteractEvent e) {
         if (!built || e.getClickedBlock() == null || e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
         Block b = e.getClickedBlock();
+        if (b.getType() == Material.TARGET) {
+            int dx = b.getX() - elevatorX;
+            int dz = b.getZ() - elevatorZ;
+            if (Math.abs(dx) <= towerRadius + 1 && Math.abs(dz) <= towerRadius + 1 && b.getY() >= baseY && b.getY() <= elevatorTopY + 2) {
+                e.setCancelled(true);
+                useElevator(e.getPlayer());
+                return;
+            }
+        }
         if (b.getType() == Material.CHEST && isInTown(b.getX(), b.getZ()) && !isOwnerAt(e.getPlayer(), b.getX(), b.getZ())) {
             Integer idx = houseAt(b.getX(), b.getZ());
             if (idx != null) {
@@ -1117,6 +1386,15 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
                 }
             }
         }
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent e) {
+        UUID id = e.getPlayer().getUniqueId();
+        elevatorStand.remove(id);
+        elevatorCooldown.remove(id);
+        denyCooldown.remove(id);
+        pendingHouse.remove(id);
     }
 
     @Override
@@ -1212,6 +1490,7 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
                 java.util.Arrays.asList(ChatColor.GRAY + "\u4f20\u9001\u5230\u51fa\u751f\u70b9")));
         inv.setItem(30, named(new ItemStack(Material.IRON_SWORD), ChatColor.RED + "" + ChatColor.BOLD + "\u524d\u5f80\u4e91\u7aef PVP \u7ade\u6280\u573a",
                 java.util.Arrays.asList(ChatColor.GRAY + "\u4f20\u9001\u5230\u57ce\u9547\u4e1c\u95e8\u5916\u901a\u5929\u5854\u9876\u7aef\u7684 5 \u5ea7\u64c2\u53f0",
+                        ChatColor.GRAY + "\u4e1c\u95e8\u5916\u673a\u68b0\u7535\u68af\u76f4\u8fbe 200 \u683c\u9876\u5c42\uff0c\u4e5f\u53ef\u5728\u7535\u68af\u5185\u7ad9 1 \u79d2\u81ea\u52a8\u5347\u964d",
                         ChatColor.GRAY + "\u4e3b\u64c2\u53f0\u30011v1\u30013v3\u30015v5\u3001\u4eba\u673a\u8bad\u7ec3\u573a")));
         inv.setItem(32, named(new ItemStack(Material.PAPER), ChatColor.YELLOW + "" + ChatColor.BOLD + "\u57ce\u9547\u89c4\u5219",
                 java.util.Arrays.asList(ChatColor.GRAY + "\u2022 \u57ce\u9547\u4e2d\u9664\u81ea\u5df1\u8d2d\u4e70\u7684\u623f\u5c4b\u5916\uff0c\u7981\u6b62\u653e\u7f6e\u548c\u6316\u6398\u65b9\u5757",
