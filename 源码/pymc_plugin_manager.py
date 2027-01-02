@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
-"""PythonMC 全能下载器 v1.8.5.0 服务器插件管理。
+"""PythonMC 全能下载器 v1.8.6.0 服务器插件与 MOD 管理。
 
 功能：
-  * 内置 11 个 PythonMC 服务器插件（交易、PVP、城镇、军火库、性能优化、快速地形、管理员工具箱、服务器管家、趣味玩法、幸运方块、功能菜单）
+  * 内置 21 个 PythonMC 服务器插件（交易、PVP、城镇、军火库、性能优化、快速地形、管理员工具箱、服务器管家、趣味玩法、幸运方块、功能菜单、机械动力等）
   * 管理服务端 plugins 目录：查看、启用、停用、删除、安装本地 JAR
   * 通过 Modrinth 搜索并在线下载 Paper / Spigot / Bukkit 插件
+  * 管理混合服的 mods 目录：查看、启用、停用、删除、安装本地 MOD
+  * 通过 Modrinth 搜索并在线下载 Forge / NeoForge 服务端 MOD
   * 冲突检查、安装校验
   * 版本号进位规则：第 3 位大于 10 向第 2 位进 1，第 2 位大于 100 向第 1 位进 1
 """
@@ -31,8 +33,8 @@ try:
 except Exception:  # pragma: no cover
     requests = None  # type: ignore
 
-APP_VERSION_PLUGIN = "1.8.5.0"
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.8.5.0"
+APP_VERSION_PLUGIN = "1.8.6.0"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.8.6.0"
 MODRINTH_API = "https://api.modrinth.com/v2"
 GITHUB_REPO = "LL-8-netizen/PythonMC-Downloader"
 GITHUB_BRANCH = "main"
@@ -40,6 +42,7 @@ GITHUB_REPO_URL = "https://github.com/%s" % GITHUB_REPO
 GITHUB_PLUGINS_DIR_URL = "https://github.com/%s/tree/%s/assets/server_plugins" % (GITHUB_REPO, GITHUB_BRANCH)
 GITHUB_RAW_PLUGINS_URL = "https://raw.githubusercontent.com/%s/%s/assets/server_plugins" % (GITHUB_REPO, GITHUB_BRANCH)
 PLUGIN_LOADERS = ["paper", "spigot", "bukkit", "purpur", "folia"]
+SERVER_MOD_LOADERS = ["forge", "neoforge"]
 DISABLED_SUFFIX = ".disabled"
 
 
@@ -678,6 +681,282 @@ def analyze_plugin_conflicts(server_dir: Any) -> List[str]:
 
 
 # ---------------------------------------------------------------------------
+# 服务端 MOD 管理（混合服 Forge / NeoForge mods 目录）
+# ---------------------------------------------------------------------------
+def mods_dir(server_dir: Any, create: bool = True) -> Path:
+    d = Path(str(server_dir)).expanduser() / "mods"
+    if create:
+        d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _find_mod_file(server_dir: Any, filename: str) -> Optional[Path]:
+    mdir = mods_dir(server_dir, False)
+    if not mdir.is_dir():
+        return None
+    want = str(filename or "").strip()
+    if not want or "/" in want or "\\" in want or want in (".", ".."):
+        return None
+    for cand in (want, _base_jar_name(want), want + DISABLED_SUFFIX):
+        p = mdir / cand
+        if p.is_file():
+            return p
+    return None
+
+
+def _toml_quoted_value(block: str, key: str) -> str:
+    """从 TOML 片段里尽力读取一个字符串字段（支持三引号多行）。"""
+    m = re.search(r"(?ms)^\s*" + re.escape(key) + r"\s*=\s*(?:'''|\"\"\")(.*?)(?:'''|\"\"\")", block)
+    if m:
+        return re.sub(r"\s+", " ", m.group(1)).strip()
+    m = re.search(r"(?m)^\s*" + re.escape(key) + r"\s*=\s*(.+?)\s*$", block)
+    if not m:
+        return ""
+    val = m.group(1).strip()
+    if "#" in val and not (val.startswith('"') or val.startswith("'")):
+        val = val.split("#", 1)[0].strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        val = val[1:-1]
+    try:
+        val = val.encode("utf-8").decode("unicode_escape", errors="ignore")
+    except Exception:
+        pass
+    return re.sub(r"\s+", " ", val).strip()
+
+
+def _read_jar_manifest_version(zf: zipfile.ZipFile) -> str:
+    try:
+        raw = zf.read("META-INF/MANIFEST.MF").decode("utf-8", errors="ignore")
+    except Exception:
+        return ""
+    for line in raw.splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            if k.strip().lower() in ("implementation-version", "specification-version", "bundle-version"):
+                ver = v.strip()
+                if ver:
+                    return ver
+    return ""
+
+
+def read_mod_metadata(jar_path: Any, filename: str = "") -> Dict[str, Any]:
+    """读取 Forge / NeoForge（以及 Fabric）MOD JAR 的基本信息。"""
+    p = Path(str(jar_path))
+    info: Dict[str, Any] = {
+        "path": str(p), "filename": filename or p.name, "valid": False, "error": "",
+        "name": "", "version": "", "author": "", "authors": [], "description": "",
+        "loader": "", "mod_id": "", "dependencies": [],
+    }
+    if not p.is_file():
+        info["error"] = "文件不存在"
+        return info
+    try:
+        with zipfile.ZipFile(str(p)) as zf:
+            names = set(zf.namelist())
+            manifest_ver = _read_jar_manifest_version(zf)
+            if "META-INF/neoforge.mods.toml" in names:
+                info["loader"] = "NeoForge"
+                toml_text = zf.read("META-INF/neoforge.mods.toml").decode("utf-8", errors="ignore")
+            elif "META-INF/mods.toml" in names:
+                info["loader"] = "Forge"
+                toml_text = zf.read("META-INF/mods.toml").decode("utf-8", errors="ignore")
+            elif "fabric.mod.json" in names:
+                info["loader"] = "Fabric"
+                data = json.loads(zf.read("fabric.mod.json").decode("utf-8", errors="ignore"))
+                if isinstance(data, dict):
+                    info["mod_id"] = str(data.get("id") or "")
+                    info["name"] = str(data.get("name") or info["mod_id"])
+                    info["version"] = str(data.get("version") or manifest_ver)
+                    desc = data.get("description") or ""
+                    if isinstance(desc, dict):
+                        desc = desc.get("translate") or desc.get("text") or ""
+                    info["description"] = str(desc)
+                    authors = data.get("authors") or []
+                    if isinstance(authors, list):
+                        info["authors"] = [str(a.get("name") if isinstance(a, dict) else a) for a in authors]
+                        info["author"] = ", ".join(info["authors"])
+                    info["valid"] = bool(info["mod_id"] or info["name"])
+                else:
+                    info["error"] = "fabric.mod.json 格式不正确"
+                return info
+            else:
+                info["error"] = "JAR 里没有 META-INF/mods.toml / META-INF/neoforge.mods.toml / fabric.mod.json"
+                return info
+            m = re.search(r"(?ms)\[\[mods\]\](.*?)(?=\n\s*\[\[|\Z)", toml_text)
+            block = m.group(1) if m else toml_text
+            info["mod_id"] = _toml_quoted_value(block, "modId")
+            info["name"] = _toml_quoted_value(block, "displayName") or info["mod_id"]
+            ver = _toml_quoted_value(block, "version")
+            if not ver or "${file.jarVersion}" in ver:
+                ver = manifest_ver or ("1.0" if info["mod_id"] else "")
+            info["version"] = ver
+            info["description"] = _toml_quoted_value(block, "description")
+            authors_raw = _toml_quoted_value(block, "authors") or _toml_quoted_value(block, "author")
+            info["authors"] = [x.strip() for x in re.split(r"[,，;；]", authors_raw) if x.strip()]
+            info["author"] = ", ".join(info["authors"])
+            deps: List[str] = []
+            rest = toml_text[m.end():] if m else ""
+            for dm in re.finditer(r"(?m)^\s*modId\s*=\s*[\"']([^\"']+)[\"']", rest):
+                dep_id = dm.group(1).strip()
+                if dep_id and dep_id not in deps:
+                    deps.append(dep_id)
+            info["dependencies"] = deps
+            info["valid"] = bool(info["mod_id"] or info["name"])
+            if not info["valid"]:
+                info["error"] = "mods.toml 里没有找到 modId / displayName"
+    except zipfile.BadZipFile:
+        info["error"] = "不是有效的 ZIP/JAR 文件"
+    except Exception as e:
+        info["error"] = "无法读取 MOD JAR：%s" % e
+    return info
+
+
+def list_installed_mods(server_dir: Any) -> List[Dict[str, Any]]:
+    """列出 server_dir/mods 下全部 MOD（含已停用的 .jar.disabled）。"""
+    mdir = mods_dir(server_dir, create=False)
+    if not mdir.is_dir():
+        return []
+    out: List[Dict[str, Any]] = []
+    for p in sorted(mdir.iterdir(), key=lambda x: x.name.lower()):
+        if not p.is_file():
+            continue
+        low = p.name.lower()
+        if not (low.endswith(".jar") or low.endswith(".jar" + DISABLED_SUFFIX)):
+            continue
+        meta = read_mod_metadata(p)
+        base = _base_jar_name(p.name)
+        out.append({
+            "filename": p.name,
+            "base_name": base,
+            "path": str(p),
+            "enabled": not _is_disabled_name(p.name),
+            "size": p.stat().st_size if p.is_file() else 0,
+            "meta": meta,
+            "name": str(meta.get("name") or base[:-4]),
+            "version": str(meta.get("version") or ""),
+            "description": str(meta.get("description") or ""),
+            "author": ", ".join(meta.get("authors") or []) or str(meta.get("author") or ""),
+            "loader": str(meta.get("loader") or ""),
+            "mod_id": str(meta.get("mod_id") or ""),
+            "dependencies": list(meta.get("dependencies") or []),
+            "valid": bool(meta.get("valid")),
+            "error": str(meta.get("error") or ""),
+        })
+    return out
+
+
+def enable_mod(server_dir: Any, filename: str) -> str:
+    p = _find_mod_file(server_dir, filename)
+    if p is None:
+        raise PluginError("找不到 MOD 文件：%s" % filename)
+    if not _is_disabled_name(p.name):
+        return p.name
+    dst = p.with_name(_base_jar_name(p.name))
+    _rename_safe(p, dst)
+    return dst.name
+
+
+def disable_mod(server_dir: Any, filename: str) -> str:
+    p = _find_mod_file(server_dir, filename)
+    if p is None:
+        raise PluginError("找不到 MOD 文件：%s" % filename)
+    if _is_disabled_name(p.name):
+        return p.name
+    dst = p.with_name(p.name + DISABLED_SUFFIX)
+    _rename_safe(p, dst)
+    return dst.name
+
+
+def delete_mod(server_dir: Any, filename: str) -> str:
+    p = _find_mod_file(server_dir, filename)
+    if p is None:
+        raise PluginError("找不到 MOD 文件：%s" % filename)
+    name = p.name
+    p.unlink()
+    return name
+
+
+def install_server_mod_jar(server_dir: Any, src_jar: Any, overwrite: bool = True,
+                           log_cb: Optional[Callable[[str], Any]] = None) -> Dict[str, Any]:
+    """校验并安装本地 MOD JAR 到 server_dir/mods；按 modId 清理旧版本避免重复加载。"""
+    src = Path(str(src_jar)).expanduser()
+    if not src.is_file():
+        raise PluginError("找不到 MOD 文件：%s" % src)
+    if not src.name.lower().endswith(".jar"):
+        raise PluginError("MOD 文件必须是 .jar：%s" % src.name)
+    meta = read_mod_metadata(src)
+    if not meta.get("valid"):
+        raise PluginError("不是有效的 MOD JAR（%s）" % (meta.get("error") or "缺少 mods.toml"))
+    mdir = mods_dir(server_dir, True)
+    target = mdir / _safe_filename(src.name)
+    if target.exists() and not overwrite:
+        raise PluginError("MOD 已存在：%s" % target.name)
+    new_id = str(meta.get("mod_id") or "").strip().lower()
+    replaced: List[str] = []
+    if new_id:
+        for other in list(mdir.iterdir()):
+            if not other.is_file() or other.name.lower() == target.name.lower():
+                continue
+            low = other.name.lower()
+            if not (low.endswith(".jar") or low.endswith(".jar" + DISABLED_SUFFIX)):
+                continue
+            om = read_mod_metadata(other)
+            if str(om.get("mod_id") or "").strip().lower() == new_id:
+                old_name = other.name
+                backup = mdir / (other.name + ".old")
+                try:
+                    _rename_safe(other, backup)
+                    replaced.append(old_name)
+                except Exception:
+                    pass
+    tmp = mdir / (".pymc_" + target.name + ".tmp")
+    shutil.copyfile(str(src), str(tmp))
+    os.replace(str(tmp), str(target))
+    _log_cb(log_cb, "已安装 MOD：%s（%s）" % (meta.get("name"), target.name))
+    return {
+        "installed": True,
+        "filename": target.name,
+        "path": str(target),
+        "name": str(meta.get("name") or target.stem),
+        "version": str(meta.get("version") or ""),
+        "loader": str(meta.get("loader") or ""),
+        "mod_id": str(meta.get("mod_id") or ""),
+        "replaced": replaced,
+    }
+
+
+def analyze_mod_conflicts(server_dir: Any) -> List[str]:
+    """检查已启用 MOD 的明显问题：损坏 JAR、重复 modId、缺少前置。"""
+    warnings: List[str] = []
+    rows = list_installed_mods(server_dir)
+    enabled = [r for r in rows if r.get("enabled")]
+    by_id: Dict[str, List[Dict[str, Any]]] = {}
+    for r in enabled:
+        if not r.get("valid"):
+            warnings.append("MOD %s 无法识别：%s" % (r["filename"], r.get("error") or "缺少 mods.toml"))
+            continue
+        mid = str(r.get("mod_id") or r.get("name") or r["filename"]).strip().lower()
+        by_id.setdefault(mid, []).append(r)
+    all_ids = {str(r.get("mod_id") or "").strip().lower() for r in rows if r.get("mod_id")}
+    for mid, items in by_id.items():
+        if len(items) > 1:
+            warnings.append("MOD 重复：%s 同时存在 %s，可能只加载其中一个，请删除旧版本。" %
+                            (items[0].get("name"), "、".join(x["filename"] for x in items)))
+    common_platform = {"minecraft", "forge", "neoforge", "fabricloader", "java", "fabric", "fabric-api"}
+    missing_map: Dict[str, List[str]] = {}
+    for r in enabled:
+        for dep in r.get("dependencies") or []:
+            dl = str(dep).strip().lower()
+            if not dl or dl in common_platform or dl in all_ids:
+                continue
+            missing_map.setdefault(dl, []).append(str(r.get("name") or r["filename"]))
+    for dep, users in missing_map.items():
+        warnings.append("MOD 缺少前置：%s（被 %s 需要），请搜索并安装对应前置 MOD。" %
+                        (dep, "、".join(sorted(set(users))[:3])))
+    return warnings
+
+
+# ---------------------------------------------------------------------------
 # Modrinth 插件搜索与在线下载
 # ---------------------------------------------------------------------------
 def _http_json(url: str, timeout: int = 25) -> Any:
@@ -739,8 +1018,9 @@ def search_plugins(query: str = "", mc_version: str = "", limit: int = 15,
     return out
 
 
-def get_plugin_versions(project_id: str, mc_version: str = "") -> List[Dict[str, Any]]:
-    """获取项目可用插件版本，过滤为 Paper/Spigot/Bukkit 加载器与指定 MC 版本。"""
+def _modrinth_project_versions(project_id: str, mc_version: str,
+                               loaders: List[str]) -> List[Dict[str, Any]]:
+    """获取 Modrinth 项目版本，按加载器与指定 MC 版本过滤。"""
     pid = urllib.parse.quote(str(project_id or "").strip())
     if not pid:
         return []
@@ -748,12 +1028,13 @@ def get_plugin_versions(project_id: str, mc_version: str = "") -> List[Dict[str,
     if not isinstance(data, list):
         return []
     want_mc = str(mc_version or "").strip()
+    allowed = [str(x).lower() for x in loaders]
     out: List[Dict[str, Any]] = []
     for v in data:
         if not isinstance(v, dict):
             continue
-        loaders = [str(x).lower() for x in (v.get("loaders") or [])]
-        if not any(x in loaders for x in PLUGIN_LOADERS):
+        v_loaders = [str(x).lower() for x in (v.get("loaders") or [])]
+        if not any(x in v_loaders for x in allowed):
             continue
         gvs = list(v.get("game_versions") or [])
         if want_mc and want_mc != "全部" and want_mc not in gvs:
@@ -782,13 +1063,72 @@ def get_plugin_versions(project_id: str, mc_version: str = "") -> List[Dict[str,
             "version_number": str(v.get("version_number") or ""),
             "version_type": str(v.get("version_type") or ""),
             "game_versions": gvs,
-            "loaders": loaders,
+            "loaders": v_loaders,
             "date_published": str(v.get("date_published") or ""),
             "downloads": int(v.get("downloads") or 0),
             "files": files,
         })
     out.sort(key=lambda x: x.get("date_published") or "", reverse=True)
     return out
+
+
+def get_plugin_versions(project_id: str, mc_version: str = "") -> List[Dict[str, Any]]:
+    """获取项目可用插件版本，过滤为 Paper/Spigot/Bukkit 加载器与指定 MC 版本。"""
+    return _modrinth_project_versions(project_id, mc_version, PLUGIN_LOADERS)
+
+
+def search_server_mods(query: str = "", mc_version: str = "", loader: str = "",
+                       limit: int = 15, index: str = "downloads") -> List[Dict[str, Any]]:
+    """在 Modrinth 搜索 Forge / NeoForge 服务端 MOD。"""
+    ld = str(loader or "").strip().lower()
+    if ld in SERVER_MOD_LOADERS:
+        mod_facet = ["categories:%s" % ld]
+    else:
+        mod_facet = ["categories:%s" % x for x in SERVER_MOD_LOADERS]
+    facets: List[List[str]] = [["project_type:mod"], mod_facet]
+    if mc_version and mc_version != "全部":
+        facets.append(["versions:%s" % mc_version])
+    params = {
+        "query": str(query or "").strip(),
+        "limit": str(max(1, min(30, int(limit or 15)))),
+        "facets": json.dumps(facets, separators=(",", ":"), ensure_ascii=False),
+    }
+    if index and index != "relevance":
+        params["index"] = index
+    url = MODRINTH_API + "/search?" + urllib.parse.urlencode(params)
+    data = _http_json(url, timeout=25)
+    hits = data.get("hits") if isinstance(data, dict) else []
+    if not isinstance(hits, list):
+        hits = []
+    out: List[Dict[str, Any]] = []
+    for h in hits:
+        if not isinstance(h, dict):
+            continue
+        out.append({
+            "project_id": str(h.get("project_id") or h.get("id") or ""),
+            "slug": str(h.get("slug") or ""),
+            "title": str(h.get("title") or ""),
+            "description": str(h.get("description") or ""),
+            "downloads": int(h.get("downloads") or 0),
+            "author": str(h.get("author") or ""),
+            "icon_url": str(h.get("icon_url") or ""),
+            "categories": list(h.get("categories") or []),
+            "versions": list(h.get("versions") or []),
+            "project_type": str(h.get("project_type") or "mod"),
+        })
+    return out
+
+
+def get_server_mod_versions(project_id: str, mc_version: str = "", loader: str = "") -> List[Dict[str, Any]]:
+    """获取项目可用服务端 MOD 版本，过滤为 Forge / NeoForge 加载器与指定 MC 版本。"""
+    ld = str(loader or "").strip().lower()
+    loaders = [ld] if ld in SERVER_MOD_LOADERS else list(SERVER_MOD_LOADERS)
+    return _modrinth_project_versions(project_id, mc_version, loaders)
+
+
+def pick_server_mod_file(version: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """从 Modrinth 版本中选出主 MOD JAR（优先 primary，排除 sources/javadoc）。"""
+    return pick_plugin_file(version)
 
 
 def pick_plugin_file(version: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -885,6 +1225,30 @@ def download_plugin(server_dir: Any, url: str, filename: str, sha512: str = "",
     final_src = pdir / fn
     os.replace(str(tmp_dl), str(final_src))
     res = install_plugin_jar(server_dir, final_src, overwrite=True, log_cb=log_cb)
+    res["size"] = final_src.stat().st_size if final_src.is_file() else 0
+    return res
+
+
+def download_server_mod(server_dir: Any, url: str, filename: str, sha512: str = "",
+                        version_label: str = "",
+                        progress_cb: Optional[Callable[[float, str], Any]] = None,
+                        log_cb: Optional[Callable[[str], Any]] = None) -> Dict[str, Any]:
+    """在线下载并安装服务端 MOD 到 server_dir/mods。"""
+    fn = _safe_filename(filename)
+    mdir = mods_dir(server_dir, True)
+    tmp_dl = mdir / (".pymc_dl_" + fn + ".tmp")
+    _log_cb(log_cb, "开始下载服务端 MOD：%s%s" % (fn, (" · " + version_label) if version_label else ""))
+    _download_file_stream(url, tmp_dl, progress_cb=progress_cb, filename=fn, sha512=sha512, timeout=600)
+    check = read_mod_metadata(tmp_dl, filename=fn)
+    if not check.get("valid"):
+        try:
+            tmp_dl.unlink()
+        except Exception:
+            pass
+        raise PluginError("下载的文件不是有效的 MOD JAR（%s）" % (check.get("error") or "缺少 mods.toml"))
+    final_src = mdir / fn
+    os.replace(str(tmp_dl), str(final_src))
+    res = install_server_mod_jar(server_dir, final_src, overwrite=True, log_cb=log_cb)
     res["size"] = final_src.stat().st_size if final_src.is_file() else 0
     return res
 
@@ -1081,6 +1445,34 @@ def selftest() -> List[Tuple[str, bool]]:
         st = bundled_plugins_status(sd, script_dir=Path(__file__).resolve().parent)
         results.append(("status", st[0]["installed"] is False and st[0]["enabled"] is False
                         and all(x["available"] for x in st)))
+        # 服务端 MOD 管理自检：构造一个最小 Forge mods.toml 压缩包
+        zpath = Path(td) / "demo-mod-1.0.jar"
+        with zipfile.ZipFile(str(zpath), "w") as zf:
+            zf.writestr("META-INF/mods.toml",
+                        'modLoader="javafml"\n[[mods]]\nmodId="demomod"\nversion="1.0"\n'
+                        'displayName="Demo Mod"\ndescription=\'\'\'示例 MOD\'\'\'\n')
+        mres = install_server_mod_jar(sd, zpath, overwrite=True)
+        results.append(("mod_install", mres.get("mod_id") == "demomod" and mres.get("loader") == "Forge"))
+        mrows = list_installed_mods(sd)
+        results.append(("mod_list", len(mrows) == 1 and mrows[0]["valid"] and mrows[0]["name"] == "Demo Mod"))
+        mdis = disable_mod(sd, mres["filename"])
+        mrows2 = list_installed_mods(sd)
+        results.append(("mod_disable", mdis.endswith(".disabled") and mrows2[0]["enabled"] is False))
+        mena = enable_mod(sd, mdis)
+        results.append(("mod_enable", mena == mres["filename"] and list_installed_mods(sd)[0]["enabled"]))
+        # 同 modId 另一文件名覆盖安装时应清理旧版本
+        zpath2 = Path(td) / "demo-mod-2.0.jar"
+        with zipfile.ZipFile(str(zpath2), "w") as zf:
+            zf.writestr("META-INF/neoforge.mods.toml",
+                        '[[mods]]\nmodId="demomod"\nversion="2.0"\ndisplayName="Demo Mod 2"\n')
+        mres2 = install_server_mod_jar(sd, zpath2, overwrite=True)
+        results.append(("mod_replace", len(mres2.get("replaced") or []) == 1 and len(list_installed_mods(sd)) == 1))
+        delete_mod(sd, mres2["filename"])
+        results.append(("mod_delete", len(list_installed_mods(sd)) == 0))
+        bad = Path(td) / "notamod.jar"
+        with zipfile.ZipFile(str(bad), "w") as zf:
+            zf.writestr("plugin.yml", "name: Fake\n")
+        results.append(("mod_reject_invalid", (not read_mod_metadata(bad).get("valid"))))
     return results
 
 

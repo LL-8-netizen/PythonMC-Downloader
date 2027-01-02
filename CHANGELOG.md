@@ -2,6 +2,22 @@
 
 本文件专门记录 PythonMC 全能下载器每个版本更新了什么，启动器界面内不再写更新说明或需求注释。
 
+## v1.8.6.0（2027-01-02）
+
+新增 1 项功能（第三位 +1，`1.8.5.0 + 1 → 1.8.6.0`，第四位归零）：插件服务端与 Forge / NeoForge MOD 服务端融合为「混合服（插件 + MOD）」，同一个服务端可以同时安装、加载 Bukkit / Spigot / Paper 插件和 Forge / NeoForge MOD。21 个内置插件保持不变（插件版本仍为 1.8.5）。
+
+- **新增混合服类型**：服务端类型下拉新增「混合服（插件 + MOD）」。按 Minecraft 版本自动选择混合核心：1.21.1 使用 Youer（NeoForge），1.20.1 / 1.19.2 / 1.18.2 / 1.16.5 / 1.12.2 使用 Mohist（Forge）；其他没有混合核心的版本会提示改选支持的版本或继续使用 Paper 插件服务端。
+- **一键安装与自动补齐**：安装混合服时自动从 MohistMC 官方 API 获取最新构建，校验 SHA-256，写入 `pymc_server.json` 元数据，自动创建 `plugins/` 与 `mods/` 目录并补齐全部 21 个内置插件；启动时同样保证两个目录存在。首次开服会自动下载 Forge / NeoForge 依赖库。
+- **服务端 MOD 管理（插件 / MOD 页面）**：页面顶部新增「打开 MOD 目录」按钮，右侧新增「服务端 MOD」页签，内含「已安装 MOD」和「在线下载 MOD」两个子页：查看 MOD 名称、版本、加载器与文件状态，启用 / 停用 / 删除 / 安装本地 JAR；在线下载接入 Modrinth，可按关键词、Forge / NeoForge、游戏版本筛选，选择版本后下载安装并校验 SHA-512。后端支持解析 `META-INF/mods.toml`、`META-INF/neoforge.mods.toml`、`fabric.mod.json`，按 modId 清理旧版本并检查重复 / 缺依赖冲突。
+- **命令行版**：主菜单新增 `[9] 服务端 MOD 管理`，可查看混合服已安装 MOD、启用 / 停用 / 删除、安装本地 JAR、从 Modrinth 在线搜索并下载 MOD。
+- **启动诊断**：混合服启动失败时新增 MOD 加载异常（ModLoadingException）、缺少依赖 / MOD 冲突、插件不兼容、首次开服依赖库下载失败的排查提示。
+- **下载稳定性**：解决 MohistMC 下载跳转后裸域在部分网络下 TLS 握手失败的问题，自动把跳转地址改写为可达的 `www.mohistmc.com` 并在失败时回退原始 API 地址。
+- **真实加载验证（非仅编译）**：
+  - Youer 1.21.1 构建 #1071（NeoForge 21.1.269）+ 21 个内置插件 + FerriteCore 7.0.3 NeoForge MOD：`Done (87.681s)!`，21 个插件全部启用，Ferrite Core 7.0.3 出现在 NeoForge Mod List，0 ERROR / 0 Exception。
+  - Mohist 1.20.1 构建 #1060（Forge 47.4.32）+ 21 个内置插件 + FerriteCore 6.0.1 Forge MOD：`Mohist 启动成功`，21 个插件全部启用，Ferrite Core 6.0.1 被 Forge ModList 识别，0 ERROR / 0 Exception。
+  - 通过后端 `install_server(kind="hybrid", mc_version="1.20.1")` 完整走通下载、SHA-256 校验、写元数据、创建 `plugins/` 与 `mods/`、自动补齐 21 个内置插件的端到端流程。
+- **界面与后端测试**：GUI 混合服类型说明与不支持版本警告、服务端 MOD 页签控件、在线搜索 JEI 15 个项目 / 40 个版本均通过测试。
+
 ## v1.8.5.0（2027-01-01）
 
 ### 插件更新（2027-01-02，不增加版本号）：塔楼电梯修复 + 第 21 个插件「PythonMC 机械动力」

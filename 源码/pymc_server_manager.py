@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""PythonMC 全能下载器 v1.8.5.0 Minecraft 联机服务端管理。
+"""PythonMC 全能下载器 v1.8.6.0 Minecraft 联机服务端管理。
 
 支持在启动器里选择服务端类型与 Minecraft 版本，一键下载/安装/开服：
   * 原版 Vanilla   —— Mojang 官方 server.jar
   * Paper          —— PaperMC 高性能插件服务端（Fill API v3）
+  * 混合服 Hybrid  —— 插件 + MOD 同服运行（Mohist Forge / Youer NeoForge）
   * Fabric         —— Fabric 官方安装器 + fabric-server-launch.jar 模组服务端
   * Forge          —— Forge 官方安装器（--installServer）模组服务端
 
@@ -25,12 +26,13 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
-UA = "PythonMC-Downloader/1.8.5.0 (local desktop app)"
+UA = "PythonMC-Downloader/1.8.6.0 (local desktop app)"
 
 try:  # 可选加速插件，与主程序保持一致
     import requests  # type: ignore
@@ -40,6 +42,7 @@ except Exception:  # pragma: no cover
 SERVER_KINDS: List[Dict[str, str]] = [
     {"key": "vanilla", "label": "原版 Vanilla", "desc": "Mojang 官方服务端 · 最稳定 · 适合原版生存与创造联机"},
     {"key": "paper", "label": "Paper 插件服务端", "desc": "高性能 · 支持 Bukkit / Spigot / Paper 插件 · 适合多人服务器"},
+    {"key": "hybrid", "label": "混合服（插件 + MOD）", "desc": "同一个服务端同时加载插件和 Forge/NeoForge MOD；1.20.1 等版本用 Mohist(Forge)，1.21.1 用 Youer(NeoForge)"},
     {"key": "fabric", "label": "Fabric 模组服务端", "desc": "Fabric 官方安装器 · 支持 Fabric 模组 · 可与朋友共用 MOD"},
     {"key": "forge", "label": "Forge 模组服务端", "desc": "Forge 官方安装器 · 适合大型模组整合包（首次安装较慢）"},
 ]
@@ -54,6 +57,17 @@ FABRIC_LOADER_URL = "https://meta.fabricmc.net/v2/versions/loader/{mc}"
 FABRIC_INSTALLER_URL = "https://meta.fabricmc.net/v2/versions/installer"
 FORGE_PROMO_URL = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
 FORGE_MAVEN = "https://maven.minecraftforge.net/net/minecraftforge/forge/{mc}-{ver}/forge-{mc}-{ver}-installer.jar"
+MOHIST_BUILDS_API = "https://api.mohistmc.com/project/{project}/{mc}/builds"
+MOHIST_DOWNLOAD_URL = "https://api.mohistmc.com/project/{project}/{mc}/builds/{build}/download"
+HYBRID_CORE_BY_VERSION: Dict[str, Dict[str, str]] = {
+    "1.21.1": {"project": "youer", "loader": "neoforge", "core_name": "Youer", "loader_name": "NeoForge"},
+    "1.20.1": {"project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+    "1.19.2": {"project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+    "1.18.2": {"project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+    "1.16.5": {"project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+    "1.12.2": {"project": "mohist", "loader": "forge", "core_name": "Mohist", "loader_name": "Forge"},
+}
+HYBRID_SUPPORTED_DESC = "1.21.1（Youer · NeoForge）、1.20.1 / 1.19.2 / 1.18.2 / 1.16.5 / 1.12.2（Mohist · Forge）"
 META_FILENAME = "pymc_server.json"
 DEFAULT_SERVER_PORT = 25565
 
@@ -184,6 +198,72 @@ def required_java_for_version(mc_version: str, version_json: Optional[Dict[str, 
     except Exception:
         pass
     return 8
+
+
+def hybrid_core_info(mc_version: str) -> Optional[Dict[str, str]]:
+    """返回混合服核心信息（Mohist Forge / Youer NeoForge），该版本暂不支持时返回 None。"""
+    key = str(mc_version or "").strip()
+    info = HYBRID_CORE_BY_VERSION.get(key)
+    return dict(info) if info else None
+
+
+def hybrid_unsupported_message(mc_version: str) -> str:
+    return ("混合服（插件 + MOD）目前没有 Minecraft %s 的 Forge/NeoForge 混合核心。\n"
+            "已支持的版本：%s。\n"
+            "请把「Minecraft 版本」改成上面任一版本后重试；如果只想继续使用 Minecraft %s 的插件，请选择「Paper 插件服务端」。"
+            % (mc_version or "?", HYBRID_SUPPORTED_DESC, mc_version or "?"))
+
+
+def _resolve_hybrid_download_url(api_url: str) -> str:
+    """解析 MohistMC 下载跳转地址，并优先改用可达的 www 主机，避免部分网络下裸域 TLS 握手失败。"""
+    loc = ""
+    try:
+        if requests is not None:
+            r = requests.head(api_url, headers={"User-Agent": UA}, timeout=20, allow_redirects=False)
+            loc = str(r.headers.get("Location") or r.headers.get("location") or "")
+        else:
+            class _NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+            opener = urllib.request.build_opener(_NoRedirect)
+            try:
+                opener.open(urllib.request.Request(api_url, headers={"User-Agent": UA}), timeout=20)
+            except urllib.error.HTTPError as he:
+                loc = str(he.headers.get("Location") or "")
+    except Exception:
+        loc = ""
+    if not loc:
+        return api_url
+    full = urllib.parse.urljoin(api_url, loc)
+    if "://mohistmc.com/" in full:
+        full = full.replace("://mohistmc.com/", "://www.mohistmc.com/", 1)
+    return full
+
+
+def _pick_hybrid_build(builds: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(builds, list) or not builds:
+        return None
+    items = [b for b in builds if isinstance(b, dict) and b.get("id") is not None]
+    if not items:
+        return None
+    def _key(b: Dict[str, Any]) -> Tuple[str, int]:
+        try:
+            bid = int(b.get("id") or 0)
+        except Exception:
+            bid = 0
+        return (str(b.get("build_date") or ""), bid)
+    items.sort(key=_key, reverse=True)
+    return items[0]
+
+
+def _hybrid_loader_version(build: Dict[str, Any], loader: str) -> str:
+    ld = build.get("loader") if isinstance(build.get("loader"), dict) else {}
+    if ld:
+        for k in (loader, "%s_version" % loader, "forge_version", "neoforge_version"):
+            v = ld.get(k)
+            if v:
+                return str(v)
+    return ""
 
 
 def _sha256_file(path: Path) -> str:
@@ -463,6 +543,68 @@ def install_server(kind: str, mc_version: str, server_dir: Any, java_exe: Option
         meta = {"kind": kind, "label": label, "mc_version": mc_version, "required_java": required_java,
                 "paper_build": build.get("id"), "launch": {"mode": "jar", "jar": "server.jar"},
                 "installed_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    elif kind == "hybrid":
+        core = hybrid_core_info(mc_version)
+        if not core:
+            raise ServerError(hybrid_unsupported_message(mc_version))
+        _progress_cb(progress_cb, 2, "正在查询 %s 混合核心版本…" % core["core_name"])
+        vj = None
+        try:
+            vj = fetch_version_json(mc_version)
+        except Exception:
+            vj = None
+        required_java = required_java_for_version(mc_version, vj)
+        api_url = MOHIST_BUILDS_API.format(project=core["project"], mc=mc_version)
+        try:
+            builds = _http_get_json(api_url)
+        except ServerError as e:
+            raise ServerError("查询 %s Minecraft %s 混合核心失败：%s\n请检查网络，或换一个支持的版本：%s"
+                              % (core["core_name"], mc_version, e, HYBRID_SUPPORTED_DESC))
+        build = _pick_hybrid_build(builds)
+        if not build:
+            raise ServerError("%s 暂时没有 Minecraft %s 的可用构建，请换一个支持的版本：%s"
+                              % (core["core_name"], mc_version, HYBRID_SUPPORTED_DESC))
+        build_id = build.get("id")
+        loader_ver = _hybrid_loader_version(build, core["loader"])
+        sha = str(build.get("file_sha256") or "").strip() or None
+        dl_api_url = MOHIST_DOWNLOAD_URL.format(project=core["project"], mc=mc_version, build=build_id)
+        dl_url = _resolve_hybrid_download_url(dl_api_url)
+        _log_cb(log_cb, "%s 构建 #%s · %s %s · 下载混合核心…"
+                % (core["core_name"], build_id, core["loader_name"], loader_ver or "?"))
+        last = [0]
+
+        def on_bytes(done: int, total: int) -> None:
+            now = time.time()
+            if now - last[0] < 0.15 and done != total:
+                return
+            last[0] = now
+            pct = (done * 88.0 / total + 5) if total else 20.0
+            _progress_cb(progress_cb, min(94.0, pct),
+                         "下载 %s 混合核心 %s / %s" % (
+                             core["core_name"], _fmt_size(done),
+                             _fmt_size(total) if total else "未知"))
+
+        try:
+            _download_file(dl_url, server_dir / "server.jar", sha256=sha, on_bytes=on_bytes, timeout=60)
+        except ServerError:
+            if dl_url == dl_api_url:
+                raise
+            _download_file(dl_api_url, server_dir / "server.jar", sha256=sha, on_bytes=on_bytes, timeout=60)
+        try:
+            (server_dir / "plugins").mkdir(parents=True, exist_ok=True)
+            (server_dir / "mods").mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+        meta = {"kind": kind, "label": label, "mc_version": mc_version, "required_java": required_java,
+                "hybrid_core": core["project"], "hybrid_core_name": core["core_name"],
+                "hybrid_loader": core["loader"], "hybrid_loader_name": core["loader_name"],
+                "hybrid_build": build_id, "loader_version": loader_ver,
+                "hybrid_forge_version": str((build.get("loader") or {}).get("forge_version") or ""),
+                "hybrid_neoforge_version": str((build.get("loader") or {}).get("neoforge_version") or ""),
+                "launch": {"mode": "jar", "jar": "server.jar"},
+                "installed_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        _log_cb(log_cb, "混合核心已就绪：%s %s（%s）+ 内置插件；plugins/ 与 mods/ 会同时加载"
+                % (core["core_name"], loader_ver or "", core["loader_name"]))
     elif kind == "fabric":
         _progress_cb(progress_cb, 2, "正在查询 Fabric Loader 版本…")
         vj = None
@@ -604,7 +746,7 @@ def install_server(kind: str, mc_version: str, server_dir: Any, java_exe: Option
         raise ServerError("不支持的服务端类型：%s" % kind)
 
     _write_meta(server_dir, meta)
-    if kind == "paper":
+    if kind in ("paper", "hybrid"):
         installed_plugins = ensure_bundled_plugins(server_dir, log_cb=log_cb)
         if installed_plugins:
             _log_cb(log_cb, "已安装内置服务器插件：%s" % "、".join(installed_plugins))
@@ -614,7 +756,7 @@ def install_server(kind: str, mc_version: str, server_dir: Any, java_exe: Option
 
 
 def ensure_bundled_plugins(server_dir: Any, log_cb: Optional[Callable[[str], Any]] = None) -> List[str]:
-    """为 Paper 服务端补齐内置插件（已安装的插件保持原启用状态，不覆盖更新）。"""
+    """为 Paper / 混合服补齐内置插件（已安装的插件保持原启用状态，不覆盖更新）。"""
     try:
         import pymc_plugin_manager as pm  # type: ignore
     except Exception as e:
@@ -881,6 +1023,20 @@ def analyze_server_failure(text: str, java_major: Optional[int] = None,
         tips.append("网络连接失败：下载依赖库或资源时连不上服务器，请检查网络后重试。")
     if "unsupported" in low and "version" in low and "minecraft" in low:
         tips.append("服务端与 Minecraft 版本不匹配：请在「服务端」页确认版本号，然后重新下载/更新服务端。")
+    if any(x in low for x in ("modloadingexception", "mod loading has failed", "modloading has failed",
+                              "incompatible mods", "missing or unsupported", "mod file", "duplicate mod",
+                              "mod requires", "modresolutionexception", "failed to load mod")):
+        tips.append("MOD 加载失败或冲突：打开服务端 logs/latest.log 搜索 ModLoadingException / Missing or unsupported，"
+                    "找到报错里提到的 MOD 名称。确认 MOD 与混合核心的加载器一致（Mohist 用 Forge 1.20.1 等，Youer 用 NeoForge 1.21.1），"
+                    "补齐缺失的前置 MOD，并一次移除一半 MOD 逐步排查；把不兼容的 MOD 在启动器「插件 / MOD → 服务端 MOD」里停用。")
+    if any(x in low for x in ("unsupported api version", "error occurred while enabling", "invalid plugin",
+                              "unknown dependency", "could not load 'plugins/")):
+        tips.append("插件加载失败：日志指出了具体插件。混合核心对插件兼容性不如 Paper，请把报错插件在「插件 / MOD」里停用后重启；"
+                    "只想要完整 Paper 插件体验时请改用 Paper 插件服务端。")
+    if any(x in low for x in ("failed to download", "could not resolve", "library", "installer")) and any(
+            x in low for x in ("network is unreachable", "unknownhostexception", "connect timed out", "download")):
+        tips.append("混合核心首次启动需要下载 Forge/NeoForge 依赖库但网络失败：检查网络或代理后重试；"
+                    "也可以换一个网络再启动，首次成功启动后依赖库会保存在服务端目录 libraries/ 中。")
     if not tips:
         tail = [ln for ln in t.splitlines() if ln.strip()][-6:]
         tips.append("服务端提前退出。可查看下方最后几行日志定位问题：" + (" | ".join(tail) if tail else "（没有更多输出）"))
@@ -985,6 +1141,13 @@ class ServerProcess:
         with self._lock:
             if self.is_running():
                 return
+            # 混合服：确保 plugins / mods 目录都存在
+            try:
+                if str((self.meta or {}).get("kind") or "").lower() == "hybrid":
+                    (self.server_dir / "plugins").mkdir(parents=True, exist_ok=True)
+                    (self.server_dir / "mods").mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
             # 启动前自动从 GitHub 检查并更新已安装的 PythonMC 内置插件（不新增插件）
             try:
                 skip_gh = str(os.environ.get("PYMC_NO_GITHUB_AUTOUPDATE") or "").strip().lower()

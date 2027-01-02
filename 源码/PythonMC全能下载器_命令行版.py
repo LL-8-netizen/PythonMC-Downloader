@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.8.5.0"
+APP_VERSION = "1.8.6.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -4086,6 +4086,191 @@ def cli_plugins(base: Path) -> None:
                 print("[失败] " + friendly_error(e))
 
 
+def cli_server_mods(server_dir: Path) -> None:
+    """服务端 MOD 管理（混合服 mods 目录：Forge / NeoForge）。"""
+    if pluginmgr is None:
+        print("[失败] 插件管理模块加载失败。")
+        return
+    mdir = pluginmgr.mods_dir(server_dir, True)
+
+    def show_mods() -> List[Dict[str, Any]]:
+        rows = pluginmgr.list_installed_mods(server_dir)
+        if not rows:
+            print("  （mods 目录里还没有 MOD）")
+            return rows
+        for i, r in enumerate(rows, 1):
+            state = "已启用" if r.get("enabled") else "已停用"
+            if not r.get("valid"):
+                state = "无效"
+            print("  [%d] [%s] %s  v%s  %s  %s  (%s)" % (
+                i, state, r.get("name") or r.get("filename"), r.get("version") or "-",
+                r.get("loader") or "-", r.get("mod_id") or "-", pluginmgr._fmt_size(r.get("size"))))
+            if r.get("description"):
+                print("       介绍：" + str(r.get("description"))[:110])
+        return rows
+
+    def pick_mod(prompt: str) -> Optional[Dict[str, Any]]:
+        rows = show_mods()
+        if not rows:
+            return None
+        s = ask(prompt, "0").strip()
+        if not s or s == "0":
+            return None
+        for r in rows:
+            if s.lower() in (str(r.get("filename")).lower(), str(r.get("base_name")).lower()):
+                return r
+        try:
+            idx = int(s)
+            if 1 <= idx <= len(rows):
+                return rows[idx - 1]
+        except Exception:
+            pass
+        print("未找到对应 MOD。")
+        return None
+
+    while True:
+        print("\n服务端 MOD 管理（混合服 Forge / NeoForge）—— 目录：%s" % mdir)
+        print("  [1] 查看已安装 MOD 与冲突检查")
+        print("  [2] 启用 / 停用 MOD")
+        print("  [3] 删除 MOD")
+        print("  [4] 安装本地 MOD JAR")
+        print("  [5] 在线搜索并下载服务端 MOD（Modrinth）")
+        print("  [0] 返回主菜单")
+        sel = ask("请输入序号 [0-5]", "0").strip()
+        if sel == "0":
+            return
+        if sel == "1":
+            print("\n已安装服务端 MOD（%s）：" % mdir)
+            show_mods()
+            warns = pluginmgr.analyze_mod_conflicts(server_dir)
+            if warns:
+                print("\nMOD 检查发现：")
+                for w in warns:
+                    print("  ! " + w)
+            else:
+                print("\nMOD 检查：未发现重名 / 缺失前置 / 损坏 JAR 等明显问题。")
+        elif sel == "2":
+            row = pick_mod("输入要启用 / 停用的 MOD 序号或文件名（0 返回）")
+            if not row:
+                continue
+            try:
+                if row.get("enabled"):
+                    nm = pluginmgr.disable_mod(server_dir, row["filename"])
+                    print("[完成] 已停用：%s（%s）" % (row.get("name"), nm))
+                else:
+                    nm = pluginmgr.enable_mod(server_dir, row["filename"])
+                    print("[完成] 已启用：%s（%s）" % (row.get("name"), nm))
+            except Exception as e:
+                print("[失败] " + friendly_error(e))
+        elif sel == "3":
+            row = pick_mod("输入要删除的 MOD 序号或文件名（0 返回）")
+            if not row:
+                continue
+            if not ask_yes("确定删除 MOD「%s」（%s）？" % (row.get("name"), row.get("filename")), False):
+                print("已取消。")
+                continue
+            try:
+                print("[完成] 已删除 MOD 文件：%s" % pluginmgr.delete_mod(server_dir, row["filename"]))
+            except Exception as e:
+                print("[失败] " + friendly_error(e))
+        elif sel == "4":
+            p = ask("输入本地 MOD JAR 路径（可直接把文件拖进窗口）", "").strip().strip('"').strip("'")
+            if not p:
+                continue
+            try:
+                res = pluginmgr.install_server_mod_jar(server_dir, p, overwrite=True)
+                print("[完成] 已安装 MOD：%s v%s（%s → %s）" % (
+                    res.get("name"), res.get("version") or "?", res.get("loader") or "MOD", res.get("filename")))
+                if res.get("replaced"):
+                    print("       已替换旧版本文件：" + "、".join(res["replaced"]))
+            except Exception as e:
+                print("[失败] " + friendly_error(e))
+        elif sel == "5":
+            query = ask("MOD 关键词（英文更准确，留空=浏览热门）", "").strip()
+            print("混合服加载器： [1] 自动（Forge / NeoForge） [2] Forge [3] NeoForge")
+            lsel = ask("选择加载器", "1").strip()
+            loader = {"2": "forge", "3": "neoforge"}.get(lsel, "")
+            gv_in = ask("游戏版本（如 1.21.1 / 1.20.1，留空或 全部=不限）", "").strip()
+            gv = "" if gv_in.lower() in ("", "全部", "all", "*") else gv_in
+            print("排序： [1] 相关度 [2] 下载量 [3] 最近更新")
+            sort_sel = ask("选择排序", "2").strip()
+            index = {"1": "relevance", "2": "downloads", "3": "updated"}.get(sort_sel, "downloads")
+            print("\n正在搜索 Modrinth 服务端 MOD…")
+            try:
+                hits = pluginmgr.search_server_mods(query, gv, loader, 15, index)
+            except Exception as e:
+                print("[失败] " + friendly_error(e))
+                continue
+            if not hits:
+                print("没有搜索到 MOD，请换关键词或把游戏版本改为「全部」。")
+                continue
+            for i, h in enumerate(hits, 1):
+                print("  [%d] %s  ·  下载量 %s  ·  /%s" % (
+                    i, h.get("title"), pluginmgr._fmt_downloads(h.get("downloads")), h.get("slug")))
+                if h.get("description"):
+                    print("       " + str(h.get("description"))[:120])
+            ps = ask("输入序号选择 MOD（0 返回）", "0").strip()
+            try:
+                pidx = int(ps)
+            except Exception:
+                pidx = 0
+            if not (1 <= pidx <= len(hits)):
+                continue
+            hit = hits[pidx - 1]
+            print("\n正在获取「%s」的可用版本…" % hit.get("title"))
+            try:
+                versions = pluginmgr.get_server_mod_versions(str(hit.get("project_id") or hit.get("slug") or ""), gv, loader)
+            except Exception as e:
+                print("[失败] " + friendly_error(e))
+                continue
+            if not versions:
+                print("当前筛选条件下没有兼容的 Forge / NeoForge 版本，可把游戏版本改为「全部」再试。")
+                continue
+            for i, v in enumerate(versions[:25], 1):
+                f = pluginmgr.pick_server_mod_file(v) or {}
+                print("  [%d] %s  ·  %s  ·  %s  ·  %s  ·  %s" % (
+                    i, v.get("version_number") or v.get("name"), v.get("version_type") or "-",
+                    "/".join([x for x in (v.get("loaders") or []) if x in pluginmgr.SERVER_MOD_LOADERS]) or "-",
+                    pluginmgr._fmt_size(f.get("size")), str(v.get("date_published") or "")[:10]))
+                print("       文件：%s" % (f.get("filename") or "-"))
+            vs = ask("输入序号选择要下载的版本（0 返回）", "0").strip()
+            try:
+                vidx = int(vs)
+            except Exception:
+                vidx = 0
+            if not (1 <= vidx <= len(versions[:25])):
+                continue
+            v = versions[vidx - 1]
+            f = pluginmgr.pick_server_mod_file(v)
+            if not f or not f.get("url"):
+                print("该版本没有可下载的 MOD JAR 文件。")
+                continue
+            print("\n即将下载：%s  →  %s" % (f.get("filename"), mdir))
+            if not ask_yes("确认下载并安装该 MOD？", True):
+                print("已取消。")
+                continue
+            last_pct = [-1]
+
+            def on_prog(pct: float, text: str) -> None:
+                ipct = int(max(0.0, min(100.0, float(pct))))
+                if ipct != last_pct[0]:
+                    last_pct[0] = ipct
+                    print("\r下载进度：%3d%%  %s" % (ipct, str(text)[:60]), end="", flush=True)
+
+            try:
+                res = pluginmgr.download_server_mod(
+                    server_dir, str(f["url"]), str(f.get("filename") or "mod.jar"),
+                    sha512=str(f.get("sha512") or ""),
+                    version_label=str(v.get("version_number") or v.get("name") or ""),
+                    progress_cb=on_prog, log_cb=lambda line: None)
+                print()
+                print("[完成] 已安装 MOD：%s v%s（%s）· 重启服务端后生效" % (
+                    res.get("name"), res.get("version") or "", res.get("loader") or ""))
+            except Exception as e:
+                print()
+                print("[失败] " + friendly_error(e))
+
+
 def cli_main() -> int:
     args = [a.lower() for a in sys.argv[1:]]
     if "--selftest" in args:
@@ -4114,9 +4299,10 @@ def cli_main() -> int:
             print("  [6] 下载整合包（Modrinth .mrpack）")
             print("  [7] 删除已安装的 Minecraft 版本")
             print("  [8] 服务器插件管理（内置插件 / 启停 / 删除 / 在线下载）")
+            print("  [9] 服务端 MOD 管理（混合服 Forge / NeoForge · 启停 / 删除 / 在线下载）")
             print("  [0] 退出")
             try:
-                sel = input("请输入序号 [0-8]: ").strip()
+                sel = input("请输入序号 [0-9]: ").strip()
             except EOFError:
                 print()
                 break
@@ -4136,10 +4322,12 @@ def cli_main() -> int:
                 cli_delete_version(base)
             elif sel == "8":
                 cli_plugins(base)
+            elif sel == "9":
+                cli_server_mods(base)
             elif sel == "0":
                 break
             else:
-                print("输入无效，请输入 0-8。")
+                print("输入无效，请输入 0-9。")
     except KeyboardInterrupt:
         print("\n已中断，退出。")
     except EOFError:

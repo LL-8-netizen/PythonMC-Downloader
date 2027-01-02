@@ -26,8 +26,8 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-APP_VERSION_V15 = "1.8.5.0"
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.8.5.0"
+APP_VERSION_V15 = "1.8.6.0"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PythonMC-Downloader/1.8.6.0"
 
 # ---------------------------------------------------------------------------
 # 素材
@@ -1833,7 +1833,7 @@ def selftest_backend(verbose: bool = False) -> List[Tuple[str, bool]]:
         if verbose:
             print("  [%s] %s%s" % ("OK" if cond else "FAIL", name, (" - " + detail) if detail else ""))
 
-    add("version_format", APP_VERSION_V15 == "1.8.5.0")
+    add("version_format", APP_VERSION_V15 == "1.8.6.0")
     add("skin_catalog_expanded", len(BUILTIN_SKINS) >= 20)
     add("platforms", platform_label("windows") == "Windows" and platform_label("osx") == "macOS" and "Linux" in platform_label("linux"))
     add("jdk_formats", "zip" in jdk_format_label("windows").lower() and "tar.gz" in jdk_format_label("osx") and "tar.gz" in jdk_format_label("linux"))

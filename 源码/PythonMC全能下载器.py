@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 APP_NAME = "PythonMC 全能下载器"
-APP_VERSION = "1.8.5.0"
+APP_VERSION = "1.8.6.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 源码放在“源码”子目录时，默认下载目录仍然位于程序主目录下，而不是“源码\下载”；
@@ -3711,6 +3711,19 @@ class PythonMCApp:
         self._plugin_online_ready = False
         self._plugin_github_auto_checked = False
         self._plugin_github_busy = False
+        # v1.8.6.0 混合服服务端 MOD 管理
+        self.smod_query_var = tk.StringVar(value="")
+        self.smod_loader_var = tk.StringVar(value="自动（Forge/NeoForge）")
+        self.smod_gv_var = tk.StringVar(value="全部")
+        self.smod_sort_var = tk.StringVar(value="下载量")
+        self.smod_version_var = tk.StringVar(value="")
+        self.smod_hits: Dict[str, Dict[str, Any]] = {}
+        self.smod_versions_list: List[Dict[str, Any]] = []
+        self.smod_selected_version: Optional[Dict[str, Any]] = None
+        self.smod_current_project: Optional[Dict[str, Any]] = None
+        self.smod_search_token = 0
+        self.smod_versions_token = 0
+        self._smod_install_rows: Dict[str, Dict[str, Any]] = {}
         self.account_profile: Optional[Dict[str, Any]] = cfg.get("ms_profile") if isinstance(cfg.get("ms_profile"), dict) else None
         self._ms_login_cancel = threading.Event()
         self._ms_login_busy = False
@@ -4119,7 +4132,7 @@ class PythonMCApp:
         self.tab_plugins = tk.Frame(self.lan_settings_nb, bg=C["bg"], padx=0, pady=0)
         self.lan_settings_nb.add(self.tab_lan_share, text="  局域网共享  ")
         self.lan_settings_nb.add(self.tab_server, text="  联机服务端  ")
-        self.lan_settings_nb.add(self.tab_plugins, text="  服务器插件  ")
+        self.lan_settings_nb.add(self.tab_plugins, text="  插件 / MOD  ")
         self.lan_settings_nb.bind("<<NotebookTabChanged>>", lambda e: self._on_lan_settings_subtab_changed())
 
         # 「设置」：常规设置 + 皮肤设置合并
@@ -4951,6 +4964,10 @@ class PythonMCApp:
         self.plugin_results_tree.bind("<<TreeviewSelect>>", self._on_plugin_result_select)
         self.plugin_version_cb.bind("<<ComboboxSelected>>", lambda e: self._on_plugin_version_combo_changed())
         self.plugin_query_entry.bind("<Return>", self._on_plugin_search)
+        try:
+            self.smod_query_entry.bind("<Return>", self._on_smod_search)
+        except Exception:
+            pass
         self.plugin_gv_cb.bind("<<ComboboxSelected>>", lambda e: self._on_plugin_online_filter_changed())
         self.plugin_sort_cb.bind("<<ComboboxSelected>>", lambda e: self._on_plugin_online_filter_changed())
         self.plugin_right_nb.bind("<<NotebookTabChanged>>", lambda e: self._on_plugin_right_tab_changed())
@@ -5042,6 +5059,10 @@ class PythonMCApp:
             self._handle_plugin_versions(evt[1])
         elif kind == "plugin_refresh":
             self._handle_plugin_refresh_event()
+        elif kind == "smod_search":
+            self._handle_smod_search(evt[1])
+        elif kind == "smod_versions":
+            self._handle_smod_versions(evt[1])
         elif kind == "plugin_github_update":
             self._handle_plugin_github_result(evt[1])
         elif kind == "plugin_github_auto":
@@ -8822,14 +8843,28 @@ class PythonMCApp:
     def _update_server_meta_hint(self) -> None:
         label = self._server_kind_label()
         desc = ""
+        kind = self._selected_server_kind()
+        mc = self.server_version_var.get().strip() if hasattr(self, "server_version_var") else ""
         if srvmgr is not None:
             info = srvmgr.SERVER_KIND_BY_LABEL.get(label)
             if info:
                 desc = info.get("desc") or ""
-        mc = self.server_version_var.get().strip() if hasattr(self, "server_version_var") else ""
+        desc_color = C["dim"]
+        if kind == "hybrid" and srvmgr is not None:
+            core = srvmgr.hybrid_core_info(mc)
+            if core:
+                desc = ("混合服：Bukkit / Spigot / Paper 插件放进 plugins/，%s MOD 放进 mods/，两类可同时加载。"
+                        "当前 Minecraft %s 将使用 %s（%s）混合核心。"
+                        % (core.get("loader_name") or "", mc, core.get("core_name") or "",
+                           core.get("loader_name") or ""))
+                desc_color = C["green"]
+            else:
+                desc = ("混合服当前不支持 Minecraft %s；已支持版本：%s。请把右上角 Minecraft 版本改成支持的版本，"
+                        "或改选 Paper 插件服务端。" % (mc or "未选择", srvmgr.HYBRID_SUPPORTED_DESC))
+                desc_color = C["red"]
         req = self._estimate_server_java(mc)
         try:
-            self.lbl_server_kind_desc.configure(text="服务端说明：" + (desc or "请选择服务端类型"))
+            self.lbl_server_kind_desc.configure(text="服务端说明：" + (desc or "请选择服务端类型"), fg=desc_color)
         except Exception:
             pass
         meta = {}
@@ -8848,8 +8883,11 @@ class PythonMCApp:
             pass
         try:
             if self._server_installed_matches():
+                extra = ""
+                if kind == "hybrid" and meta:
+                    extra = "（%s %s）" % (meta.get("hybrid_core_name") or "", meta.get("loader_version") or "")
                 self.lbl_server_install_state.configure(
-                    text="已安装匹配的服务端：%s · Minecraft %s（可直接开启；重新点击「下载 / 更新服务端」可覆盖更新）" % (label, mc),
+                    text="已安装匹配的服务端：%s%s · Minecraft %s（可直接开启；重新点击「下载 / 更新服务端」可覆盖更新）" % (label, extra, mc),
                     fg=C["green"])
             else:
                 self.lbl_server_install_state.configure(
@@ -8863,6 +8901,19 @@ class PythonMCApp:
         self._save_config()
         self._update_server_ui()
         self._append_log("INFO", "服务端类型已切换为：%s" % self._server_kind_label())
+        if self._selected_server_kind() == "hybrid" and srvmgr is not None:
+            mc = self.server_version_var.get().strip() if hasattr(self, "server_version_var") else ""
+            core = srvmgr.hybrid_core_info(mc)
+            if core:
+                self._append_log("INFO", "混合服将使用 %s %s 核心：插件放 plugins/，MOD 放 mods/，可同时加载。"
+                                 % (core.get("core_name") or "", core.get("loader_name") or ""))
+            else:
+                msg = srvmgr.hybrid_unsupported_message(mc)
+                self._append_log("WARN", msg.replace("\n", " "))
+                if not self.no_popup:
+                    messagebox.showwarning("混合服版本提示", msg, parent=self.root)
+        if hasattr(self, "plugin_installed_tree"):
+            self._refresh_plugin_tab()
 
     def _on_server_version_changed(self, _e=None) -> None:
         self._server_version_user_set = True
@@ -9025,7 +9076,7 @@ class PythonMCApp:
         self.make_button(b2, "检测服务器", self._on_server_diagnose, font_size=8, padx=7, pady=4).pack(side="left", padx=(0, 4))
         self.make_button(b2, "打开服务端目录", self._on_server_open_dir, font_size=8, padx=7, pady=4).pack(side="left")
 
-        tk.Label(status, text="「服务端」是真正的 Minecraft 联机服务器（开服后其他玩家可以在游戏「多人游戏 → 添加服务器」里输入上面的地址加入），不是「局域网」页的网页文件下载服务。首次点击「开启服务端」会自动按所选类型和版本下载/安装服务端（原版约 50MB，Fabric / Forge 会下载依赖库），写入 eula.txt、server.properties 和 ops.json 后后台运行。开服电脑上的玩家（启动页当前玩家名）会自动设为 4 级管理员（OP）。",
+        tk.Label(status, text="「服务端」是真正的 Minecraft 联机服务器（开服后其他玩家可以在游戏「多人游戏 → 添加服务器」里输入上面的地址加入），不是「局域网」页的网页文件下载服务。首次点击「开启服务端」会自动按所选类型和版本下载/安装服务端（原版约 50MB，Fabric / Forge / 混合服会下载核心与依赖库），写入 eula.txt、server.properties 和 ops.json 后后台运行。开服电脑上的玩家（启动页当前玩家名）会自动设为 4 级管理员（OP）。想同时装插件和 MOD，请选择「混合服（插件 + MOD）」：1.20.1 / 1.19.2 / 1.18.2 / 1.16.5 / 1.12.2 使用 Mohist（Forge），1.21.1 使用 Youer（NeoForge），在「插件 / MOD」页分别管理 plugins 和 mods 文件夹。",
                  font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left", wraplength=980).pack(fill="x", padx=16, pady=(0, 10))
 
         # ---- 服务端配置卡片 ----
@@ -9830,7 +9881,7 @@ class PythonMCApp:
         tin.pack(fill="x", padx=14, pady=8)
         tleft = tk.Frame(tin, bg=C["panel"])
         tleft.pack(side="left", fill="x", expand=True)
-        tk.Label(tleft, text="服务器插件管理", font=(FONT_FAMILY, 12, "bold"), fg=C["text"], bg=C["panel"]).pack(anchor="w")
+        tk.Label(tleft, text="服务器插件 / MOD 管理", font=(FONT_FAMILY, 12, "bold"), fg=C["text"], bg=C["panel"]).pack(anchor="w")
         self.lbl_plugin_target = tk.Label(tleft, text="", font=(FONT_FAMILY, 8), fg=C["muted"], bg=C["panel"],
                                           anchor="w", justify="left", wraplength=900)
         self.lbl_plugin_target.pack(anchor="w", pady=(1, 0))
@@ -9839,9 +9890,10 @@ class PythonMCApp:
         self.lbl_plugin_kind_hint.pack(anchor="w", pady=(1, 0))
         tbtns = tk.Frame(tin, bg=C["panel"])
         tbtns.pack(side="right", anchor="n")
-        self.make_button(tbtns, "刷新插件列表", self._refresh_plugin_tab, font_size=9, padx=9, pady=4).pack(side="left", padx=(0, 6))
-        self.make_button(tbtns, "打开插件目录", self._on_plugin_open_dir, font_size=9, padx=9, pady=4).pack(side="left", padx=(0, 6))
-        self.btn_plugin_github_open = self.make_button(tbtns, "GitHub 插件仓库", self._on_plugin_github_open, font_size=9, padx=9, pady=4)
+        self.make_button(tbtns, "刷新列表", self._refresh_plugin_tab, font_size=9, padx=7, pady=4).pack(side="left", padx=(0, 5))
+        self.make_button(tbtns, "打开插件目录", self._on_plugin_open_dir, font_size=9, padx=7, pady=4).pack(side="left", padx=(0, 5))
+        self.make_button(tbtns, "打开 MOD 目录", self._on_smod_open_dir, font_size=9, padx=7, pady=4).pack(side="left", padx=(0, 5))
+        self.btn_plugin_github_open = self.make_button(tbtns, "GitHub 插件仓库", self._on_plugin_github_open, font_size=9, padx=7, pady=4)
         self.btn_plugin_github_open.pack(side="left")
         self._register_action_btn(self.btn_plugin_github_open)
 
@@ -10033,6 +10085,116 @@ class PythonMCApp:
         self.btn_plugin_download.pack(side="right")
         self._register_action_btn(self.btn_plugin_download)
 
+        # ---- 服务端 MOD（混合服 mods 目录） ----
+        self.smod_tab = tk.Frame(self.plugin_right_nb, bg=C["panel"], padx=10, pady=8)
+        self.plugin_right_nb.add(self.smod_tab, text="  服务端 MOD  ")
+        self.smod_tab.grid_columnconfigure(0, weight=1)
+        self.smod_tab.grid_rowconfigure(0, weight=1)
+        self.smod_sub_nb = ttk.Notebook(self.smod_tab)
+        self.smod_sub_nb.grid(row=0, column=0, sticky="nsew")
+        self.tab_smod_installed = tk.Frame(self.smod_sub_nb, bg=C["panel"], padx=8, pady=8)
+        self.tab_smod_online = tk.Frame(self.smod_sub_nb, bg=C["panel"], padx=8, pady=8)
+        self.smod_sub_nb.add(self.tab_smod_installed, text="  已安装 MOD  ")
+        self.smod_sub_nb.add(self.tab_smod_online, text="  在线下载 MOD  ")
+
+        mi = self.tab_smod_installed
+        mi.grid_columnconfigure(0, weight=1)
+        mi.grid_rowconfigure(2, weight=1)
+        tk.Label(mi, text="已安装服务端 MOD（server_dir/mods）", font=(FONT_FAMILY, 10, "bold"),
+                 fg=C["text"], bg=C["panel"], anchor="w").grid(row=0, column=0, sticky="ew")
+        tk.Label(mi, text="混合服同时读取 plugins/ 插件和 mods/ MOD；.disabled 文件不会加载，修改后重启服务端生效。",
+                 font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w", justify="left",
+                 wraplength=560).grid(row=1, column=0, sticky="ew", pady=(1, 4))
+        mwrap = tk.Frame(mi, bg=C["panel"])
+        mwrap.grid(row=2, column=0, sticky="nsew", pady=(0, 4))
+        self.smod_installed_tree = ttk.Treeview(mwrap, columns=("state", "name", "version", "loader", "size"),
+                                               show="headings", style="Dark.Treeview",
+                                               selectmode="browse", height=4)
+        self.smod_installed_tree.heading("state", text="状态", anchor="w")
+        self.smod_installed_tree.column("state", width=56, minwidth=48, stretch=False, anchor="w")
+        self.smod_installed_tree.heading("name", text="MOD 名称", anchor="w")
+        self.smod_installed_tree.column("name", width=190, minwidth=120, stretch=True, anchor="w")
+        self.smod_installed_tree.heading("version", text="版本", anchor="w")
+        self.smod_installed_tree.column("version", width=68, minwidth=52, stretch=False, anchor="w")
+        self.smod_installed_tree.heading("loader", text="加载器", anchor="w")
+        self.smod_installed_tree.column("loader", width=64, minwidth=52, stretch=False, anchor="w")
+        self.smod_installed_tree.heading("size", text="大小", anchor="e")
+        self.smod_installed_tree.column("size", width=62, minwidth=52, stretch=False, anchor="e")
+        msb = ttk.Scrollbar(mwrap, orient="vertical", command=self.smod_installed_tree.yview,
+                            style="Dark.Vertical.TScrollbar")
+        self.smod_installed_tree.configure(yscrollcommand=msb.set)
+        self.smod_installed_tree.pack(side="left", fill="both", expand=True)
+        msb.pack(side="right", fill="y")
+        self.smod_installed_tree.bind("<<TreeviewSelect>>", self._on_smod_select)
+        self.smod_detail = tk.Label(mi, text="尚未选择 MOD。", font=(FONT_FAMILY, 8), fg=C["muted"],
+                                       bg=C["panel"], anchor="w", justify="left", wraplength=540, height=2)
+        self.smod_detail.grid(row=3, column=0, sticky="ew", pady=(0, 5))
+        mbar = tk.Frame(mi, bg=C["panel"])
+        mbar.grid(row=4, column=0, sticky="ew")
+        for _col in range(4):
+            mbar.grid_columnconfigure(_col, weight=1, uniform="mbtn")
+        self.btn_smod_toggle = self.make_button(mbar, "启用 / 停用", self._on_smod_toggle, font_size=8, padx=5, pady=5)
+        self.btn_smod_toggle.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        self.btn_smod_delete = self.make_button(mbar, "删除选中", self._on_smod_delete, font_size=8, padx=5, pady=5)
+        self.btn_smod_delete.grid(row=0, column=1, sticky="ew", padx=3)
+        self.btn_smod_install_local = self.make_button(mbar, "安装本地 MOD", self._on_smod_install_local,
+                                                      font_size=8, padx=5, pady=5)
+        self.btn_smod_install_local.grid(row=0, column=2, sticky="ew", padx=3)
+        self.btn_smod_refresh = self.make_button(mbar, "刷新 MOD 列表", self._refresh_plugin_tab,
+                                                font_size=8, padx=5, pady=5)
+        self.btn_smod_refresh.grid(row=0, column=3, sticky="ew", padx=(3, 0))
+        for _b in (self.btn_smod_toggle, self.btn_smod_delete, self.btn_smod_install_local, self.btn_smod_refresh):
+            self._register_action_btn(_b)
+
+        mo = self.tab_smod_online
+        mo.grid_columnconfigure(0, weight=1)
+        mo.grid_rowconfigure(1, weight=1)
+        msr = tk.Frame(mo, bg=C["panel"])
+        msr.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        msr.grid_columnconfigure(0, weight=1)
+        self.smod_query_entry = ui_entry(msr, self.smod_query_var, width=12)
+        self.smod_query_entry.grid(row=0, column=0, sticky="ew", padx=(0, 4), ipady=3)
+        self.smod_loader_cb = ui_combo(msr, self.smod_loader_var, ["自动（Forge/NeoForge）", "Forge", "NeoForge"],
+                                      width=13, state="readonly")
+        self.smod_loader_cb.grid(row=0, column=1, sticky="ew", padx=(0, 4))
+        self.smod_gv_cb = ui_combo(msr, self.smod_gv_var, ["全部", "1.21.1", "1.20.1", "1.19.2", "1.18.2", "1.16.5", "1.12.2"],
+                                  width=6, state="normal")
+        self.smod_gv_cb.grid(row=0, column=2, sticky="ew", padx=(0, 4))
+        self.btn_smod_search = self.make_button(msr, "搜索 MOD", self._on_smod_search, kind="accent",
+                                               font_size=9, padx=8, pady=4)
+        self.btn_smod_search.grid(row=0, column=3, sticky="e")
+        self._register_action_btn(self.btn_smod_search)
+
+        mrw = tk.Frame(mo, bg=C["panel"])
+        mrw.grid(row=1, column=0, sticky="nsew", pady=(0, 3))
+        self.smod_results_tree = ttk.Treeview(mrw, columns=("downloads",), show="tree headings",
+                                             style="Dark.Treeview", selectmode="browse", height=3)
+        self.smod_results_tree.heading("#0", text="MOD 名称（Modrinth · Forge / NeoForge）", anchor="w")
+        self.smod_results_tree.column("#0", width=310, minwidth=160, stretch=True, anchor="w")
+        self.smod_results_tree.heading("downloads", text="下载量", anchor="e")
+        self.smod_results_tree.column("downloads", width=64, minwidth=52, stretch=False, anchor="e")
+        mrsb = ttk.Scrollbar(mrw, orient="vertical", command=self.smod_results_tree.yview,
+                             style="Dark.Vertical.TScrollbar")
+        self.smod_results_tree.configure(yscrollcommand=mrsb.set)
+        self.smod_results_tree.pack(side="left", fill="both", expand=True)
+        mrsb.pack(side="right", fill="y")
+        self.smod_results_tree.bind("<<TreeviewSelect>>", self._on_smod_result_select)
+
+        self.smod_ver_hint = tk.Label(mo, text="输入关键词和版本后点「搜索 MOD」，再选择对应 Forge / NeoForge 版本下载安装。",
+                                         font=(FONT_FAMILY, 8), fg=C["dim"], bg=C["panel"], anchor="w",
+                                         justify="left", wraplength=540, height=2)
+        self.smod_ver_hint.grid(row=2, column=0, sticky="ew", pady=(0, 3))
+        mobar = tk.Frame(mo, bg=C["panel"])
+        mobar.grid(row=3, column=0, sticky="ew")
+        tk.Label(mobar, text="下载版本", font=(FONT_FAMILY, 8, "bold"), fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.smod_version_cb = ui_combo(mobar, self.smod_version_var, [], width=24, state="readonly")
+        self.smod_version_cb.pack(side="left", fill="x", expand=True, padx=(5, 5))
+        self.smod_version_cb.bind("<<ComboboxSelected>>", self._on_smod_version_combo_changed)
+        self.btn_smod_download = self.make_button(mobar, "下载并安装 MOD", self._on_smod_download,
+                                                 kind="accent", font_size=8, padx=8, pady=4)
+        self.btn_smod_download.pack(side="right")
+        self._register_action_btn(self.btn_smod_download)
+
     def _plugin_server_dir(self) -> Path:
         try:
             return self._server_dir_path()
@@ -10061,7 +10223,7 @@ class PythonMCApp:
             kind = self._selected_server_kind()
         except Exception:
             kind = "vanilla"
-        return kind == "paper"
+        return kind in ("paper", "hybrid")
 
     def _plugin_selected_filename(self) -> str:
         try:
@@ -10092,23 +10254,32 @@ class PythonMCApp:
             return
         server_dir = self._plugin_server_dir()
         pdir = pluginmgr.plugins_dir(server_dir, create=False)
+        mdir = pluginmgr.mods_dir(server_dir, create=False)
         kind_label = self._server_kind_label()
         try:
             self.lbl_plugin_target.configure(
-                text="服务端目录：%s    插件目录：%s" % (self._plugin_short_path(server_dir, 42),
-                                                  self._plugin_short_path(pdir, 42)))
+                text="服务端目录：%s    插件目录：%s    MOD 目录：%s" % (
+                    self._plugin_short_path(server_dir, 30),
+                    self._plugin_short_path(pdir, 26),
+                    self._plugin_short_path(mdir, 26)))
         except Exception:
             pass
         if self._plugin_is_plugin_server():
             try:
-                self.lbl_plugin_kind_hint.configure(text="服务端类型：%s（支持 Bukkit / Spigot / Paper 插件）" % kind_label,
-                                                    fg=C["green"])
+                if self._selected_server_kind() == "hybrid":
+                    core = srvmgr.hybrid_core_info(self.server_version_var.get().strip()) if srvmgr is not None else None
+                    core_txt = ("%s %s" % (core.get("core_name"), core.get("loader_name"))) if core else "Forge / NeoForge"
+                    txt = ("服务端类型：%s（%s 混合核心：Bukkit/Spigot/Paper 插件放 plugins/，MOD 放 mods/，两类同时加载）"
+                           % (kind_label, core_txt))
+                else:
+                    txt = "服务端类型：%s（支持 Bukkit / Spigot / Paper 插件）" % kind_label
+                self.lbl_plugin_kind_hint.configure(text=txt, fg=C["green"])
             except Exception:
                 pass
         else:
             try:
                 self.lbl_plugin_kind_hint.configure(
-                    text="当前服务端类型为「%s」，不加载 Bukkit 系插件；请到「联机服务端」切换为 Paper 插件服务端。"
+                    text="当前服务端类型为「%s」，不加载 Bukkit 系插件也不加载混合服 MOD；请到「联机服务端」切换为「混合服（插件 + MOD）」或 Paper。"
                          % kind_label, fg=C["yellow"])
             except Exception:
                 pass
@@ -10140,13 +10311,15 @@ class PythonMCApp:
                     self.lbl_plugin_detail.configure(text="当前服务端还没有安装插件。可在右侧「内置插件」一键安装，或在「在线下载」搜索插件。")
                 except Exception:
                     pass
-            warns = pluginmgr.analyze_plugin_conflicts(server_dir)
+            warns = pluginmgr.analyze_plugin_conflicts(server_dir) + pluginmgr.analyze_mod_conflicts(server_dir)
             if warns:
-                self.lbl_plugin_conflicts.configure(text="插件检查：" + "；".join(warns), fg=C["yellow"])
+                self.lbl_plugin_conflicts.configure(text="检查：" + "；".join(warns), fg=C["yellow"])
             else:
                 self.lbl_plugin_conflicts.configure(text="")
         except Exception as e:
             self._append_log("ERROR", "读取已安装插件失败：%s" % friendly_error(e))
+        # 服务端 MOD 列表
+        self._refresh_smod_installed(server_dir)
         # 内置插件列表
         try:
             old_b = self._plugin_selected_builtin_id()
@@ -10714,6 +10887,379 @@ class PythonMCApp:
 
     def _handle_plugin_refresh_event(self) -> None:
         self._refresh_plugin_tab()
+
+    # ------------------------------------------------------------------ 服务端 MOD 管理
+    def _smod_selected_filename(self) -> str:
+        try:
+            sel = self.smod_installed_tree.selection()
+            return str(sel[0]) if sel else ""
+        except Exception:
+            return ""
+
+    def _on_smod_open_dir(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        try:
+            d = pluginmgr.mods_dir(self._plugin_server_dir(), True)
+        except Exception as e:
+            self._append_log("ERROR", "无法创建 MOD 目录：%s" % friendly_error(e))
+            return
+        self._open_dir_path(str(d))
+
+    def _refresh_smod_installed(self, server_dir: Any = None) -> None:
+        if pluginmgr is None or not hasattr(self, "smod_installed_tree"):
+            return
+        try:
+            sd = server_dir if server_dir is not None else self._plugin_server_dir()
+            old_sel = self._smod_selected_filename()
+            self.smod_installed_tree.delete(*self.smod_installed_tree.get_children())
+            self._smod_install_rows = {}
+            rows = pluginmgr.list_installed_mods(sd)
+            for r in rows:
+                fn = r["filename"]
+                self._smod_install_rows[fn] = r
+                state = "已启用" if r.get("enabled") else "已停用"
+                if not r.get("valid"):
+                    state = "无效"
+                self.smod_installed_tree.insert("", "end", iid=fn, values=(
+                    state, r.get("name") or fn, r.get("version") or "-",
+                    r.get("loader") or "-", pluginmgr._fmt_size(r.get("size"))))
+            if rows:
+                pick = old_sel if old_sel in self._smod_install_rows else rows[0]["filename"]
+                self.smod_installed_tree.selection_set(pick)
+                self._on_smod_select()
+            else:
+                self.smod_detail.configure(
+                    text="mods 目录里还没有 MOD。混合服可以同时加载 plugins/ 里的插件和 mods/ 里的 Forge/NeoForge MOD；可在右侧「在线下载 MOD」搜索安装，或点击下方「安装本地 MOD」。")
+        except Exception as e:
+            self._append_log("ERROR", "读取服务端 MOD 列表失败：%s" % friendly_error(e))
+
+    def _on_smod_select(self, _e=None) -> None:
+        fn = self._smod_selected_filename()
+        row = self._smod_install_rows.get(fn)
+        if not row:
+            return
+        state = "已启用" if row.get("enabled") else "已停用"
+        if not row.get("valid"):
+            state = "无效"
+        lines = ["%s  v%s  ·  %s  ·  %s" % (
+            row.get("name") or fn, row.get("version") or "未知", row.get("loader") or "未知加载器", state)]
+        if row.get("author"):
+            lines.append("作者：" + str(row.get("author"))[:60])
+        desc = str(row.get("description") or "").strip()
+        if desc:
+            lines.append("介绍：" + (desc[:84] + "…" if len(desc) > 84 else desc))
+        lines.append("文件：%s  ·  modId：%s" % (fn, row.get("mod_id") or "-"))
+        try:
+            self.smod_detail.configure(text="\n".join(lines[:4]))
+        except Exception:
+            pass
+
+    def _smod_after_change(self, msg: str, level: str = "OK") -> None:
+        self._append_log(level, msg)
+        self._refresh_plugin_tab()
+        srv = getattr(self, "mc_server", None)
+        if srv is not None and srv.is_running():
+            self._append_log("INFO", "服务端正在运行：重启服务端后 MOD 变更才会生效。")
+        if self._selected_server_kind() != "hybrid":
+            self._append_log("INFO", "当前服务端类型不是「混合服（插件 + MOD）」，mods 里的文件暂时不会被加载；切换为混合服后才会生效。")
+
+    def _on_smod_toggle(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        fn = self._smod_selected_filename()
+        if not fn:
+            self._append_log("WARN", "请先在「已安装 MOD」列表选择一个 MOD。")
+            return
+        row = self._smod_install_rows.get(fn) or {}
+        try:
+            if row.get("enabled"):
+                new_name = pluginmgr.disable_mod(self._plugin_server_dir(), fn)
+                self._smod_after_change("已停用 MOD：%s（文件重命名为 %s）" % (row.get("name") or fn, new_name))
+            else:
+                new_name = pluginmgr.enable_mod(self._plugin_server_dir(), fn)
+                self._smod_after_change("已启用 MOD：%s（文件重命名为 %s）" % (row.get("name") or fn, new_name))
+        except Exception as e:
+            self._append_log("ERROR", "切换 MOD 启用状态失败：%s" % friendly_error(e))
+            if not self.no_popup:
+                messagebox.showerror("MOD 管理", friendly_error(e), parent=self.root)
+
+    def _on_smod_delete(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        fn = self._smod_selected_filename()
+        if not fn:
+            self._append_log("WARN", "请先在「已安装 MOD」列表选择一个 MOD。")
+            return
+        row = self._smod_install_rows.get(fn) or {}
+        if not self.no_popup:
+            if not messagebox.askyesno("删除 MOD", "确定要从服务端删除 MOD「%s」吗？\n文件：%s\n删除后需要重启服务端生效。"
+                                       % (row.get("name") or fn, fn), parent=self.root):
+                return
+        try:
+            deleted = pluginmgr.delete_mod(self._plugin_server_dir(), fn)
+            self._smod_after_change("已删除 MOD 文件：%s" % deleted)
+        except Exception as e:
+            self._append_log("ERROR", "删除 MOD 失败：%s" % friendly_error(e))
+            if not self.no_popup:
+                messagebox.showerror("MOD 管理", friendly_error(e), parent=self.root)
+
+    def _on_smod_install_local(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        cur = str(pluginmgr.mods_dir(self._plugin_server_dir(), True))
+        chosen = filedialog.askopenfilename(
+            title="选择要安装的服务端 MOD JAR（Forge / NeoForge）",
+            initialdir=cur if os.path.isdir(cur) else str(APP_HOME_DIR), parent=self.root,
+            filetypes=[("Minecraft MOD", "*.jar"), ("所有文件", "*.*")])
+        if not chosen:
+            return
+        try:
+            res = pluginmgr.install_server_mod_jar(self._plugin_server_dir(), chosen, overwrite=True)
+            extra = ""
+            if res.get("replaced"):
+                extra = "，已替换旧版本：" + "、".join(res["replaced"])
+            self._smod_after_change("已安装本地 MOD：%s v%s（%s）%s" % (
+                res.get("name"), res.get("version") or "?", res.get("loader") or "MOD", extra))
+        except Exception as e:
+            self._append_log("ERROR", "安装本地 MOD 失败：%s" % friendly_error(e))
+            if not self.no_popup:
+                messagebox.showerror("MOD 管理", friendly_error(e), parent=self.root)
+
+    def _smod_loader_code(self) -> str:
+        txt = self.smod_loader_var.get().strip()
+        if txt == "Forge":
+            return "forge"
+        if txt == "NeoForge":
+            return "neoforge"
+        return ""
+
+    def _on_smod_search(self, _e=None) -> None:
+        if not self._plugin_require_backend():
+            return
+        self.smod_search_token += 1
+        token = self.smod_search_token
+        self.smod_versions_token += 1
+        self.smod_versions_list = []
+        self.smod_selected_version = None
+        self.smod_current_project = None
+        query = self.smod_query_var.get().strip()
+        gv = self.smod_gv_var.get().strip() or "全部"
+        ld = self._smod_loader_code()
+        index = {"下载量": "downloads", "相关度": "relevance", "最近更新": "updated"}.get(
+            self.smod_sort_var.get().strip(), "downloads")
+        try:
+            self.smod_results_tree.delete(*self.smod_results_tree.get_children())
+            self.smod_hits = {}
+            self.smod_version_cb["values"] = []
+            self.smod_version_var.set("")
+            self.smod_ver_hint.configure(text="正在搜索 Modrinth 的 Forge / NeoForge 服务端 MOD…")
+        except Exception:
+            pass
+
+        def worker() -> None:
+            try:
+                hits = pluginmgr.search_server_mods(query=query, mc_version=gv, loader=ld, limit=15, index=index)
+                self.queue.put(("smod_search", {"token": token, "ok": True, "hits": hits, "gv": gv, "loader": ld}))
+            except Exception as e:
+                self.queue.put(("smod_search", {"token": token, "ok": False, "error": friendly_error(e),
+                                               "hits": [], "gv": gv, "loader": ld}))
+
+        threading.Thread(target=worker, name="pymc-mod-search", daemon=True).start()
+
+    def _handle_smod_search(self, evt: Dict[str, Any]) -> None:
+        if int(evt.get("token") or 0) != self.smod_search_token:
+            return
+        if not evt.get("ok"):
+            err = str(evt.get("error") or "搜索 MOD 失败")
+            self._append_log("WARN", "搜索服务端 MOD 失败：%s" % err)
+            try:
+                self.smod_ver_hint.configure(text="搜索 MOD 失败：%s\n请检查网络后重试；也可以切换到「已安装 MOD」使用本地安装。" % err)
+            except Exception:
+                pass
+            return
+        hits = list(evt.get("hits") or [])
+        self.smod_hits = {}
+        try:
+            self.smod_results_tree.delete(*self.smod_results_tree.get_children())
+            for h in hits:
+                pid = str(h.get("project_id") or h.get("slug") or "")
+                if not pid:
+                    continue
+                self.smod_hits[pid] = h
+                title = str(h.get("title") or h.get("slug") or pid)
+                author = str(h.get("author") or "").strip()
+                label = title + (("  ·  " + author) if author else "")
+                self.smod_results_tree.insert("", "end", iid=pid, text=label,
+                                             values=("%.1f 万" % (h.get("downloads", 0) / 10000.0)
+                                                     if h.get("downloads", 0) >= 10000 else str(h.get("downloads") or 0),))
+            if hits and self.smod_hits:
+                first = next(iter(self.smod_hits))
+                self.smod_results_tree.selection_set(first)
+                self._on_smod_result_select()
+            else:
+                gv = str(evt.get("gv") or "全部")
+                self.smod_ver_hint.configure(
+                    text="没有找到匹配的 MOD。可以换关键词、把游戏版本改为「全部」，或加载器改为「自动（Forge/NeoForge）」再试；"
+                         "当前筛选版本：%s。" % gv)
+        except Exception as e:
+            self._append_log("ERROR", "显示 MOD 搜索结果失败：%s" % friendly_error(e))
+
+    def _on_smod_result_select(self, _e=None) -> None:
+        if pluginmgr is None:
+            return
+        try:
+            sel = self.smod_results_tree.selection()
+            pid = str(sel[0]) if sel else ""
+        except Exception:
+            pid = ""
+        hit = self.smod_hits.get(pid)
+        if not hit:
+            return
+        self.smod_current_project = hit
+        self.smod_versions_token += 1
+        token = self.smod_versions_token
+        self.smod_versions_list = []
+        self.smod_selected_version = None
+        self.smod_version_var.set("")
+        gv = self.smod_gv_var.get().strip() or "全部"
+        ld = self._smod_loader_code()
+        title = str(hit.get("title") or pid)
+        desc = str(hit.get("description") or "")
+        try:
+            self.smod_version_cb["values"] = []
+            self.smod_ver_hint.configure(text=("正在获取「%s」的 Forge / NeoForge 版本…\n" % title) + desc[:120])
+        except Exception:
+            pass
+
+        def worker() -> None:
+            try:
+                versions = pluginmgr.get_server_mod_versions(pid, gv, ld)
+                self.queue.put(("smod_versions", {"token": token, "ok": True, "project_id": pid,
+                                                 "versions": versions, "gv": gv}))
+            except Exception as e:
+                self.queue.put(("smod_versions", {"token": token, "ok": False, "project_id": pid,
+                                                 "error": friendly_error(e), "versions": [], "gv": gv}))
+
+        threading.Thread(target=worker, name="pymc-mod-versions", daemon=True).start()
+
+    def _handle_smod_versions(self, evt: Dict[str, Any]) -> None:
+        if int(evt.get("token") or 0) != self.smod_versions_token:
+            return
+        cur = self.smod_current_project or {}
+        if str(evt.get("project_id") or "") != str(cur.get("project_id") or cur.get("slug") or ""):
+            return
+        if not evt.get("ok"):
+            err = str(evt.get("error") or "获取 MOD 版本失败")
+            try:
+                self.smod_ver_hint.configure(text="获取 MOD 版本失败：%s\n%s" % (err, cur.get("description") or ""))
+            except Exception:
+                pass
+            self._append_log("WARN", "获取服务端 MOD 版本失败：%s" % err)
+            return
+        self.smod_versions_list = list(evt.get("versions") or [])[:40]
+        self.smod_selected_version = None
+        try:
+            labels = []
+            for v in self.smod_versions_list:
+                dt = str(v.get("date_published") or "")[:10]
+                loaders = "/".join([x for x in (v.get("loaders") or []) if x in pluginmgr.SERVER_MOD_LOADERS][:2])
+                f = pluginmgr.pick_server_mod_file(v) or {}
+                size = pluginmgr._fmt_size(f.get("size"))
+                label = str(v.get("version_number") or v.get("name") or "版本")
+                labels.append("%s  ·  %s  ·  %s  ·  %s" % (label, loaders or "forge/neoforge", size, dt))
+            self.smod_version_cb["values"] = labels
+            if self.smod_versions_list:
+                self.smod_version_cb.current(0)
+                self._on_smod_version_combo_changed()
+            else:
+                self.smod_version_var.set("")
+                gv = str(evt.get("gv") or "全部")
+                self.smod_ver_hint.configure(
+                    text="当前筛选条件下没有匹配的 MOD 版本（版本筛选：%s）。\n"
+                         "混合服 Forge 请选 1.20.1 / 1.19.2 / 1.18.2 / 1.16.5 / 1.12.2，NeoForge 请选 1.21.1；"
+                         "或者把版本改为「全部」再查看可用文件。" % gv)
+        except Exception as e:
+            self._append_log("ERROR", "显示 MOD 版本失败：%s" % friendly_error(e))
+
+    def _on_smod_version_combo_changed(self, _e=None) -> None:
+        try:
+            idx = int(self.smod_version_cb.current())
+        except Exception:
+            idx = -1
+        if idx < 0 or idx >= len(self.smod_versions_list):
+            self.smod_selected_version = None
+            return
+        v = self.smod_versions_list[idx]
+        self.smod_selected_version = v
+        f = pluginmgr.pick_server_mod_file(v) or {}
+        gvs = v.get("game_versions") or []
+        gv_txt = "、".join(gvs[:6]) + ("…" if len(gvs) > 6 else "")
+        loaders = "/".join([x for x in (v.get("loaders") or []) if x in pluginmgr.SERVER_MOD_LOADERS]) or "-"
+        lines = [
+            "文件：%s（%s）  加载器：%s  类型：%s" % (
+                f.get("filename") or "-", pluginmgr._fmt_size(f.get("size")), loaders,
+                v.get("version_type") or "-"),
+            "兼容游戏：%s" % (gv_txt or "-"),
+            str((self.smod_current_project or {}).get("description") or "")[:130],
+        ]
+        try:
+            self.smod_ver_hint.configure(text="\n".join(lines))
+        except Exception:
+            pass
+
+    def _on_smod_download(self) -> None:
+        if not self._plugin_require_backend():
+            return
+        hit = self.smod_current_project
+        v = self.smod_selected_version
+        if not hit or not v:
+            self._append_log("WARN", "请先搜索服务端 MOD，并在「下载版本」里选择一个版本。")
+            if not self.no_popup:
+                messagebox.showwarning("下载 MOD", "请先搜索服务端 MOD，并在「下载版本」下拉框里选择一个要下载的版本。", parent=self.root)
+            return
+        f = pluginmgr.pick_server_mod_file(v)
+        if not f or not f.get("url"):
+            self._append_log("WARN", "该版本没有可下载的 MOD JAR 文件。")
+            return
+        server_dir = self._plugin_server_dir()
+        url = str(f["url"])
+        filename = str(f["filename"])
+        sha512 = str(f.get("sha512") or "")
+        size = int(f.get("size") or 0)
+        title = str(hit.get("title") or hit.get("slug") or "MOD")
+        ver_txt = str(v.get("version_number") or v.get("name") or "")
+        kind_note = ("当前服务端类型不是「混合服（插件 + MOD）」，安装后需要把服务端切换为混合服才会加载 MOD。"
+                     if self._selected_server_kind() != "hybrid" else "")
+
+        def task(ctx: TaskContext) -> TaskResult:
+            ctx.set_totals(size, 1, "准备下载服务端 MOD：%s" % filename)
+            ctx.log("下载服务端 MOD「%s」%s → %s" % (title, ver_txt, server_dir), "INFO")
+            if kind_note:
+                ctx.log(kind_note, "WARN")
+            last = [0]
+
+            def on_prog(pct: float, text: str) -> None:
+                if size > 0:
+                    target = int(size * max(0.0, min(100.0, float(pct))) / 100.0)
+                    delta = target - last[0]
+                    if delta > 0:
+                        last[0] = target
+                        ctx.add_bytes(delta)
+                ctx.set_status(text)
+
+            res = pluginmgr.download_server_mod(server_dir, url, filename, sha512=sha512,
+                                                version_label=ver_txt, progress_cb=on_prog,
+                                                log_cb=lambda line: ctx.log(line, "INFO"))
+            ctx.set_status("MOD 安装完成")
+            try:
+                self.queue.put(("plugin_refresh", {}))
+            except Exception:
+                pass
+            return TaskResult("MOD 已安装：%s v%s（%s）· 重启服务端后生效" % (
+                res.get("name") or title, res.get("version") or "", res.get("loader") or ""))
+
+        self._start_task("下载服务端 MOD：%s" % title, task)
 
     # ------------------------------------------------------------------ 设置
     def _settings_section(self, parent: tk.Misc, title: str) -> tk.Frame:
