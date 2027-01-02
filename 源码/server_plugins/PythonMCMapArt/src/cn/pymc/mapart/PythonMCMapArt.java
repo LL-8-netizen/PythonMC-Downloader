@@ -1,5 +1,6 @@
 package cn.pymc.mapart;
 
+import cn.pymc.compat.PyMCMenu;
 import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
@@ -98,6 +99,7 @@ public class PythonMCMapArt extends JavaPlugin implements CommandExecutor, Liste
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         if (getCommand("mapart") != null) getCommand("mapart").setExecutor(this);
         getServer().getPluginManager().registerEvents(this, this);
         getLogger().info("地图画艺术馆已加载：/mapart（" + ARTS.length + " 幅像素画模板）");
@@ -190,7 +192,7 @@ public class PythonMCMapArt extends JavaPlugin implements CommandExecutor, Liste
                 ChatColor.GRAY + "适合装饰城镇、家园和服务器大厅。"));
         inv.setItem(45, item(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回主菜单", ChatColor.GRAY + "返回 PythonMC 功能菜单"));
         inv.setItem(49, item(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭", ChatColor.GRAY + "关闭地图画艺术馆"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void giveArt(Player p, ArtDef def, int index) {
@@ -237,7 +239,7 @@ public class PythonMCMapArt extends JavaPlugin implements CommandExecutor, Liste
 
     @EventHandler
     public void onClick(InventoryClickEvent e) {
-        if (!(e.getView().getTopInventory().getHolder() instanceof ArtHolder)) return;
+        if (!(PyMCMenu.get(e) instanceof ArtHolder)) return;
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();

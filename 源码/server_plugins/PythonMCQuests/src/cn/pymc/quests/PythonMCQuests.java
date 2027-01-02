@@ -1,5 +1,6 @@
 package cn.pymc.quests;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.time.LocalDate;
@@ -150,6 +151,7 @@ public class PythonMCQuests extends JavaPlugin implements CommandExecutor, Liste
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         if (getCommand("quests") != null) getCommand("quests").setExecutor(this);
         getServer().getPluginManager().registerEvents(this, this);
         if (!getDataFolder().exists()) getDataFolder().mkdirs();
@@ -442,7 +444,7 @@ public class PythonMCQuests extends JavaPlugin implements CommandExecutor, Liste
                 ChatColor.GRAY + "左上角三个是每日任务，紫色的是每周挑战。"));
         inv.setItem(45, item(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回主菜单", ChatColor.GRAY + "返回 PythonMC 功能菜单"));
         inv.setItem(49, item(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭", ChatColor.GRAY + "关闭任务菜单"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private String pretty(String matName) {
@@ -496,7 +498,7 @@ public class PythonMCQuests extends JavaPlugin implements CommandExecutor, Liste
 
     @EventHandler
     public void onClick(InventoryClickEvent e) {
-        if (!(e.getView().getTopInventory().getHolder() instanceof QuestHolder)) return;
+        if (!(PyMCMenu.get(e) instanceof QuestHolder)) return;
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();

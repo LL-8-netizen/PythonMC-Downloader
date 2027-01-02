@@ -1,5 +1,6 @@
 package cn.pymc.economy;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.io.IOException;
 import java.text.DecimalFormat;
@@ -187,6 +188,7 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
     // ------------------------------------------------------------------
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         dataFile = new File(getDataFolder(), "balances.yml");
         auctionFile = new File(getDataFolder(), "auctions.yml");
         if (!getDataFolder().exists()) {
@@ -693,11 +695,11 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
     }
 
     private void openHub(Player p) {
-        p.openInventory(createHub(p));
+        PyMCMenu.open(p, createHub(p));
     }
 
     private void openShop(Player p, String category, int page) {
-        p.openInventory(createShop(p, category, page));
+        PyMCMenu.open(p, createShop(p, category, page));
     }
 
     private void openShop(Player p) {
@@ -1086,7 +1088,7 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
     }
 
     private void openAuction(Player p, String category, int page) {
-        p.openInventory(createAuction(category, page, p));
+        PyMCMenu.open(p, createAuction(category, page, p));
     }
 
     private Inventory createMyAuction(int page, Player p) {
@@ -1157,7 +1159,7 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
     }
 
     private void openMyAuction(Player p, int page) {
-        p.openInventory(createMyAuction(page, p));
+        PyMCMenu.open(p, createMyAuction(page, p));
     }
 
     private void giveItem(Player p, ItemStack item) {
@@ -1201,7 +1203,7 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
         holder.setInventory(inv);
         pricing.put(p.getUniqueId(), holder);
         renderPriceGui(holder, inv);
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void renderPriceGui(PriceHolder holder, Inventory inv) {
@@ -1701,10 +1703,10 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
     @EventHandler
     public void onInventoryClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || top.getHolder() == null) {
+        if (top == null || PyMCMenu.get(e) == null) {
             return;
         }
-        Object holder = top.getHolder();
+        Object holder = PyMCMenu.get(e);
         if (!(holder instanceof HubHolder) && !(holder instanceof ShopHolder)
                 && !(holder instanceof AuctionHolder) && !(holder instanceof MyAuctionHolder)
                 && !(holder instanceof PriceHolder)) {
@@ -1899,10 +1901,10 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
     @EventHandler
     public void onInventoryDrag(InventoryDragEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || top.getHolder() == null) {
+        if (top == null || PyMCMenu.get(e) == null) {
             return;
         }
-        Object holder = top.getHolder();
+        Object holder = PyMCMenu.get(e);
         if (!(holder instanceof HubHolder) && !(holder instanceof ShopHolder)
                 && !(holder instanceof AuctionHolder) && !(holder instanceof MyAuctionHolder)
                 && !(holder instanceof PriceHolder)) {
@@ -2000,10 +2002,10 @@ public class PythonMCEconomy extends JavaPlugin implements CommandExecutor, TabC
 
     @EventHandler
     public void onInventoryClose(InventoryCloseEvent e) {
-        if (!(e.getInventory().getHolder() instanceof PriceHolder)) {
+        if (!(PyMCMenu.get(e) instanceof PriceHolder)) {
             return;
         }
-        PriceHolder h = (PriceHolder) e.getInventory().getHolder();
+        PriceHolder h = (PriceHolder) PyMCMenu.get(e);
         if (h.finished) {
             return;
         }

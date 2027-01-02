@@ -1,5 +1,6 @@
 package cn.pymc.party;
 
+import cn.pymc.compat.PyMCMenu;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -147,6 +148,7 @@ public class PythonMCParty extends JavaPlugin implements Listener, CommandExecut
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         loadTown();
         if (getCommand("party") != null) {
             getCommand("party").setExecutor(this);
@@ -233,13 +235,13 @@ public class PythonMCParty extends JavaPlugin implements Listener, CommandExecut
                 lines(ChatColor.GRAY + "离开正在进行的游戏并回到原处")));
         inv.setItem(45, named(Material.ARROW, ChatColor.YELLOW + "返回功能菜单", null));
         inv.setItem(49, named(Material.BARRIER, ChatColor.RED + "关闭", null));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     @EventHandler
     public void onClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || !(top.getHolder() instanceof PartyHolder)) return;
+        if (top == null || !(PyMCMenu.get(e) instanceof PartyHolder)) return;
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();

@@ -1,5 +1,6 @@
 package cn.pymc.jobs;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -109,6 +110,7 @@ public class PythonMCJobs extends JavaPlugin implements CommandExecutor, Listene
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         for (Material m : Material.values()) {
             String n = m.name();
             if (n.endsWith("_ORE") || n.equals("ANCIENT_DEBRIS") || n.equals("STONE") || n.equals("DEEPSLATE")
@@ -306,7 +308,7 @@ public class PythonMCJobs extends JavaPlugin implements CommandExecutor, Listene
                 ChatColor.YELLOW + "点击查看"));
         inv.setItem(45, item(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回主菜单", ChatColor.GRAY + "返回 PythonMC 功能菜单"));
         inv.setItem(49, item(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭", ChatColor.GRAY + "关闭职业菜单"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void openTop(Player p) {
@@ -345,7 +347,7 @@ public class PythonMCJobs extends JavaPlugin implements CommandExecutor, Listene
         }
         inv.setItem(45, item(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回职业中心", ChatColor.GRAY + "返回职业菜单"));
         inv.setItem(49, item(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭", ChatColor.GRAY + "关闭排行榜"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void join(Player p, JobDef target) {
@@ -410,7 +412,7 @@ public class PythonMCJobs extends JavaPlugin implements CommandExecutor, Listene
 
     @EventHandler
     public void onClick(InventoryClickEvent e) {
-        if (!(e.getView().getTopInventory().getHolder() instanceof JobHolder)) return;
+        if (!(PyMCMenu.get(e) instanceof JobHolder)) return;
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();

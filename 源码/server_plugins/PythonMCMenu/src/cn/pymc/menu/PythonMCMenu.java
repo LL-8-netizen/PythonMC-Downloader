@@ -1,5 +1,6 @@
 package cn.pymc.menu;
 
+import cn.pymc.compat.PyMCMenu;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -56,6 +57,7 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         if (getCommand("b") != null) {
             getCommand("b").setExecutor(this);
         }
@@ -254,7 +256,7 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
     }
 
     private void openMain(Player p) {
-        p.openInventory(createMainMenu(p));
+        PyMCMenu.open(p, createMainMenu(p));
     }
 
     @Override
@@ -314,7 +316,7 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
     @EventHandler
     public void onClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || !(top.getHolder() instanceof MenuHolder)) {
+        if (top == null || !(PyMCMenu.get(e) instanceof MenuHolder)) {
             return;
         }
         e.setCancelled(true);

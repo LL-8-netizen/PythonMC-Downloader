@@ -1,5 +1,6 @@
 package cn.pymc.terrain;
 
+import cn.pymc.compat.PyMCMenu;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -76,6 +77,7 @@ public class PythonMCTerrain extends JavaPlugin implements CommandExecutor, TabC
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         if (getCommand("terrain") != null) {
             getCommand("terrain").setExecutor(this);
             getCommand("terrain").setTabCompleter(this);
@@ -344,13 +346,13 @@ public class PythonMCTerrain extends JavaPlugin implements CommandExecutor, TabC
         inv.setItem(28, guiButton(Material.TNT, ChatColor.RED + "" + ChatColor.BOLD + "清理区域 · 半径 5 高 8", ChatColor.GRAY + "把你周围半径 5 内 8 格高变成空气", ChatColor.RED + "破坏性操作，可撤销"));
         inv.setItem(30, guiButton(Material.EMERALD, ChatColor.AQUA + "" + ChatColor.BOLD + "撤销上一步", ChatColor.GRAY + "恢复上一次快速地形操作", ChatColor.GREEN + "支持连续撤销最多 3 步"));
         inv.setItem(49, guiButton(Material.BARRIER, ChatColor.RED + "关闭", ChatColor.GRAY + "关闭快速地形菜单"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     @EventHandler
     public void onGuiClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || !(top.getHolder() instanceof TerrainHolder)) return;
+        if (top == null || !(PyMCMenu.get(e) instanceof TerrainHolder)) return;
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();

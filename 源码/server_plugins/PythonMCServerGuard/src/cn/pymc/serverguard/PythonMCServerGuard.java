@@ -1,5 +1,6 @@
 package cn.pymc.serverguard;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -144,6 +145,7 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
     // ------------------------------------------------------------------
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         saveDefaultConfig();
         if (!getDataFolder().exists()) {
             getDataFolder().mkdirs();
@@ -1003,7 +1005,7 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
     }
 
     private void openOwnerPanel(Player p) {
-        p.openInventory(createOwnerPanel(p));
+        PyMCMenu.open(p, createOwnerPanel(p));
     }
 
     private void openAdminPanel(Player p) {
@@ -1011,15 +1013,15 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
     }
 
     private void openAdminPanel(Player p, String mode, int page) {
-        p.openInventory(createAdminPanel(p, mode, page));
+        PyMCMenu.open(p, createAdminPanel(p, mode, page));
     }
 
     private void openDiagPanel(Player p) {
-        p.openInventory(createDiagPanel(p));
+        PyMCMenu.open(p, createDiagPanel(p));
     }
 
     private void openAnnouncePanel(Player p) {
-        p.openInventory(createAnnouncePanel());
+        PyMCMenu.open(p, createAnnouncePanel());
     }
 
     private void openMainMenu(Player p) {
@@ -1057,10 +1059,10 @@ public class PythonMCServerGuard extends JavaPlugin implements CommandExecutor, 
     @EventHandler
     public void onInventoryClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || top.getHolder() == null) {
+        if (top == null || PyMCMenu.get(e) == null) {
             return;
         }
-        Object holder = top.getHolder();
+        Object holder = PyMCMenu.get(e);
         if (!(holder instanceof OwnerHolder) && !(holder instanceof AdminHolder)
                 && !(holder instanceof DiagHolder) && !(holder instanceof AnnounceHolder)) {
             return;

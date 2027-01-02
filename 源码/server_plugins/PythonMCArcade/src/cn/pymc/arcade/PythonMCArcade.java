@@ -1,5 +1,6 @@
 package cn.pymc.arcade;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -238,6 +239,7 @@ public class PythonMCArcade extends JavaPlugin implements Listener, CommandExecu
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         if (!getDataFolder().exists()) {
             getDataFolder().mkdirs();
         }
@@ -500,7 +502,7 @@ public class PythonMCArcade extends JavaPlugin implements Listener, CommandExecu
                 ChatColor.GRAY + "2048 / 像素小鸟 / 记忆节奏为纯点击 GUI 小游戏",
                 ChatColor.GRAY + "所有游戏结束后自动传回原位并恢复背包"));
         inv.setItem(49, item(Material.BARRIER, ChatColor.DARK_GRAY + "关闭菜单"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void showStats(Player p) {
@@ -1991,7 +1993,7 @@ public class PythonMCArcade extends JavaPlugin implements Listener, CommandExecu
         UUID id = p.getUniqueId();
         try {
             if (p.getOpenInventory() != null && p.getOpenInventory().getTopInventory() != null
-                    && p.getOpenInventory().getTopInventory().getHolder() instanceof PocketGames.GuiHolder) {
+                    && PyMCMenu.get(p) instanceof PocketGames.GuiHolder) {
                 p.closeInventory();
             }
         } catch (Throwable ignored) {
@@ -2105,7 +2107,7 @@ public class PythonMCArcade extends JavaPlugin implements Listener, CommandExecu
     public void onInventoryClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
         if (top == null) return;
-        InventoryHolder holder = top.getHolder();
+        InventoryHolder holder = PyMCMenu.get(e);
         if (holder instanceof ArcadeHolder) {
             e.setCancelled(true);
             if (!(e.getWhoClicked() instanceof Player)) return;
@@ -2156,8 +2158,8 @@ public class PythonMCArcade extends JavaPlugin implements Listener, CommandExecu
 
     @EventHandler
     public void onInventoryClose(InventoryCloseEvent e) {
-        if (e.getInventory() != null && e.getInventory().getHolder() instanceof PocketGames.GuiHolder) {
-            pocketGames.handleClose(e, (PocketGames.GuiHolder) e.getInventory().getHolder());
+        if (e.getInventory() != null && PyMCMenu.get(e) instanceof PocketGames.GuiHolder) {
+            pocketGames.handleClose(e, (PocketGames.GuiHolder) PyMCMenu.get(e));
         }
     }
 

@@ -2,6 +2,12 @@
 
 本文件专门记录 PythonMC 全能下载器每个版本更新了什么，启动器界面内不再写更新说明或需求注释。
 
+## 插件热更新（不提升版本号，2027-01-02）
+
+- **修复混合服（Cardboard 1.20.6 等）插件菜单点击无反应**：Cardboard 的 `InventoryClickEvent` 中 `InventoryHolder` 会变成 `null`，导致所有内置插件的 `getHolder() instanceof XxxHolder` 判断失效——菜单能打开但点任何按钮都没反应。新增共享兼容层 `cn.pymc.compat.PyMCMenu`，在打开菜单时按玩家记录菜单 Holder，点击/关闭事件时还原，21 个内置插件的菜单打开与判断统一改走该兼容层；Paper / Spigot / Mohist 等正常核心保持原有行为。
+- **修复城镇房屋门口被灯挡住**：建房时的门灯从门内侧一格移到门楣上方（门洞上方第三格），现有世界启动时自动修正已生成的 24 套房屋门灯并清理堵门方块，玩家已购买的房屋归属保留，不重建城镇。
+- **修复城镇 NPC 不会移动**：村民与铁傀儡恢复 AI 并持续检测开启，启动时把已有 NPC 的 AI 打开，玩家附近可见的 NPC 会正常走动。
+
 ## v1.8.8.0（2027-01-02）
 
 新增 1 项功能（第三位 +1：`1.8.7.0 + 1 → 1.8.8.0`，第四位归零）：**混合服（插件 + MOD）新增 Minecraft 1.20.6 支持**。1.20.6 没有 Mohist / Arclight / Youer 的 Forge 或 NeoForge 混合核心，因此使用 **Cardboard（Fabric 模组实现的 Bukkit / Spigot / Paper API 桥）**：服务端可以同时加载 `plugins/` 里的 Spigot / Paper 插件与 `mods/` 里的 Fabric MOD。21 个内置插件保持插件版本号 1.8.5 不变，只更新兼容性。

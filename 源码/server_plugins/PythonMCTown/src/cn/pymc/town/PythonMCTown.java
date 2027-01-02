@@ -1,5 +1,6 @@
 package cn.pymc.town;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -58,7 +59,7 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
     private static final String TITLE_MAIN = ChatColor.DARK_AQUA + "\u2726 " + ChatColor.AQUA + "" + ChatColor.BOLD + "PythonMC \u57ce\u9547" + ChatColor.DARK_AQUA + " \u2726";
     private static final String TITLE_HOUSES = ChatColor.DARK_GREEN + "\u2726 " + ChatColor.GREEN + "" + ChatColor.BOLD + "\u623f\u5c4b\u5e02\u573a" + ChatColor.DARK_GREEN + " \u2726";
     private static final String TITLE_CONFIRM = ChatColor.GOLD + "\u2726 " + ChatColor.YELLOW + "" + ChatColor.BOLD + "\u786e\u8ba4\u8d2d\u4e70" + ChatColor.GOLD + " \u2726";
-    private static final int LAYOUT_VERSION = 3;
+    private static final int LAYOUT_VERSION = 4;
     private static final int TOWN_HALF = 60;
     private static final int ARENA_HEIGHT = 200;
     private static final int ARENA_TOTAL_RADIUS = 50;
@@ -110,6 +111,7 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         if (!getDataFolder().exists()) {
             getDataFolder().mkdirs();
         }
@@ -127,6 +129,7 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
         boolean needBuild = true;
         boolean upgrade = false;
         boolean elevatorUpgrade = false;
+        boolean townV4Upgrade = false;
         String[] oldOwners = new String[24];
         if (data.getBoolean("built", false) && world.getName().equals(data.getString("world-name", ""))) {
             String uid = data.getString("world-uid", "");
@@ -137,6 +140,9 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
                 } else if (ver == 2) {
                     needBuild = false;
                     elevatorUpgrade = true;
+                } else if (ver == 3) {
+                    needBuild = false;
+                    townV4Upgrade = true;
                 } else {
                     upgrade = true;
                     ConfigurationSection hs = data.getConfigurationSection("houses");
@@ -166,10 +172,14 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
             if (elevatorUpgrade) {
                 upgradeSkyTowerV3(world);
             }
+            if (townV4Upgrade) {
+                upgradeTownV4(world);
+            }
             applyWorldSpawn(world);
         }
         built = true;
         startElevatorTask();
+        startNpcTask();
         getLogger().info("\u57ce\u9547\u5df2\u5c31\u7eea\uff1a\u4e2d\u5fc3 " + centerX + "," + baseY + "," + centerZ
                 + " | \u57ce\u9547\u534a\u5f84 " + townHalf + " | PVP\u4e91\u7aef\u7ade\u6280\u573a " + arenaX + "," + arenaFloorY + "," + arenaZ);
     }
@@ -613,11 +623,10 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
         setBlock(world, doorX, baseY + 2, doorZ, Material.AIR);
         if (doorOnX) {
             setBlock(world, doorX + (dx > 0 ? -1 : 1), baseY, doorZ, Material.WHITE_CARPET);
-            setBlock(world, doorX + (dx > 0 ? -1 : 1), baseY + 1, doorZ, Material.LANTERN);
         } else {
             setBlock(world, doorX, baseY, doorZ + (dz > 0 ? -1 : 1), Material.WHITE_CARPET);
-            setBlock(world, doorX, baseY + 1, doorZ + (dz > 0 ? -1 : 1), Material.LANTERN);
         }
+        setBlock(world, doorX, baseY + 3, doorZ, Material.LANTERN);
         setBlock(world, hx, baseY + 5, hz, Material.SEA_LANTERN);
         setBlock(world, hx - 2, baseY, hz - 2, Material.CHEST);
         setBlock(world, hx + 2, baseY, hz + 2, Material.CRAFTING_TABLE);
@@ -1145,6 +1154,69 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
         }
     }
 
+    private void upgradeTownV4(World world) {
+        for (int i = 0; i < HOUSE_OFFSETS.length; i++) {
+            int dx = HOUSE_OFFSETS[i][0];
+            int dz = HOUSE_OFFSETS[i][1];
+            int hx = centerX + dx;
+            int hz = centerZ + dz;
+            boolean doorOnX = Math.abs(dx) > Math.abs(dz) || (Math.abs(dx) == Math.abs(dz) && (i % 2 == 0));
+            int doorX = hx, doorZ = hz;
+            if (doorOnX) {
+                doorX = dx > 0 ? hx - 4 : hx + 4;
+                int innerX = doorX + (dx > 0 ? -1 : 1);
+                if (world.getBlockAt(innerX, baseY + 1, doorZ).getType() == Material.LANTERN) {
+                    setBlock(world, innerX, baseY + 1, doorZ, Material.AIR);
+                }
+            } else {
+                doorZ = dz > 0 ? hz - 4 : hz + 4;
+                int innerZ = doorZ + (dz > 0 ? -1 : 1);
+                if (world.getBlockAt(doorX, baseY + 1, innerZ).getType() == Material.LANTERN) {
+                    setBlock(world, doorX, baseY + 1, innerZ, Material.AIR);
+                }
+            }
+            setBlock(world, doorX, baseY + 1, doorZ, Material.AIR);
+            setBlock(world, doorX, baseY + 2, doorZ, Material.AIR);
+            setBlock(world, doorX, baseY + 3, doorZ, Material.LANTERN);
+        }
+        for (org.bukkit.entity.Entity ent : world.getEntities()) {
+            if (ent instanceof org.bukkit.entity.LivingEntity && ent.getScoreboardTags().contains(NPC_TAG)) {
+                try {
+                    ((org.bukkit.entity.LivingEntity) ent).setAI(true);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        data.set("layout-version", LAYOUT_VERSION);
+        saveData();
+    }
+
+    private void startNpcTask() {
+        Bukkit.getScheduler().runTaskTimer(this, new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    for (World w : Bukkit.getWorlds()) {
+                        for (org.bukkit.entity.Entity ent : w.getEntities()) {
+                            if (ent == null || !ent.getScoreboardTags().contains(NPC_TAG)) continue;
+                            if (ent instanceof org.bukkit.entity.LivingEntity) {
+                                try {
+                                    if (!((org.bukkit.entity.LivingEntity) ent).hasAI()
+                                            || (ent instanceof org.bukkit.entity.Mob && !((org.bukkit.entity.Mob) ent).isAware())) {
+                                        ((org.bukkit.entity.LivingEntity) ent).setAI(true);
+                                        if (ent instanceof org.bukkit.entity.Mob) ((org.bukkit.entity.Mob) ent).setAware(true);
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }, 40L, 60L);
+    }
+
     private void buildNpcs(World world) {
         int[][] spots = new int[][] {
                 {8, 8}, {-8, 8}, {8, -8}, {-8, -8}, {13, 0}, {-13, 0}, {0, 13}, {0, -13},
@@ -1173,7 +1245,7 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
                 Villager v = (Villager) world.spawnEntity(loc, EntityType.VILLAGER);
                 v.setCustomName(ChatColor.GREEN + names[i]);
                 v.setCustomNameVisible(true);
-                v.setAI(false);
+                v.setAI(true);
                 v.setInvulnerable(true);
                 v.setPersistent(true);
                 v.setCollidable(false);
@@ -1189,7 +1261,7 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
                 IronGolem g = (IronGolem) world.spawnEntity(new Location(world, guards[i][0] + 0.5D, baseY, guards[i][1] + 0.5D), EntityType.IRON_GOLEM);
                 g.setCustomName(ChatColor.AQUA + "\u57ce\u9547\u5b88\u536b");
                 g.setCustomNameVisible(true);
-                g.setAI(false);
+                g.setAI(true);
                 g.setInvulnerable(true);
                 g.setPersistent(true);
                 g.setCollidable(false);
@@ -1497,7 +1569,7 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
                         ChatColor.GRAY + "\u2022 \u623f\u5c4b\u8d2d\u4e70\u540e\u6c38\u4e45\u5c5e\u4e8e\u4f60\uff0c\u53ef\u5728\u5185\u91cc\u9762\u81ea\u7531\u5efa\u9020",
                         ChatColor.GRAY + "\u2022 \u57ce\u9547\u4e0e\u4e91\u7aef\u7ade\u6280\u573a\u7981\u6b62\u7206\u70b8\u548c\u706b\u707e")));
         inv.setItem(49, named(new ItemStack(Material.BARRIER), ChatColor.RED + "\u5173\u95ed", null));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private int countOwned(Player p) {
@@ -1552,7 +1624,7 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
             inv.setItem(HOUSE_SLOTS[i], named(item, ((isOwn ? ChatColor.LIGHT_PURPLE : (owner != null && !owner.isEmpty() ? ChatColor.DARK_GRAY : ChatColor.GOLD)) + "" + ChatColor.BOLD) + data.getString("houses." + i + ".name", HOUSE_NAMES[i]), lore));
         }
         inv.setItem(49, named(new ItemStack(Material.ARROW), ChatColor.YELLOW + "\u8fd4\u56de", null));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void openConfirm(Player p, int idx) {
@@ -1567,7 +1639,7 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
         inv.setItem(23, named(new ItemStack(Material.RED_WOOL), ChatColor.RED + "" + ChatColor.BOLD + "\u2718 \u53d6\u6d88",
                 java.util.Arrays.asList(ChatColor.GRAY + "\u8fd4\u56de\u623f\u5c4b\u5e02\u573a")));
         inv.setItem(49, named(new ItemStack(Material.ARROW), ChatColor.YELLOW + "\u8fd4\u56de\u623f\u5c4b\u5e02\u573a", null));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void openHouseDetail(Player p, int idx) {
@@ -1581,7 +1653,7 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
         inv.setItem(11, named(new ItemStack(Material.ENDER_PEARL), ChatColor.AQUA + "" + ChatColor.BOLD + "\u4f20\u9001\u56de\u5bb6", java.util.Arrays.asList(ChatColor.GRAY + "\u7acb\u5373\u56de\u5230\u81ea\u5df1\u7684\u623f\u5c4b")));
         inv.setItem(15, named(new ItemStack(Material.ARROW), ChatColor.YELLOW + "\u8fd4\u56de", null));
         inv.setItem(13, named(new ItemStack(Material.PAPER), ChatColor.YELLOW + "\u72b6\u6001\uff1a" + (owner != null && owner.equals(p.getUniqueId().toString()) ? ChatColor.GREEN + "\u5df2\u62e5\u6709" : ChatColor.RED + "\u4e0d\u662f\u4f60\u7684\u623f\u5c4b"), null));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private double balance(Player p) {
@@ -1616,11 +1688,11 @@ public class PythonMCTown extends JavaPlugin implements Listener, CommandExecuto
     @EventHandler
     public void onClick(org.bukkit.event.inventory.InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || !(top.getHolder() instanceof TownHolder)) return;
+        if (top == null || !(PyMCMenu.get(e) instanceof TownHolder)) return;
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();
-        TownHolder holder = (TownHolder) top.getHolder();
+        TownHolder holder = (TownHolder) PyMCMenu.get(e);
         int slot = e.getRawSlot();
         if (slot < 0 || slot >= top.getSize()) return;
         if (holder.type.equals("main")) {

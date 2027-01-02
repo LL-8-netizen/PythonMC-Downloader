@@ -1,5 +1,6 @@
 package cn.pymc.crates;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.time.LocalDate;
@@ -105,6 +106,7 @@ public class PythonMCCrates extends JavaPlugin implements CommandExecutor, Liste
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         setupRewards();
         if (getCommand("crates") != null) getCommand("crates").setExecutor(this);
         getServer().getPluginManager().registerEvents(this, this);
@@ -294,7 +296,7 @@ public class PythonMCCrates extends JavaPlugin implements CommandExecutor, Liste
                 ChatColor.GRAY + "金币可以通过挖矿、交易、任务、职业获得"));
         inv.setItem(45, item(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回主菜单", ChatColor.GRAY + "返回 PythonMC 功能菜单"));
         inv.setItem(49, item(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭", ChatColor.GRAY + "关闭抽奖大厅"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void openBuy(Player p, CrateType t) {
@@ -310,7 +312,7 @@ public class PythonMCCrates extends JavaPlugin implements CommandExecutor, Liste
                 ChatColor.YELLOW + "点击购买并开启宝箱"));
         inv.setItem(15, item(mat("RED_STAINED_GLASS_PANE", "BARRIER"), ChatColor.RED + "返回宝箱大厅",
                 ChatColor.GRAY + "返回抽奖宝箱大厅"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void openHistory(Player p, int page) {
@@ -343,7 +345,7 @@ public class PythonMCCrates extends JavaPlugin implements CommandExecutor, Liste
         if (page + 1 < pages) inv.setItem(50, item(mat("ARROW", "PAPER"), ChatColor.YELLOW + "下一页", ChatColor.GRAY + "查看更早的记录"));
         inv.setItem(45, item(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回宝箱大厅", ChatColor.GRAY + "返回抽奖宝箱大厅"));
         inv.setItem(49, item(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭", ChatColor.GRAY + "关闭抽奖记录"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private Reward roll(CrateType t) {
@@ -401,7 +403,7 @@ public class PythonMCCrates extends JavaPlugin implements CommandExecutor, Liste
         inv.setItem(4, item(mat(t.icon, "CHEST"), t.color + t.display,
                 ChatColor.GRAY + "抽奖进行中，请稍候...",
                 ChatColor.GRAY + "本次奖励：" + ChatColor.GOLD + reward.label));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
         final List<Reward> pool = rewards.get(t);
         BukkitTask old = spinTasks.remove(id);
         if (old != null) {
@@ -428,8 +430,8 @@ public class PythonMCCrates extends JavaPlugin implements CommandExecutor, Liste
                     cancel();
                     return;
                 }
-                if (p.isOnline() && p.getOpenInventory() != null && p.getOpenInventory().getTopInventory().getHolder() instanceof CrateHolder) {
-                    CrateHolder h = (CrateHolder) p.getOpenInventory().getTopInventory().getHolder();
+                if (p.isOnline() && p.getOpenInventory() != null && PyMCMenu.get(p) instanceof CrateHolder) {
+                    CrateHolder h = (CrateHolder) PyMCMenu.get(p);
                     if ("spin".equals(h.view)) {
                         inv.setItem(13, rewardIcon(pool.get((tick / 2) % pool.size())));
                         if (tick % 4 == 0) sound(p, "block.note_block.hat", 0.7f, 1.0f + tick * 0.01f);
@@ -443,11 +445,11 @@ public class PythonMCCrates extends JavaPlugin implements CommandExecutor, Liste
 
     @EventHandler
     public void onClick(InventoryClickEvent e) {
-        if (!(e.getView().getTopInventory().getHolder() instanceof CrateHolder)) return;
+        if (!(PyMCMenu.get(e) instanceof CrateHolder)) return;
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();
-        CrateHolder h = (CrateHolder) e.getView().getTopInventory().getHolder();
+        CrateHolder h = (CrateHolder) PyMCMenu.get(e);
         int slot = e.getRawSlot();
         if (slot >= e.getView().getTopInventory().getSize()) return;
         if (h.view.equals("main")) {
@@ -517,14 +519,14 @@ public class PythonMCCrates extends JavaPlugin implements CommandExecutor, Liste
     public void onClose(InventoryCloseEvent e) {
         if (!(e.getPlayer() instanceof Player)) return;
         Player p = (Player) e.getPlayer();
-        if (!(e.getInventory().getHolder() instanceof CrateHolder)) return;
-        CrateHolder h = (CrateHolder) e.getInventory().getHolder();
+        if (!(PyMCMenu.get(e) instanceof CrateHolder)) return;
+        CrateHolder h = (CrateHolder) PyMCMenu.get(e);
         if ("spin".equals(h.view) && !h.finished) {
             if (p.isOnline()) {
                 new BukkitRunnable() {
                     @Override
                     public void run() {
-                        if (p.isOnline() && !(p.getOpenInventory().getTopInventory().getHolder() instanceof CrateHolder)) {
+                        if (p.isOnline() && !(PyMCMenu.get(p) instanceof CrateHolder)) {
                             openMain(p);
                         }
                     }

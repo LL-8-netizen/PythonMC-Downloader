@@ -1,5 +1,6 @@
 package cn.pymc.adminkit;
 
+import cn.pymc.compat.PyMCMenu;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -100,6 +101,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         try {
             KIT_KEY = new NamespacedKey(this, "admin_kit");
         } catch (Throwable ignored) {
@@ -378,10 +380,10 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
     @EventHandler
     public void onClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || !(top.getHolder() instanceof StaffHolder)) {
+        if (top == null || !(PyMCMenu.get(e) instanceof StaffHolder)) {
             return;
         }
-        StaffHolder holder = (StaffHolder) top.getHolder();
+        StaffHolder holder = (StaffHolder) PyMCMenu.get(e);
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) {
             return;
@@ -421,9 +423,9 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
                 p.closeInventory();
             }
         } else if (action.equals("tnt_menu")) {
-            p.openInventory(createTntGui(p));
+            PyMCMenu.open(p, createTntGui(p));
         } else if (action.equals("chunk_menu")) {
-            p.openInventory(createChunkGui(p));
+            PyMCMenu.open(p, createChunkGui(p));
         } else if (action.equals("terrain_menu")) {
             p.closeInventory();
             if (!Bukkit.dispatchCommand(p, "terrain")) {
@@ -431,7 +433,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
             }
         } else {
             runAction(p, action, p);
-            p.openInventory(createGui(p));
+            PyMCMenu.open(p, createGui(p));
         }
     }
 
@@ -442,7 +444,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         if (action.equals("close")) {
             p.closeInventory();
         } else if (action.equals("back_main")) {
-            p.openInventory(createGui(p));
+            PyMCMenu.open(p, createGui(p));
         } else if (action.equals("give_tnt")) {
             giveKitItem(p, createPromaxTnt(64));
             p.sendMessage(PREFIX + ChatColor.GREEN + "已领取打型TNT：放到地上后会向朝向前方生成 10×10×10 TNT 阵列。");
@@ -459,13 +461,13 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
         if (action.equals("close")) {
             p.closeInventory();
         } else if (action.equals("back_main")) {
-            p.openInventory(createGui(p));
+            PyMCMenu.open(p, createGui(p));
         } else if (action.equals("chunk_here")) {
             Location loc = p.getLocation();
             int cx = loc.getBlockX() >> 4;
             int cz = loc.getBlockZ() >> 4;
             pendingChunkConfirm.put(p.getUniqueId(), new int[] {cx, cz});
-            p.openInventory(createChunkConfirmGui(p, cx, cz));
+            PyMCMenu.open(p, createChunkConfirmGui(p, cx, cz));
         } else if (action.equals("chunk_input")) {
             pendingChunkInput.put(p.getUniqueId(), p.getWorld());
             p.closeInventory();
@@ -485,7 +487,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
             p.closeInventory();
         } else if (action.equals("cancel_confirm")) {
             pendingChunkConfirm.remove(p.getUniqueId());
-            p.openInventory(createChunkGui(p));
+            PyMCMenu.open(p, createChunkGui(p));
         } else if (action.equals("confirm_yes")) {
             int[] c = pendingChunkConfirm.remove(p.getUniqueId());
             if (c == null) {
@@ -1675,7 +1677,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
                 sendHelp(sender);
                 return true;
             }
-            ((Player) sender).openInventory(createGui((Player) sender));
+            PyMCMenu.open(((Player) sender), createGui((Player) sender));
             return true;
         }
         String sub = args[0].toLowerCase(Locale.ENGLISH);
@@ -1849,7 +1851,7 @@ public class PythonMCAdminKit extends JavaPlugin implements CommandExecutor, Tab
                 sender.sendMessage(PREFIX + ChatColor.RED + "找不到在线玩家：" + args[1]);
                 return true;
             }
-            ((Player) sender).openInventory(t.getInventory());
+            PyMCMenu.open(((Player) sender), t.getInventory());
             sender.sendMessage(PREFIX + ChatColor.GREEN + "正在查看 " + t.getName() + " 的背包，可直接整理或转移物品。");
             return true;
         }

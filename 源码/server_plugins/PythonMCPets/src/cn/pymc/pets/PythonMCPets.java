@@ -1,5 +1,6 @@
 package cn.pymc.pets;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -86,6 +87,7 @@ public class PythonMCPets extends JavaPlugin implements CommandExecutor, Listene
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         if (getCommand("pets") != null) getCommand("pets").setExecutor(this);
         getServer().getPluginManager().registerEvents(this, this);
         if (!getDataFolder().exists()) getDataFolder().mkdirs();
@@ -358,7 +360,7 @@ public class PythonMCPets extends JavaPlugin implements CommandExecutor, Listene
                 ChatColor.GRAY + "金币来自挖矿、交易、任务、职业等玩法"));
         inv.setItem(45, item(mat("BOOK", "PAPER"), ChatColor.YELLOW + "返回主菜单", ChatColor.GRAY + "返回 PythonMC 功能菜单"));
         inv.setItem(49, item(mat("BARRIER", "LAVA_BUCKET"), ChatColor.DARK_GRAY + "关闭", ChatColor.GRAY + "关闭宠物菜单"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void toggle(Player p, PetType t) {
@@ -449,7 +451,7 @@ public class PythonMCPets extends JavaPlugin implements CommandExecutor, Listene
 
     @EventHandler
     public void onClick(InventoryClickEvent e) {
-        if (!(e.getView().getTopInventory().getHolder() instanceof PetHolder)) return;
+        if (!(PyMCMenu.get(e) instanceof PetHolder)) return;
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();

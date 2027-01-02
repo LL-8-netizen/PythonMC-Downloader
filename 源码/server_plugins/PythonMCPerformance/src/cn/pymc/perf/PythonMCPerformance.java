@@ -1,5 +1,6 @@
 package cn.pymc.perf;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -56,6 +57,7 @@ public class PythonMCPerformance extends JavaPlugin implements CommandExecutor, 
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         saveDefaultConfig();
         cfg = getConfig();
         if (getCommand("perf") != null) {
@@ -391,13 +393,13 @@ public class PythonMCPerformance extends JavaPlugin implements CommandExecutor, 
         inv.setItem(40, named(new ItemStack(Material.HEART_OF_THE_SEA), ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "\u5237\u65b0\u76d1\u63a7",
                 Arrays.asList(ChatColor.GRAY + "\u7acb\u5373\u91cd\u65b0\u7edf\u8ba1\u5e76\u5237\u65b0\u83dc\u5355\u6570\u636e")));
         inv.setItem(49, named(new ItemStack(Material.BARRIER), ChatColor.RED + "\u5173\u95ed", null));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     @EventHandler
     public void onClick(org.bukkit.event.inventory.InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || !(top.getHolder() instanceof PerfHolder)) {
+        if (top == null || !(PyMCMenu.get(e) instanceof PerfHolder)) {
             return;
         }
         e.setCancelled(true);

@@ -1,5 +1,6 @@
 package cn.pymc.create;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -182,6 +183,7 @@ public class PythonMCCreate extends JavaPlugin implements Listener, CommandExecu
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         if (!getDataFolder().exists()) {
             getDataFolder().mkdirs();
         }
@@ -488,7 +490,7 @@ public class PythonMCCreate extends JavaPlugin implements Listener, CommandExecu
                 "\u00a77\u663e\u793a\u5e94\u529b\u4f9b\u9700\u3001\u53d1\u7535\u673a\u4e0e\u673a\u5668\u6570\u91cf",
                 "\u00a7e\u70b9\u51fb\u8bca\u65ad"));
         inv.setItem(49, makeInfo(Material.BARRIER, "\u00a7c\u5173\u95ed", "\u00a77\u5173\u95ed\u673a\u68b0\u52a8\u529b\u83dc\u5355"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void openRecipes(Player p, int page) {
@@ -516,7 +518,7 @@ public class PythonMCCreate extends JavaPlugin implements Listener, CommandExecu
             if (page < pages - 1) inv.setItem(50, makeInfo(Material.ARROW, "\u00a7a\u4e0b\u4e00\u9875", "\u00a77\u7b2c " + (page + 2) + " \u9875"));
         }
         inv.setItem(49, makeInfo(Material.BOOK, "\u00a7e\u8fd4\u56de\u673a\u68b0\u52a8\u529b", "\u00a77\u56de\u5230\u673a\u68b0\u52a8\u529b\u4e3b\u83dc\u5355"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private Machine machineAt(World w, int x, int y, int z) {
@@ -872,13 +874,13 @@ public class PythonMCCreate extends JavaPlugin implements Listener, CommandExecu
     @EventHandler
     public void onClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || !(top.getHolder() instanceof CreateHolder)) return;
+        if (top == null || !(PyMCMenu.get(e) instanceof CreateHolder)) return;
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();
         int raw = e.getRawSlot();
         if (raw < 0 || raw >= top.getSize()) return;
-        CreateHolder holder = (CreateHolder) top.getHolder();
+        CreateHolder holder = (CreateHolder) PyMCMenu.get(e);
         if ("recipes".equals(holder.view)) {
             if (raw == 49) {
                 openMain(p);

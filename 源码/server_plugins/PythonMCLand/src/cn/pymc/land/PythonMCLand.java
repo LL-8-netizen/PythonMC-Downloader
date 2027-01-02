@@ -1,5 +1,6 @@
 package cn.pymc.land;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -103,6 +104,7 @@ public class PythonMCLand extends JavaPlugin implements CommandExecutor, Listene
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         if (getCommand("land") != null) getCommand("land").setExecutor(this);
         getServer().getPluginManager().registerEvents(this, this);
         if (!getDataFolder().exists()) getDataFolder().mkdirs();
@@ -281,7 +283,7 @@ public class PythonMCLand extends JavaPlugin implements CommandExecutor, Listene
                 ChatColor.GRAY + "当前可拥有：" + ChatColor.AQUA + limit(p) + " 个领地"));
         inv.setItem(45, item(mat("BOOK"), ChatColor.YELLOW + "返回主菜单", ChatColor.GRAY + "返回 PythonMC 功能菜单"));
         inv.setItem(49, item(mat("BARRIER"), ChatColor.DARK_GRAY + "关闭", ChatColor.GRAY + "关闭领地菜单"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void openList(Player p, int page) {
@@ -313,7 +315,7 @@ public class PythonMCLand extends JavaPlugin implements CommandExecutor, Listene
         if (page + 1 < pages) inv.setItem(50, item(mat("ARROW"), ChatColor.YELLOW + "下一页", ChatColor.GRAY + "点击查看下一页"));
         inv.setItem(45, item(mat("BOOK"), ChatColor.YELLOW + "返回领地菜单", ChatColor.GRAY + "返回领地主界面"));
         inv.setItem(49, item(mat("BARRIER"), ChatColor.DARK_GRAY + "关闭", ChatColor.GRAY + "关闭列表"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void openTrust(Player p, Claim c) {
@@ -342,7 +344,7 @@ public class PythonMCLand extends JavaPlugin implements CommandExecutor, Listene
                 ChatColor.GRAY + "取消信任会立即失去操作权限。"));
         inv.setItem(45, item(mat("BOOK"), ChatColor.YELLOW + "返回领地菜单", ChatColor.GRAY + "返回领地主界面"));
         inv.setItem(49, item(mat("BARRIER"), ChatColor.DARK_GRAY + "关闭", ChatColor.GRAY + "关闭信任管理"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void claimCurrent(Player p) {
@@ -387,11 +389,11 @@ public class PythonMCLand extends JavaPlugin implements CommandExecutor, Listene
 
     @EventHandler
     public void onClick(InventoryClickEvent e) {
-        if (!(e.getView().getTopInventory().getHolder() instanceof LandHolder)) return;
+        if (!(PyMCMenu.get(e) instanceof LandHolder)) return;
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();
-        LandHolder h = (LandHolder) e.getView().getTopInventory().getHolder();
+        LandHolder h = (LandHolder) PyMCMenu.get(e);
         int slot = e.getRawSlot();
         if (slot == 49) {
             p.closeInventory();

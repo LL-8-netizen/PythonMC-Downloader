@@ -1,5 +1,6 @@
 package cn.pymc.pvp;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -142,6 +143,7 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         if (!getDataFolder().exists()) {
             getDataFolder().mkdirs();
         }
@@ -1100,7 +1102,7 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
                 Arrays.asList(ChatColor.GRAY + "\u9000\u51fa\u5f53\u524d\u5339\u914d\u961f\u5217", ChatColor.GRAY + "\u6216\u8005\u4e2d\u65ad\u5f53\u524d\u5bf9\u6218")));
         inv.setItem(45, named(new ItemStack(Material.ARROW), ChatColor.YELLOW + "\u8fd4\u56de\u529f\u80fd\u83dc\u5355", null));
         inv.setItem(49, named(new ItemStack(Material.BARRIER), ChatColor.RED + "\u5173\u95ed", null));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private ItemStack modeItem(Mode mode, Player p) {
@@ -1128,7 +1130,7 @@ public class PythonMCPvP extends JavaPlugin implements CommandExecutor, TabCompl
     @EventHandler
     public void onClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || !(top.getHolder() instanceof PvpHolder)) {
+        if (top == null || !(PyMCMenu.get(e) instanceof PvpHolder)) {
             return;
         }
         e.setCancelled(true);

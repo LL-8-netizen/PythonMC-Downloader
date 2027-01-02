@@ -1,5 +1,6 @@
 package cn.pymc.bank;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.time.LocalDate;
@@ -52,6 +53,7 @@ public class PythonMCBank extends JavaPlugin implements CommandExecutor, Listene
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         if (getCommand("bank") != null) getCommand("bank").setExecutor(this);
         getServer().getPluginManager().registerEvents(this, this);
         if (!getDataFolder().exists()) getDataFolder().mkdirs();
@@ -230,7 +232,7 @@ public class PythonMCBank extends JavaPlugin implements CommandExecutor, Listene
                 ChatColor.GRAY + "账户等级越高，每日利息越多。"));
         inv.setItem(45, item(mat("BOOK"), ChatColor.YELLOW + "返回主菜单", ChatColor.GRAY + "返回 PythonMC 功能菜单"));
         inv.setItem(49, item(mat("BARRIER"), ChatColor.DARK_GRAY + "关闭", ChatColor.GRAY + "关闭银行界面"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void openTop(Player p) {
@@ -265,7 +267,7 @@ public class PythonMCBank extends JavaPlugin implements CommandExecutor, Listene
         }
         inv.setItem(45, item(mat("BOOK"), ChatColor.YELLOW + "返回银行", ChatColor.GRAY + "返回银行主界面"));
         inv.setItem(49, item(mat("BARRIER"), ChatColor.DARK_GRAY + "关闭", ChatColor.GRAY + "关闭排行榜"));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     private void deposit(Player p, double amt) {
@@ -303,7 +305,7 @@ public class PythonMCBank extends JavaPlugin implements CommandExecutor, Listene
 
     @EventHandler
     public void onClick(InventoryClickEvent e) {
-        if (!(e.getView().getTopInventory().getHolder() instanceof BankHolder)) return;
+        if (!(PyMCMenu.get(e) instanceof BankHolder)) return;
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player)) return;
         Player p = (Player) e.getWhoClicked();

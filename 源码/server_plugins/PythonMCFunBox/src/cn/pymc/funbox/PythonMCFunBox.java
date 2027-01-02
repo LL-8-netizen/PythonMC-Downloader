@@ -1,5 +1,6 @@
 package cn.pymc.funbox;
 
+import cn.pymc.compat.PyMCMenu;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -79,6 +80,7 @@ public class PythonMCFunBox extends JavaPlugin implements CommandExecutor, Liste
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         if (getCommand("fun") != null) {
             getCommand("fun").setExecutor(this);
         }
@@ -368,7 +370,7 @@ public class PythonMCFunBox extends JavaPlugin implements CommandExecutor, Liste
     }
 
     private void openMenu(Player p) {
-        p.openInventory(createMenu(p));
+        PyMCMenu.open(p, createMenu(p));
     }
 
     private void openMainMenu(Player p) {
@@ -737,7 +739,7 @@ public class PythonMCFunBox extends JavaPlugin implements CommandExecutor, Liste
     @EventHandler
     public void onInventoryClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || !(top.getHolder() instanceof FunHolder)) {
+        if (top == null || !(PyMCMenu.get(e) instanceof FunHolder)) {
             return;
         }
         e.setCancelled(true);

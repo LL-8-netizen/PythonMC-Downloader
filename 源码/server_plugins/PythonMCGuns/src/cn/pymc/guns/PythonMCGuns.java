@@ -1,5 +1,6 @@
 package cn.pymc.guns;
 
+import cn.pymc.compat.PyMCMenu;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -81,6 +82,7 @@ public class PythonMCGuns extends JavaPlugin implements CommandExecutor, Listene
 
     @Override
     public void onEnable() {
+        PyMCMenu.register(this);
         gunKey = new org.bukkit.NamespacedKey(this, "gun_id");
         registerGuns();
         if (getCommand("guns") != null) {
@@ -203,13 +205,13 @@ public class PythonMCGuns extends JavaPlugin implements CommandExecutor, Listene
         inv.setItem(32, named(new ItemStack(Material.COMPASS), ChatColor.AQUA + "" + ChatColor.BOLD + "\u524d\u5f80 PVP \u7ade\u6280\u573a",
                 Arrays.asList(ChatColor.GRAY + "\u4f20\u9001\u5230\u57ce\u9547\u697c\u68af\u9876\u7aef\u7684\u5f00\u9614\u573a\u5730")));
         inv.setItem(49, named(new ItemStack(Material.BARRIER), ChatColor.RED + "\u5173\u95ed", null));
-        p.openInventory(inv);
+        PyMCMenu.open(p, inv);
     }
 
     @EventHandler
     public void onClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
-        if (top == null || !(top.getHolder() instanceof GunsHolder)) {
+        if (top == null || !(PyMCMenu.get(e) instanceof GunsHolder)) {
             return;
         }
         e.setCancelled(true);

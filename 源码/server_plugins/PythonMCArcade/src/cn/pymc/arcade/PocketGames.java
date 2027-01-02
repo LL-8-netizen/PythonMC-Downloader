@@ -1,5 +1,6 @@
 package cn.pymc.arcade;
 
+import cn.pymc.compat.PyMCMenu;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -104,7 +105,7 @@ public class PocketGames {
             h.owner = p.getUniqueId();
             h.inv = Bukkit.createInventory(h, 54, ChatColor.DARK_AQUA + "小游戏 · 2048");
             render2048(h, st);
-            p.openInventory(h.inv);
+            PyMCMenu.open(p, h.inv);
         } else if (type == ArcadeType.POCKET_FLAPPY) {
             final SFlappy st = new SFlappy();
             final UUID id = p.getUniqueId();
@@ -115,13 +116,13 @@ public class PocketGames {
             st.holder = h;
             gamesFlappy.put(id, st);
             renderFlappy(st);
-            p.openInventory(h.inv);
+            PyMCMenu.open(p, h.inv);
             st.task = Bukkit.getScheduler().runTaskTimer(plugin, new Runnable() {
                 @Override
                 public void run() {
                     Player pl = Bukkit.getPlayer(id);
-                    if (pl == null || st.holder.inv == null || !(pl.getOpenInventory().getTopInventory().getHolder() instanceof GuiHolder)
-                            || pl.getOpenInventory().getTopInventory().getHolder() != st.holder) {
+                    if (pl == null || st.holder.inv == null || !(PyMCMenu.get(pl) instanceof GuiHolder)
+                            || PyMCMenu.get(pl) != st.holder) {
                         stopFlappy(id);
                         return;
                     }
@@ -137,7 +138,7 @@ public class PocketGames {
             st.holder = h;
             gamesSimon.put(p.getUniqueId(), st);
             renderSimon(st);
-            p.openInventory(h.inv);
+            PyMCMenu.open(p, h.inv);
             st.seq.add(random.nextInt(4));
             startSimonShow(p, st);
         }
@@ -395,7 +396,7 @@ public class PocketGames {
                 return;
             }
         }
-        render2048((GuiHolder) p.getOpenInventory().getTopInventory().getHolder(), st);
+        render2048((GuiHolder) PyMCMenu.get(p), st);
     }
 
     // ------------------------------------------------------------ Flappy
