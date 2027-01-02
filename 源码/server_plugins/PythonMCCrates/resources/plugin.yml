@@ -1,0 +1,12 @@
+name: PythonMCCrates
+main: cn.pymc.crates.PythonMCCrates
+version: 1.8.5
+api-version: '1.20'
+author: PythonMC
+description: PythonMC 抽奖宝箱系统 - 普通、高级、传说三种宝箱，滚动物品动画抽奖，每日免费钥匙，金币购买钥匙，奖励金币、装备与稀有道具。
+softdepend: [PythonMCEconomy]
+commands:
+  crates:
+    description: 打开抽奖宝箱大厅
+    usage: /crates
+    aliases: [crate, gacha, chest]

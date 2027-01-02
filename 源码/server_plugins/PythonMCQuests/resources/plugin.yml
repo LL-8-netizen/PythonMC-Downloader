@@ -1,0 +1,12 @@
+name: PythonMCQuests
+main: cn.pymc.quests.PythonMCQuests
+version: 1.8.5
+api-version: '1.20'
+author: PythonMC
+description: PythonMC 每日任务与每周挑战 - 每天自动生成 3 个每日任务和 1 个每周挑战，点击领取金币与物品奖励，累计连续完成天数。
+softdepend: [PythonMCEconomy]
+commands:
+  quests:
+    description: 打开每日任务菜单
+    usage: /quests
+    aliases: [quest, daily, tasks]

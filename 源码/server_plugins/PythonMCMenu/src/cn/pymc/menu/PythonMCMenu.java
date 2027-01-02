@@ -140,6 +140,7 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
         addButton(inv, 4, "NETHER_STAR", "BOOK", ChatColor.GOLD + "" + ChatColor.BOLD + "\u2726 \u6b22\u8fce\uff0c" + ChatColor.AQUA + p.getName() + ChatColor.GOLD + " \u2726",
                 ChatColor.GRAY + "\u8fd9\u91cc\u662f PythonMC \u7edf\u4e00\u529f\u80fd\u83dc\u5355",
                 ChatColor.GRAY + "\u57ce\u9547\u3001PVP \u7ade\u6280\u3001\u67aa\u68b0\u3001\u6027\u80fd\u4f18\u5316\u3001\u4ea4\u6613\u3001\u5a31\u4e50\u3001\u7ba1\u7406\u5168\u90e8\u96c6\u4e2d\u5728\u8fd9\u91cc",
+                ChatColor.GREEN + "内置 20 个服务器插件：职业、任务、银行、领地、抽奖、宠物、地图画全部可点击进入",
                 ChatColor.YELLOW + "\u5168\u90e8\u70b9\u51fb\u56fe\u6807\u8fdb\u5165\uff0c\u65e0\u9700\u8f93\u5165\u4efb\u4f55\u547d\u4ee4");
 
         addButton(inv, 10, "GRASS_BLOCK", "EMERALD", ChatColor.GREEN + "" + ChatColor.BOLD + "\u57ce\u9547\u7cfb\u7edf",
@@ -211,6 +212,35 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
                 ChatColor.GREEN + "\u5f69\u5f39\u5927\u6218\u3001\u70b8\u5f39\u4eba\u3001\u7ea2\u7eff\u706f\u3001\u73bb\u7483\u6865",
                 ChatColor.GREEN + "\u8ff7\u5bab\u7ade\u901f\u3001\u5929\u7a7a\u6218\u4e89\u3001\u901f\u5efa\u5927\u5e08\u3001\u50f5\u5c38\u56f4\u57ce",
                 ChatColor.YELLOW + "\u70b9\u51fb\u6253\u5f00\u66f4\u591a\u5c0f\u6e38\u620f");
+
+        addButton(inv, 37, "DIAMOND_PICKAXE", "IRON_PICKAXE", ChatColor.GOLD + "" + ChatColor.BOLD + "职业系统",
+                ChatColor.GRAY + "矿工 / 农夫 / 猎人 / 渔夫 / 建筑师 / 探险家",
+                ChatColor.GREEN + "完成职业动作获得经验与金币，升级领奖励",
+                ChatColor.YELLOW + "点击进入职业中心");
+        addButton(inv, 38, "WRITABLE_BOOK", "BOOK", ChatColor.GREEN + "" + ChatColor.BOLD + "每日任务",
+                ChatColor.GRAY + "每天 3 个每日任务 + 1 个每周挑战",
+                ChatColor.GREEN + "完成任务领取金币与物品，累计连续天数",
+                ChatColor.YELLOW + "点击打开任务菜单");
+        addButton(inv, 39, "GOLD_BLOCK", "GOLD_INGOT", ChatColor.YELLOW + "" + ChatColor.BOLD + "银行系统",
+                ChatColor.GRAY + "金币存取款、每日利息、账户等级",
+                ChatColor.GREEN + "存款越多利率越高，支持存款排行榜",
+                ChatColor.YELLOW + "点击打开银行");
+        addButton(inv, 40, "OAK_FENCE", "GRASS_BLOCK", ChatColor.AQUA + "" + ChatColor.BOLD + "领地系统",
+                ChatColor.GRAY + "认领 16×16 区块领地，保护你的家园",
+                ChatColor.GREEN + "信任好友、一键传送、防破坏防偷箱防 PvP",
+                ChatColor.YELLOW + "点击打开领地菜单");
+        addButton(inv, 41, "ENDER_CHEST", "CHEST", ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "抽奖宝箱",
+                ChatColor.GRAY + "普通 / 高级 / 传说三档宝箱滚动抽奖",
+                ChatColor.GREEN + "每日免费钥匙，金币购买钥匙，赢金币装备与稀有道具",
+                ChatColor.YELLOW + "点击进入抽奖大厅");
+        addButton(inv, 42, "BONE", "SADDLE", ChatColor.DARK_AQUA + "" + ChatColor.BOLD + "宠物伙伴",
+                ChatColor.GRAY + "小狗、小猫、鹦鹉、狐狸、熊猫、蜜蜂",
+                ChatColor.GREEN + "购买并喂养宠物，出战后提供被动增益",
+                ChatColor.YELLOW + "点击打开宠物菜单");
+        addButton(inv, 43, "PAINTING", "ITEM_FRAME", ChatColor.BLUE + "" + ChatColor.BOLD + "地图画艺术馆",
+                ChatColor.GRAY + "内置 14 幅 128×128 像素画模板",
+                ChatColor.GREEN + "点击领取已绘制完成的地图画，装饰家园",
+                ChatColor.YELLOW + "点击进入地图画艺术馆");
 
         addButton(inv, 49, "BARRIER", "LAVA_BUCKET", ChatColor.DARK_GRAY + "\u5173\u95ed\u83dc\u5355",
                 ChatColor.GRAY + "\u5173\u95ed\u529f\u80fd\u83dc\u5355");
@@ -335,6 +365,27 @@ public class PythonMCMenu extends JavaPlugin implements CommandExecutor, Listene
         } else if (raw == 35) {
             p.closeInventory();
             runCommand(p, "party", "更多小游戏");
+        } else if (raw == 37) {
+            p.closeInventory();
+            runCommand(p, "jobs", "职业系统");
+        } else if (raw == 38) {
+            p.closeInventory();
+            runCommand(p, "quests", "每日任务");
+        } else if (raw == 39) {
+            p.closeInventory();
+            runCommand(p, "bank", "银行系统");
+        } else if (raw == 40) {
+            p.closeInventory();
+            runCommand(p, "land", "领地系统");
+        } else if (raw == 41) {
+            p.closeInventory();
+            runCommand(p, "crates", "抽奖宝箱");
+        } else if (raw == 42) {
+            p.closeInventory();
+            runCommand(p, "pets", "宠物伙伴");
+        } else if (raw == 43) {
+            p.closeInventory();
+            runCommand(p, "mapart", "地图画艺术馆");
         }
     }
 

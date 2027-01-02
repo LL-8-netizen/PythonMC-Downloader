@@ -1,0 +1,12 @@
+name: PythonMCJobs
+main: cn.pymc.jobs.PythonMCJobs
+version: 1.8.5
+api-version: '1.20'
+author: PythonMC
+description: PythonMC 职业系统 - 矿工、农夫、猎人、渔夫、建筑师、探险家六种职业，动作获得职业经验和金币，等级奖励与排行榜。
+softdepend: [PythonMCEconomy]
+commands:
+  jobs:
+    description: 打开职业系统菜单
+    usage: /jobs [join|stats|top]
+    aliases: [job, career]

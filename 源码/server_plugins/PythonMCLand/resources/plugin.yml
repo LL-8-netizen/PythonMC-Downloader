@@ -1,0 +1,11 @@
+name: PythonMCLand
+main: cn.pymc.land.PythonMCLand
+version: 1.8.5
+api-version: '1.20'
+author: PythonMC
+description: PythonMC 领地系统 - 认领区块领地、信任好友、领地传送、方块与容器保护、防爆炸与防 PvP，全部在领地菜单操作。
+commands:
+  land:
+    description: 打开领地系统菜单
+    usage: /land [claim|unclaim|list|trust|untrust]
+    aliases: [claim, territory]

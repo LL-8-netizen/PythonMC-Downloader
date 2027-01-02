@@ -1,0 +1,12 @@
+name: PythonMCPets
+main: cn.pymc.pets.PythonMCPets
+version: 1.8.5
+api-version: '1.20'
+author: PythonMC
+description: PythonMC 宠物伙伴系统 - 六种可购买和喂养的宠物，跟随主人并提供被动增益，等级提升与宠物图鉴全部点击操作。
+softdepend: [PythonMCEconomy]
+commands:
+  pets:
+    description: 打开宠物伙伴菜单
+    usage: /pets
+    aliases: [pet, chongwu]

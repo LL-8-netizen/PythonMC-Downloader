@@ -137,7 +137,7 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     },
     {
         "id": "menu", "jar": "PythonMCMenu.jar", "name": "PythonMC 功能菜单", "category": "菜单",
-        "desc": "统一功能菜单（54 格）：加入服务器自动放入背包，右键、Q 丢弃或 F 交换副手即可打开；内含城镇、PVP 竞技、军火库、性能优化、交易系统、有趣功能、管理员面板、服主面板、小游戏大厅与更多小游戏，全部点击进入无需输入命令。",
+        "desc": "统一功能菜单（54 格）：加入服务器自动放入背包，右键、Q 丢弃或 F 交换副手即可打开；内含城镇、PVP 竞技、军火库、性能优化、交易系统、有趣功能、管理员面板、服主面板、小游戏大厅、更多小游戏、职业、每日任务、银行、领地、抽奖宝箱、宠物伙伴与地图画艺术馆，20 个内置插件全部点击进入无需输入命令。",
         "commands": ["/b", "/menu", "/pymc"],
     },
     {
@@ -149,6 +149,41 @@ BUILTIN_PLUGINS: List[Dict[str, Any]] = [
         "id": "party", "jar": "PythonMCParty.jar", "name": "PythonMC 更多小游戏", "category": "小游戏",
         "desc": "54 格更多小游戏大厅，8 种新玩法：彩弹大战、炸弹人竞技场、红绿灯、玻璃桥、迷宫竞速、天空战争、速建大师、僵尸围城。每局独立高空场地、单人自动补 AI 对手、结束自动恢复状态并发放金币。",
         "commands": ["/party", "/moregames", "/play", "/minihub"],
+    },
+    {
+        "id": "jobs", "jar": "PythonMCJobs.jar", "name": "PythonMC 职业系统", "category": "玩法",
+        "desc": "六大职业：矿工、农夫、猎人、渔夫、建筑师、探险家。完成对应动作自动获得职业经验与金币，升级发放金币奖励，支持职业切换、独立等级、动作栏进度提示与总等级排行榜。",
+        "commands": ["/jobs", "/job", "/career"],
+    },
+    {
+        "id": "quests", "jar": "PythonMCQuests.jar", "name": "PythonMC 每日任务", "category": "玩法",
+        "desc": "每天自动生成 3 个每日任务与 1 个每周挑战，覆盖挖矿、砍树、击杀、钓鱼、建造、合成、行走、附魔、吃东西等玩法，点击领取金币与物品，连续完成全部每日任务有额外奖励。",
+        "commands": ["/quests", "/quest", "/daily"],
+    },
+    {
+        "id": "bank", "jar": "PythonMCBank.jar", "name": "PythonMC 银行", "category": "经济",
+        "desc": "54 格银行界面点击存取金币，每日自动结算利息，普通/白银/黄金/钻石四级账户，存款越高日利率越高，支持存款排行榜与离线利息累计。",
+        "commands": ["/bank"],
+    },
+    {
+        "id": "land", "jar": "PythonMCLand.jar", "name": "PythonMC 领地", "category": "保护",
+        "desc": "区块领地系统：认领 16×16 区块、领地列表一键传送、聊天栏添加信任好友、取消信任；保护领地内的方块、容器、桶、PvP 和爆炸，管理员可绕过。",
+        "commands": ["/land", "/claim"],
+    },
+    {
+        "id": "crates", "jar": "PythonMCCrates.jar", "name": "PythonMC 抽奖宝箱", "category": "玩法",
+        "desc": "普通、高级、传说三档抽奖宝箱，滚动物品动画抽奖；每天可领 1 把免费普通钥匙，金币可购买钥匙，奖励包含金币、钻石装备、下界合金锭、鞘翅、信标等，带抽奖记录与全服播报。",
+        "commands": ["/crates", "/crate"],
+    },
+    {
+        "id": "pets", "jar": "PythonMCPets.jar", "name": "PythonMC 宠物伙伴", "category": "玩法",
+        "desc": "六种可购买和喂养的宠物：小狗、小猫、鹦鹉、狐狸、熊猫、蜜蜂。出战宠物会跟随主人并提供速度、跳跃、缓降、夜视、抗性、急迫等被动增益，金币喂养升级，15 级增益提升到 II 级。",
+        "commands": ["/pets", "/pet"],
+    },
+    {
+        "id": "mapart", "jar": "PythonMCMapArt.jar", "name": "PythonMC 地图画艺术馆", "category": "趣味",
+        "desc": "内置 14 幅 128×128 像素画模板（苦力怕、钻石、爱心、落日、星夜、海浪、橘猫、钻石剑、钻石镐、蘑菇、彩虹、星河、绿宝石、末影之眼），点击即可领取已绘制完成的地图画，支持随机领取与重复领取。",
+        "commands": ["/mapart", "/artmap"],
     },
 ]
 BUILTIN_BY_ID: Dict[str, Dict[str, Any]] = {x["id"]: x for x in BUILTIN_PLUGINS}
